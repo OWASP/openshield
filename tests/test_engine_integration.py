@@ -81,6 +81,22 @@ def test_engine_discovery_matches_ci_and_ignores_misnamed_modules(monkeypatch, t
     assert [rule.RULE_ID for rule in eng.rules] == ["AZ-VALID-001"]
 
 
+def test_engine_reports_missing_and_unloadable_packaged_rules(monkeypatch, tmp_path):
+    (tmp_path / "manifest.txt").write_text("az_load_001\naz_load_002\n", encoding="utf-8")
+    (tmp_path / "az_load_001.py").write_text('raise ImportError("rule dependency unavailable")\n', encoding="utf-8")
+    monkeypatch.setattr(engine_mod, "RULES_DIR", tmp_path)
+    _patch_engine_client(monkeypatch, _offline_mock())
+
+    result = ScanEngine(_SUB).run_scan()
+
+    assert result["failed_rule_ids"] == ["AZ-LOAD-001", "AZ-LOAD-002"]
+    assert result["findings"] == []
+    assert [(row["status"], row["reason_code"]) for row in result["evaluations"]] == [
+        ("ERROR", "RULE_LOAD_FAILED"),
+        ("ERROR", "RULE_LOAD_FAILED"),
+    ]
+
+
 @pytest.mark.parametrize("severity", ["INFORMATIONAL", "URGENT"])
 def test_engine_rejects_noncanonical_rule_declarations(monkeypatch, tmp_path, severity):
     (tmp_path / "az_invalid_001.py").write_text(
