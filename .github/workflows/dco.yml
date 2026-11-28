@@ -28,4 +28,8 @@ jobs:
           # whose event payload can still reference an obsolete base commit.
           test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
           BASE_SHA="$(git rev-parse HEAD^1)"
+          # Fetch original PR history. The checker pins the source commit IDs.
+          if [ "$GITHUB_BASE_REF" = main ]; then
+            git fetch --no-tags origin refs/pull/321/head refs/pull/347/head refs/pull/362/head
+          fi
           python scripts/check_dco.py "$BASE_SHA" "$HEAD_SHA" "$DCO_BASELINE_SHA"

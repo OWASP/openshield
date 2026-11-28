@@ -3,6 +3,8 @@
 import subprocess
 from unittest.mock import patch
 
+import pytest
+
 from scripts.check_dco import commit_timestamp, commits_between, has_signoff, main, unsigned_commits
 
 
@@ -97,3 +99,39 @@ def test_baseline_exempts_history_but_checks_new_work_from_old_branch(tmp_path, 
         side_effect={baseline: 100, new_commit: 101}.get,
     ):
         assert commits_between(baseline, new_commit, baseline) == [new_commit]
+
+
+@pytest.mark.parametrize(
+    ("trailer", "evidence"),
+    [
+        ("Signed-off-by: Test User <test@example.com>", "matching"),
+        ("Signed-off-by: Test User <test@example.com>", "different-tree"),
+        ("Signed-off-by: Test User <test@example.com>", "missing-source"),
+        ("Signed-off-by: Other User <other@example.com>", "matching"),
+        ("Signed-off-by: Test User <not-an-email>", "matching"),
+        ("", "matching"),
+    ],
+)
+def test_historical_squash_requires_exact_signed_source(tmp_path, monkeypatch, trailer, evidence):
+    _git(tmp_path, "init")
+    _git(tmp_path, "config", "user.name", "Test User")
+    _git(tmp_path, "config", "user.email", "test@example.com")
+    parent = _commit(tmp_path, "parent")
+    source = _commit(tmp_path, f"source\n\n{trailer}")
+    _git(tmp_path, "switch", "--detach", parent)
+    _git(tmp_path, "checkout", source, "--", "history.txt")
+    if evidence == "different-tree":
+        (tmp_path / "history.txt").write_text("changed patch", encoding="utf-8")
+        _git(tmp_path, "add", "history.txt")
+    _git(tmp_path, "commit", "-m", "unsigned squash")
+    landed = _git(tmp_path, "rev-parse", "HEAD")
+    unsigned = _commit(tmp_path, "new unsigned contribution")
+
+    if evidence == "missing-source":
+        source = "0" * 40
+    monkeypatch.chdir(tmp_path)
+    with patch.dict("scripts.check_dco.CERTIFIED_SQUASHES", {landed: source}, clear=True):
+        expected = [unsigned]
+        if evidence != "matching" or trailer != "Signed-off-by: Test User <test@example.com>":
+            expected.insert(0, landed)
+        assert unsigned_commits([landed, unsigned]) == expected
