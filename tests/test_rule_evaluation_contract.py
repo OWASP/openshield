@@ -247,6 +247,16 @@ def _critical_client(*settings: Any) -> MockAzureClient:
     )
 
 
+def _db_008_fixture(tls: str) -> MockAzureClient:
+    server = make_resource(
+        id=f"/subscriptions/{_SUB}/resourceGroups/rg/providers/Microsoft.Sql/servers/sql-server",
+        name="sql-server",
+        location="eastus",
+        minimal_tls_version=tls,
+    )
+    return MockAzureClient().set_sql_servers([server])
+
+
 def _all_categories() -> list:
     return [log_setting(category=c) for c in DEFAULT_POLICY_PAYLOAD["required_activity_categories"]]
 
@@ -483,6 +493,10 @@ _SUPPLY_CHAIN_FIXTURES: Dict[str, ContractFixture] = {
 
 
 FIXTURES: Dict[str, ContractFixture] = {
+    "AZ-DB-008": ContractFixture(
+        passing=lambda: _db_008_fixture("1.2"),
+        failing=lambda: _db_008_fixture("1.0"),
+    ),
     "AZ-KV-006": ContractFixture(
         passing=lambda: _kv_006_client(include_fail=False),
         failing=lambda: _kv_006_client(include_fail=True),
