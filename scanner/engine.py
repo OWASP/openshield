@@ -67,6 +67,8 @@ class ScanEngine:
     only; its findings come from its FAIL evaluations.
     """
 
+    rule_load_failures: tuple[str, ...] = ()
+
     def __init__(self, subscription_id: str) -> None:
         self.subscription_id = subscription_id
         self.client = AzureClient(subscription_id)
@@ -82,7 +84,10 @@ class ScanEngine:
         # Keep runtime discovery identical to CI validation and documentation
         # counts. A misnamed scratch module must never execute against a real
         # subscription without first passing the rule checks.
+        manifest = RULES_DIR / "manifest.txt"
+        unavailable = set(manifest.read_text(encoding="utf-8").split()) if manifest.is_file() else set()
         for rule_path in sorted(RULES_DIR.glob("az_*.py")):
+            unavailable.add(rule_path.stem)
             try:
                 spec = importlib.util.spec_from_file_location(rule_path.stem, rule_path)
                 module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
@@ -93,6 +98,7 @@ class ScanEngine:
                     if normalize_severity(declared_severity) != declared_severity:
                         raise SeverityContractError(f"rule {rule_id} must declare a canonical severity")
                     self.rules.append(module)
+                    unavailable.discard(rule_path.stem)
                     logger.info("Loaded rule: %s", rule_id)
                 else:
                     logger.warning("Rule file %s has no scan() function or RULE_ID — skipped", rule_path.name)
@@ -103,6 +109,7 @@ class ScanEngine:
                 raise
             except Exception as exc:
                 logger.error("Failed to load rule %s: %s", rule_path.name, exc)
+        self.rule_load_failures = tuple(name.upper().replace("_", "-") for name in sorted(unavailable))
 
     # ------------------------------------------------------------------ #
     # Scan execution                                                        #
@@ -149,7 +156,11 @@ class ScanEngine:
         # is ERROR, the rule supplied no usable coverage and is failed. This
         # also covers inventory-wide failures, while preserving valid results
         # from other inventories/resources.
-        failed_rule_ids: List[str] = []
+        failed_rule_ids = list(self.rule_load_failures)
+        evaluations.extend(
+            self._evaluator_error(rule_id, "RULE_LOAD_FAILED", "Expected rule could not be loaded.")
+            for rule_id in self.rule_load_failures
+        )
 
         for rule in self.rules:
             rule_id = getattr(rule, "RULE_ID", "UNKNOWN")
