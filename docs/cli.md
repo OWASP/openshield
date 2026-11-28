@@ -14,7 +14,7 @@ python -m pip check
 openshield --version
 ```
 
-Before PyPI publication, install a wheel downloaded from the signed GitHub Release or built from the reviewed source. Verify its SHA-256 against the release manifest before installing it. A PR build is not a PyPI release.
+Before PyPI publication, build a wheel from a reviewed checkout and install it locally. A PR build is not a PyPI release.
 
 The CLI uses Azure's `DefaultAzureCredential` chain. For local use, `az login` is one supported option. In automation, use an appropriate workload identity or service principal. Grant the identity read access to the subscription and to the specific resource APIs needed by the rules. Some identity and DevOps rules need additional Microsoft Graph or Azure DevOps permissions; a subscription Reader role alone does not prove their coverage. The CLI first acquires an Azure Resource Manager token and checks that the subscription is readable. It does not modify Azure resources.
 
@@ -57,7 +57,7 @@ Failed rules: none
 - `authentication_failed`: renew the credential used by `DefaultAzureCredential`. For an Azure CLI login, run `az login`, then verify ARM token acquisition with `az account get-access-token --resource https://management.azure.com/ --subscription <id> --query expiresOn -o tsv`. This displays only the expiry. Never paste the token into an issue or PR.
 - `subscription_unavailable`: verify the subscription ID, selected tenant, and read access with `az account show --subscription <id>`. Subscription Reader access alone may not cover Graph or Azure DevOps rules.
 - `incomplete`: inspect `failed_rule_ids` in the result. If a packaged rule is missing or fails to import, reinstall a verified wheel. If a rule cannot query an Azure API, check the identity's service-specific permissions. Do not interpret the remaining findings as complete coverage.
-- Package not found on PyPI: the first signed release has not published yet, or publishing was skipped by the protected setup gate. Use a verified GitHub Release wheel when one exists. Installing the unrelated `openshield` distribution will not provide this CLI.
+- Package not found on PyPI: the first signed release has not published yet, or publishing was skipped by the protected setup gate. Build a wheel from a reviewed checkout. Installing the unrelated `openshield` distribution will not provide this CLI.
 
 **Coverage limit:** Most legacy rules have not yet migrated to per-resource `evaluate()` results. Their `UNKNOWN` evaluation placeholders mean that a zero-finding completed scan is not proof that every resource was inspected or compliant. See the [evaluation contract](../scanner/evaluation.py) and [rule migration epic](https://github.com/OWASP/openshield/issues/380). Some Azure SDK helpers handle service failures internally; the CLI's subscription preflight cannot prove that every downstream API call succeeded. Review `evaluations` and rule logs before making assurance claims.
 
@@ -75,8 +75,7 @@ Failed rules: none
 flowchart LR
   Tag[Signed release tag] --> Build[Build wheel and sdist]
   Build --> Verify[Fresh installs on Linux, macOS, Windows]
-  Verify --> GitHub[GitHub Release, checksums and attestations]
-  GitHub --> PyPI[PyPI publication - follow-up once publisher is registered]
+  Verify --> PyPI[Future PyPI publication]
   PyPI --> Consumer[pip install owasp-openshield]
   Consumer --> CLI[openshield scan]
   CLI --> Azure[Azure Resource Manager and rule APIs]
@@ -84,6 +83,6 @@ flowchart LR
 
 The package contains `openshield`, the standalone `scanner` modules and all `scanner.rules` modules, `contracts/severity.v1.json`, and referenced `playbooks/cli` scripts. It excludes the API, worker entry points, database, frontend, website, tests, and deployment files. `scanner/engine.py` imports scanner metrics from `openshield.metrics`; `api.observability` re-exports the same collectors for the hosted services.
 
-The release job verifies that the signed tag points to `main`, builds and installs both Python artifacts, and adds their hashes and provenance attestations to the existing GitHub Release. PyPI publishing is not yet wired up in `release.yml`; it will be added in a follow-up once the pending publisher is registered on PyPI. Recheck name availability immediately before tagging. Pending publisher registration does not reserve a name.
+Package CI builds and installs both Python artifacts. The signed release workflow publishes a source archive and SBOM with checksums and provenance attestations. PyPI publishing is not yet wired up in `release.yml`; it will be added in a follow-up once the pending publisher is registered on PyPI. Recheck name availability immediately before tagging. Pending publisher registration does not reserve a name.
 
 Release evidence must be reported separately: local tests, clean artifact installs, three-platform CI, human review, signed tag, GitHub Release assets, PyPI publication, and an installation from the public PyPI index. None implies the next gate occurred.
