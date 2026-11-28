@@ -140,6 +140,17 @@ flowchart TD
     I -->|alerts| A
 ```
 
+## Product Preview
+
+The dashboard screenshot uses synthetic findings and scan history. The terminal
+recording shows the standalone CLI help and scan options.
+
+![OpenShield dashboard showing posture score, finding counts, and scan trend](docs/assets/demo/dashboard-monitoring.png)
+
+![OpenShield terminal session showing the CLI help and scan options](docs/assets/demo/cli-help.gif)
+
+See the [CLI guide](docs/cli.md) for installation, Azure authentication, and exit codes.
+
 ## Live Demo
 
 | Service | URL |
@@ -163,7 +174,7 @@ flowchart TD
 
 | Layer | Technology | Cost |
 |---|---|---|
-| Project Website | Static HTML + Tailwind CDN, deployed on Vercel | Free |
+| Project Website | Astro, deployed on GitHub Pages | Free |
 | Security Dashboard | React + Vite + Tailwind, deployed on Vercel | Free |
 | Backend API | Python + Flask | Free |
 | Database | PostgreSQL | Render managed PostgreSQL |
@@ -179,6 +190,7 @@ flowchart TD
 
 ```
 openshield/
+├── openshield/            # Standalone CLI
 ├── scanner/               # Azure misconfiguration rule engine
 │   ├── rules/             # Individual scan rules (contribute here!)
 │   ├── engine.py          # Core scanning orchestration
@@ -193,10 +205,10 @@ openshield/
 │   ├── routes/
 │   └── models/
 ├── frontend/              # React security dashboard (Vercel)
-├── website/               # Project website - docs, blog, rules gallery (Vercel)
+├── website/               # Astro project website (GitHub Pages)
 ├── sentinel/              # Sentinel integration & KQL rules
 ├── .github/workflows/     # CI checks
-├── docs/                  # Documentation
+├── docs/                  # Documentation and demo assets
 ├── CONTRIBUTING.md
 └── README.md
 ```
