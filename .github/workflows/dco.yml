@@ -19,9 +19,13 @@ jobs:
 
       - name: Verify every pull request commit
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           # DCO was introduced on dev by PR #208. Commits already reachable
           # from this baseline predate enforcement and remain exempt.
           DCO_BASELINE_SHA: 1d9469e162fce788bca839cfaf8a3e66ca35cf9b
-        run: python scripts/check_dco.py "$BASE_SHA" "$HEAD_SHA" "$DCO_BASELINE_SHA"
+        run: |
+          # Use the base GitHub actually merged, including for stacked PRs
+          # whose event payload can still reference an obsolete base commit.
+          test "$(git rev-parse HEAD^2)" = "$HEAD_SHA"
+          BASE_SHA="$(git rev-parse HEAD^1)"
+          python scripts/check_dco.py "$BASE_SHA" "$HEAD_SHA" "$DCO_BASELINE_SHA"
