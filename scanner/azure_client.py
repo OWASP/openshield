@@ -1,6 +1,7 @@
 """Azure SDK wrapper providing typed accessors for all CSPM scan operations."""
 
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -48,9 +49,15 @@ class AzureClient:
     crash the scan engine.
     """
 
-    def __init__(self, subscription_id: str, credential: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        subscription_id: str,
+        credential: Optional[Any] = None,
+        tenant_id: Optional[str] = None,
+    ) -> None:
         self.subscription_id = subscription_id
         self.credential = credential or DefaultAzureCredential()
+        self.tenant_id = tenant_id or os.environ.get("AZURE_TENANT_ID")
         self._managed_clusters_cache: Any = _UNSET
         self._aks_security_posture_cache: Any = _UNSET
         self._function_apps_cache: Any = _UNSET
@@ -74,8 +81,6 @@ class AzureClient:
         subscription has an associated Azure DevOps organization), so rules
         that depend on this must treat None as "not configured, skip" rather
         than "unknown, indeterminate"."""
-        import os
-
         org_url = os.environ.get("AZURE_DEVOPS_ORG_URL")
         project = os.environ.get("AZURE_DEVOPS_PROJECT")
         if not org_url or not project:
@@ -1249,6 +1254,28 @@ class AzureClient:
                 resource_id,
                 exc,
             )
+            return None
+
+    # ------------------------------------------------------------------ #
+    # Governance                                                            #
+    # ------------------------------------------------------------------ #
+
+    def get_governance_snapshot(self, subscription_id: str) -> Optional[Dict[str, Any]]:
+        """Collect read-only governance control-plane evidence for a subscription.
+
+        Returns the collector's independently-nullable evidence dict (each
+        evidence set is a list, or ``None`` when that specific control-plane
+        call failed), so governance rules can report ERROR per missing evidence
+        set instead of mistaking a permissions failure for compliance. Returns
+        ``None`` only when the collection could not run at all, which the
+        shared governance evaluator surfaces as a subscription-level ERROR.
+        """
+        from scanner.governance import GovernanceCollector
+
+        try:
+            return GovernanceCollector(self.credential, subscription_id).collect()
+        except Exception as exc:
+            logger.error("get_governance_snapshot failed: %s", exc)
             return None
 
     # ------------------------------------------------------------------ #
