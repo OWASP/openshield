@@ -24,8 +24,9 @@ RELEASE = "0.4.0"
 )
 def test_release_metadata_requires_expected_tag_at_head(monkeypatch, tag, commits, error):
     monkeypatch.setenv("RELEASE_TAG", tag)
-    with patch("setuptools.setup") as setup, patch.object(
-        subprocess, "check_output", side_effect=[commit.decode() for commit in commits]
+    with (
+        patch("setuptools.setup") as setup,
+        patch.object(subprocess, "check_output", side_effect=[commit.decode() for commit in commits]),
     ):
         if error:
             with pytest.raises(ValueError, match=error):
