@@ -71,6 +71,28 @@ EVIDENCE_UNAVAILABLE = "EVIDENCE_UNAVAILABLE"
 MISSING_PROPERTIES = "MISSING_PROPERTIES"
 POLICY_NOT_REQUIRED = "POLICY_NOT_REQUIRED"
 APPROVED_EXCEPTION = "APPROVED_EXCEPTION"
+# POLICY_UNAVAILABLE  ERROR  the organisation governance policy is unset or
+#                            invalid while evidence to evaluate is present, so
+#                            the rule cannot judge compliance and must fail
+#                            closed rather than read as a pass.
+POLICY_UNAVAILABLE = "POLICY_UNAVAILABLE"
+# POLICY_NOT_CONFIGURED  UNKNOWN  an opt-in organisation policy (for example
+#                                  the security-operations policy) is unset,
+#                                  missing or invalid, so the rule has nothing
+#                                  approved to judge against. UNKNOWN, not
+#                                  ERROR: the policy is optional and an
+#                                  unconfigured deployment is not a failed scan.
+POLICY_NOT_CONFIGURED = "POLICY_NOT_CONFIGURED"
+# INTEGRATION_NOT_CONFIGURED  NOT_APPLICABLE  an optional external integration
+#                                             (Azure DevOps) is not configured,
+#                                             as opposed to configured but
+#                                             unreachable (ERROR /
+#                                             INVENTORY_UNAVAILABLE).
+INTEGRATION_NOT_CONFIGURED = "INTEGRATION_NOT_CONFIGURED"
+# Rule-specific codes, defined here so every reason code stays in one place.
+UNRECOGNIZED_TLS_VERSION = "UNRECOGNIZED_TLS_VERSION"  # AZ-STOR-007
+UNRECOGNIZED_KEY_SOURCE = "UNRECOGNIZED_KEY_SOURCE"  # AZ-STOR-008
+PUBLIC_ACCESS_DISABLED = "PUBLIC_ACCESS_DISABLED"  # AZ-STOR-010
 
 
 @dataclass
@@ -147,6 +169,22 @@ def no_resources_found(rule_id: str, resource_type: str, subscription_id: str) -
         status=EvaluationStatus.NOT_APPLICABLE,
         reason_code=NO_RESOURCES_FOUND,
         reason=f"No {resource_type} resources were returned for this subscription.",
+    )
+
+
+def missing_resource_id(rule_id: str, resource_type: str, subscription_id: str) -> "RuleEvaluation":
+    """UNKNOWN for a resource returned without an ID.
+
+    It cannot be evaluated or remediated, and a finding with an empty
+    resource_id would collide with every other one in persistence.
+    """
+    return RuleEvaluation(
+        rule_id=rule_id,
+        resource_id=subscription_scope_id(subscription_id),
+        resource_type=resource_type,
+        status=EvaluationStatus.UNKNOWN,
+        reason_code=MISSING_PROPERTIES,
+        reason=f"A {resource_type} resource was returned without a resource ID.",
     )
 
 

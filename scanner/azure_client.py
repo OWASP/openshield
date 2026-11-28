@@ -1,6 +1,7 @@
 """Azure SDK wrapper providing typed accessors for all CSPM scan operations."""
 
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -48,9 +49,15 @@ class AzureClient:
     crash the scan engine.
     """
 
-    def __init__(self, subscription_id: str, credential: Optional[Any] = None) -> None:
+    def __init__(
+        self,
+        subscription_id: str,
+        credential: Optional[Any] = None,
+        tenant_id: Optional[str] = None,
+    ) -> None:
         self.subscription_id = subscription_id
         self.credential = credential or DefaultAzureCredential()
+        self.tenant_id = tenant_id or os.environ.get("AZURE_TENANT_ID")
         self._managed_clusters_cache: Any = _UNSET
         self._aks_security_posture_cache: Any = _UNSET
         self._function_apps_cache: Any = _UNSET
@@ -74,8 +81,6 @@ class AzureClient:
         subscription has an associated Azure DevOps organization), so rules
         that depend on this must treat None as "not configured, skip" rather
         than "unknown, indeterminate"."""
-        import os
-
         org_url = os.environ.get("AZURE_DEVOPS_ORG_URL")
         project = os.environ.get("AZURE_DEVOPS_PROJECT")
         if not org_url or not project:
@@ -1257,6 +1262,61 @@ class AzureClient:
                 exc,
             )
             return None
+
+    # ------------------------------------------------------------------ #
+    # Governance                                                            #
+    # ------------------------------------------------------------------ #
+
+    def get_governance_snapshot(self, subscription_id: str) -> Optional[Dict[str, Any]]:
+        """Collect read-only governance control-plane evidence for a subscription.
+
+        Returns the collector's independently-nullable evidence dict (each
+        evidence set is a list, or ``None`` when that specific control-plane
+        call failed), so governance rules can report ERROR per missing evidence
+        set instead of mistaking a permissions failure for compliance. Returns
+        ``None`` only when the collection could not run at all, which the
+        shared governance evaluator surfaces as a subscription-level ERROR.
+        """
+        from scanner.governance import GovernanceCollector
+
+        try:
+            return GovernanceCollector(self.credential, subscription_id).collect()
+        except Exception as exc:
+            logger.error("get_governance_snapshot failed: %s", exc)
+            return None
+
+    def get_security_operations_collector(self, subscription_id: str) -> Optional[Any]:
+        """Build the read-only collector the AZ-SECOPS rules read their evidence from.
+
+        Building it makes no API calls. Returns ``None`` only when the
+        collector cannot be constructed, which the rules report as
+        ERROR / INVENTORY_UNAVAILABLE.
+        """
+        from scanner.security_operations import SecurityOperationsCollector, arm_resource_inventory
+
+        try:
+            return SecurityOperationsCollector(
+                self.credential,
+                subscription_id,
+                resource_inventory=arm_resource_inventory(self.credential, subscription_id),
+            )
+        except Exception as exc:
+            logger.error("get_security_operations_collector failed: %s", exc)
+            return None
+
+    def list_devops_service_endpoints(self) -> Optional[List[Any]]:
+        """List Azure DevOps service connections for the configured project.
+
+        Returns ``None`` when Azure DevOps is configured but the call fails.
+        Raises ``IntegrationNotConfigured`` when it is not configured at all,
+        so the AZ-SC service-connection rules can report NOT_APPLICABLE for an
+        opt-out and ERROR for an outage.
+        """
+        from scanner.devops_client import IntegrationNotConfigured
+
+        if self.devops_client is None:
+            raise IntegrationNotConfigured("AZURE_DEVOPS_ORG_URL and AZURE_DEVOPS_PROJECT are not set")
+        return self.devops_client.get_service_endpoints()
 
     # ------------------------------------------------------------------ #
     # Identity / Authorization                                              #

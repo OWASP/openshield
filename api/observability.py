@@ -22,6 +22,8 @@ from functools import wraps
 from typing import Callable, Deque, Dict, Optional, Tuple
 
 from flask import Flask, Response, current_app, g, jsonify, request
+from openshield.metrics import NVD_REQUEST_LATENCY_SECONDS as NVD_REQUEST_LATENCY_SECONDS
+from openshield.metrics import RULE_ERRORS_TOTAL as RULE_ERRORS_TOTAL
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     Counter,
@@ -96,15 +98,6 @@ LAST_SUCCESSFUL_SCAN_TIMESTAMP = Gauge(
     "openshield_last_successful_scan_timestamp_seconds",
     "Unix timestamp of the most recently completed scan, or zero when none exist.",
 )
-RULE_ERRORS_TOTAL = Counter(
-    "openshield_rule_errors_total",
-    "Total number of times a scanner rule raised an exception.",
-    ["rule_id"],
-)
-NVD_REQUEST_LATENCY_SECONDS = Histogram(
-    "openshield_nvd_request_latency_seconds",
-    "Latency of outbound NVD HTTP requests in seconds.",
-)
 LLM_PROVIDER_LATENCY_SECONDS = Histogram(
     "openshield_llm_provider_latency_seconds",
     "Latency of outbound LLM provider requests in seconds.",
@@ -158,18 +151,23 @@ def _refresh_pool_metrics() -> None:
 # --------------------------------------------------------------------------- #
 # Structured logging                                                           #
 # --------------------------------------------------------------------------- #
+_HANDLER_MARKER = "_openshield_json_handler"
+
+
 def configure_logging(level: int = logging.INFO) -> None:
     """Configure the root logger to emit structured JSON to stderr.
 
-    Safe to call multiple times — it replaces the root handlers each call so
-    repeated invocations (API import, worker start, tests) do not stack
-    duplicate handlers. Any ``extra={...}`` fields passed to log calls are
-    included as top-level JSON keys.
+    Safe to call multiple times — repeated invocations replace only the
+    handler installed by a previous call, preserving any handlers added by
+    the test framework (e.g. pytest's LogCaptureHandler). Any ``extra={...}``
+    fields passed to log calls are included as top-level JSON keys.
     """
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    setattr(handler, _HANDLER_MARKER, True)
     root = logging.getLogger()
-    root.handlers = [handler]
+    root.handlers = [h for h in root.handlers if not getattr(h, _HANDLER_MARKER, False)]
+    root.handlers.append(handler)
     root.setLevel(level)
 
 
