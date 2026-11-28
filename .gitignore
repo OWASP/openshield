@@ -221,6 +221,14 @@ __marimo__/
 ai/vectorstore/
 .vercel
 .env*
+!.env.example
+
+# Local cloud credentials and frontend test output
+.azure/
+.aws/
+playwright-report/
+test-results/
+.DS_Store
 
 # Node (root package.json exists solely to track react-router for Dependabot)
 node_modules/
