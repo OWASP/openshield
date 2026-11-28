@@ -13,12 +13,15 @@ Everything here is offline: no Azure credentials and no database.
 
 import importlib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
+from azure.core.exceptions import HttpResponseError
 
 import api.models.finding as finding_module
+import scanner.azure_client as azure_client_mod
 import scanner.engine as engine_mod
 from scanner.engine import ScanEngine
 from scanner.evaluation import (
@@ -108,7 +111,7 @@ SCENARIOS = {
 }
 
 
-def _scan(rule: Any, client: MockAzureClient, monkeypatch: pytest.MonkeyPatch, subscription_id: str = _SUB) -> dict:
+def _scan(rule: Any, client: Any, monkeypatch: pytest.MonkeyPatch, subscription_id: str = _SUB) -> dict:
     monkeypatch.setattr(engine_mod, "AzureClient", lambda sid: client)
     engine = ScanEngine(subscription_id)
     engine.rules = [rule]
@@ -208,10 +211,9 @@ def test_empty_inventory_is_distinct_from_collection_failure(rule, monkeypatch):
     assert rule.RULE_ID in failed["failed_rule_ids"]
 
 
-@pytest.mark.parametrize("rule", MIGRATED, ids=_ids)
-def test_malformed_evaluate_output_is_a_failed_rule_not_a_clean_one(rule, monkeypatch):
+def test_malformed_evaluate_output_is_a_failed_rule_not_a_clean_one(monkeypatch, tmp_path):
     class _Malformed:
-        RULE_ID = rule.RULE_ID
+        RULE_ID = "AZ-KV-006"
 
         @staticmethod
         def evaluate(client: Any, subscription_id: str) -> Any:
@@ -219,18 +221,65 @@ def test_malformed_evaluate_output_is_a_failed_rule_not_a_clean_one(rule, monkey
 
     result = _scan(_Malformed, _FaultClient(None), monkeypatch)
 
-    assert rule.RULE_ID in result["failed_rule_ids"]
-    assert EvaluationStatus.PASS not in {e["status"] for e in result["evaluations"]}
+    [evaluation] = result["evaluations"]
+    assert evaluation["status"] == EvaluationStatus.ERROR
+    assert evaluation["reason_code"] == "MALFORMED_EVALUATION"
+    assert result["failed_rule_ids"] == [_Malformed.RULE_ID]
+    assert result["findings"] == []
+    assert _control_status(result, _Malformed.RULE_ID, tmp_path, monkeypatch) == EvaluationStatus.ERROR
 
 
-@pytest.mark.parametrize("rule", MIGRATED, ids=_ids)
-def test_evaluations_stay_scoped_to_the_scanned_subscription(rule, monkeypatch):
-    result = _scan(rule, _FaultClient(None), monkeypatch, subscription_id=_OTHER_SUB)
+@pytest.mark.parametrize(
+    "failure",
+    [
+        HttpResponseError(response=SimpleNamespace(status_code=403, reason="Forbidden")),
+        TimeoutError("read timed out"),
+        HttpResponseError(response=SimpleNamespace(status_code=429, reason="Too Many Requests")),
+    ],
+    ids=["permission-denied", "timeout", "throttled"],
+)
+def test_key_vault_sdk_failure_is_inventory_unavailable(failure, monkeypatch, tmp_path):
+    client = azure_client_mod.AzureClient(_SUB, _OfflineCredential())
+    sdk = MagicMock()
+    sdk.vaults.list_by_subscription.side_effect = failure
+    monkeypatch.setattr(azure_client_mod, "KeyVaultManagementClient", lambda credential, subscription_id: sdk)
 
-    assert result["subscription_id"] == _OTHER_SUB
-    for evaluation in result["evaluations"]:
-        assert evaluation["resource_id"].startswith(f"/subscriptions/{_OTHER_SUB}")
-        assert _SUB not in evaluation["resource_id"]
+    result = _scan(_kv_rule(), client, monkeypatch)
+
+    sdk.vaults.list_by_subscription.assert_called_once_with()
+    [evaluation] = result["evaluations"]
+    assert evaluation["status"] == EvaluationStatus.ERROR
+    assert evaluation["reason_code"] == INVENTORY_UNAVAILABLE
+    assert result["findings"] == []
+    assert result["failed_rule_ids"] == ["AZ-KV-006"]
+    assert _control_status(result, "AZ-KV-006", tmp_path, monkeypatch) == EvaluationStatus.ERROR
+
+
+def test_key_vault_inventory_uses_the_scanned_subscription(monkeypatch):
+    credential = _OfflineCredential()
+    vaults_by_scope = {
+        _SUB: [_vault("outside-scope", make_resource(enable_rbac_authorization=False))],
+        _OTHER_SUB: [_vault("in-scope", make_resource(enable_rbac_authorization=True), subscription_id=_OTHER_SUB)],
+    }
+
+    def sdk_for_subscription(credential, subscription_id):
+        return SimpleNamespace(vaults=SimpleNamespace(list_by_subscription=lambda: vaults_by_scope[subscription_id]))
+
+    sdk = MagicMock(side_effect=sdk_for_subscription)
+    monkeypatch.setattr(azure_client_mod, "KeyVaultManagementClient", sdk)
+
+    monkeypatch.setattr(
+        engine_mod, "AzureClient", lambda subscription_id: azure_client_mod.AzureClient(subscription_id, credential)
+    )
+    engine = ScanEngine(_OTHER_SUB)
+    engine.rules = [_kv_rule()]
+    result = engine.run_scan()
+
+    sdk.assert_called_once_with(credential, _OTHER_SUB)
+    [evaluation] = result["evaluations"]
+    assert evaluation["resource_id"] == vaults_by_scope[_OTHER_SUB][0].id
+    assert evaluation["status"] == EvaluationStatus.PASS
+    assert result["findings"] == []
 
 
 # ── Partial evidence, shown through AZ-KV-006 ───────────────────────────────
@@ -239,9 +288,9 @@ def test_evaluations_stay_scoped_to_the_scanned_subscription(rule, monkeypatch):
 # tests when a migration introduces a new partial-evidence path.
 
 
-def _vault(name: str, properties: Optional[Any]) -> Any:
+def _vault(name: str, properties: Optional[Any], *, subscription_id: str = _SUB) -> Any:
     return make_resource(
-        id=f"/subscriptions/{_SUB}/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/{name}",
+        id=f"/subscriptions/{subscription_id}/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/{name}",
         name=name,
         location="eastus",
         properties=properties,
