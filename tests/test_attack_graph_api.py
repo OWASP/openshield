@@ -64,14 +64,15 @@ def test_get_attack_graph_returns_empty_nodes_and_edges(client, tenant_auth_head
 
 
 @pytest.mark.parametrize("role", ["viewer", "operator", "admin"])
-def test_get_attack_graph_viewer_cannot_supply_tenant_header(client, app, role):
-    """Viewer-role tokens must not use X-Tenant-Id header (admin-only)."""
+def test_get_attack_graph_rejects_header_without_verified_tenant(app_no_tenant_inject, role):
+    """A tenant header cannot supply tenant scope for any role."""
     import jwt
 
-    secret = app.config["JWT_SECRET"]
+    secret = app_no_tenant_inject.config["JWT_SECRET"]
     payload = {
         "sub": "viewer-user",
         "role": role,
+        "subscription_id": "sub-a",
         "iat": int(time.time()),
         "exp": int(time.time()) + 3600,
     }
@@ -80,7 +81,7 @@ def test_get_attack_graph_viewer_cannot_supply_tenant_header(client, app, role):
         "Authorization": f"Bearer {token}",
         "X-Tenant-Id": _TENANT,
     }
-    resp = client.get("/api/v1/attack-graph", headers=headers)
+    resp = app_no_tenant_inject.test_client().get("/api/v1/attack-graph", headers=headers)
     assert resp.status_code == 403
 
 

@@ -192,27 +192,31 @@ def _write_paths(
     return inserted if inserted >= 0 else len(rows)
 
 
+def compute_attack_paths_in_transaction(conn: Any, scan_id: str, tenant_id: str) -> int:
+    """Replace paths within the caller's graph publication transaction."""
+    if not _delete_stale_paths(conn, scan_id, tenant_id):
+        return 0
+    adj = _load_adjacency(conn, tenant_id)
+    source_nodes = _load_finding_nodes(conn, scan_id, tenant_id)
+    if not source_nodes:
+        logger.info("graph path traversal: no finding-linked nodes for scan %s", scan_id)
+        return 0
+
+    total = 0
+    for src in source_nodes:
+        paths = _bfs_from(src, adj)
+        total += _write_paths(conn, scan_id, tenant_id, src, paths)
+
+    return total
+
+
 def compute_attack_paths(scan_id: str, tenant_id: str, dsn: str) -> int:
-    """Run BFS from every finding-linked node and persist paths. Returns path count."""
+    """Run standalone path computation with its own transaction."""
     try:
         conn = psycopg2.connect(dsn)
         conn.autocommit = False
         try:
-            if not _delete_stale_paths(conn, scan_id, tenant_id):
-                conn.commit()
-                return 0
-            adj = _load_adjacency(conn, tenant_id)
-            source_nodes = _load_finding_nodes(conn, scan_id, tenant_id)
-            if not source_nodes:
-                logger.info("graph path traversal: no finding-linked nodes for scan %s", scan_id)
-                conn.commit()
-                return 0
-
-            total = 0
-            for src in source_nodes:
-                paths = _bfs_from(src, adj)
-                total += _write_paths(conn, scan_id, tenant_id, src, paths)
-
+            total = compute_attack_paths_in_transaction(conn, scan_id, tenant_id)
             conn.commit()
             logger.info("graph path traversal: %d paths written for scan %s", total, scan_id)
             return total

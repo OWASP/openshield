@@ -84,7 +84,7 @@ def test_successful_clean_scan_clears_previous_paths_from_authoritative_scope(pa
     assert path_count(dsn, tenant, risky) == 0
 
 
-def test_partial_snapshot_does_not_traverse_retained_old_edge(path_scope):
+def test_partial_snapshot_preserves_prior_paths_without_traversing_old_edges(path_scope):
     from scanner.arg_inventory import InventoryStatus
 
     tenant, sub, dsn, scan = path_scope
@@ -93,9 +93,32 @@ def test_partial_snapshot_does_not_traverse_retained_old_edge(path_scope):
     with psycopg2.connect(dsn) as conn:
         assert _load_adjacency(conn, tenant)
     partial = snapshot(tenant, sub, status=InventoryStatus.PARTIAL, linked=False)
-    populate_graph(scan(), replace(partial, resources=partial.resources[:1]), dsn)
+    partial_scan = scan()
+    populate_graph(partial_scan, replace(partial, resources=partial.resources[:1]), dsn)
     with psycopg2.connect(dsn) as conn:
         assert _load_adjacency(conn, tenant) == {}
+    assert path_count(dsn, tenant, first) == 1
+    assert path_count(dsn, tenant, partial_scan) == 0
+
+
+def test_traversal_failure_rolls_back_graph_and_paths(path_scope, monkeypatch):
+    tenant, sub, dsn, scan = path_scope
+    first = scan()
+    risky_scan(tenant, sub, dsn, first)
+    assert path_count(dsn, tenant, first) == 1
+    replacement = snapshot(tenant, sub, linked=False)
+
+    def fail_traversal(conn, scan_id, tenant_id):
+        assert _load_adjacency(conn, tenant_id) == {}
+        raise RuntimeError("simulated traversal failure")
+
+    monkeypatch.setattr("scanner.graph.graph_populator.compute_attack_paths_in_transaction", fail_traversal)
+    latest = scan()
+    populate_graph(latest, replace(replacement, resources=replacement.resources[:1]), dsn)
+    with psycopg2.connect(dsn) as conn:
+        assert _load_adjacency(conn, tenant)
+    assert path_count(dsn, tenant, first) == 1
+    assert path_count(dsn, tenant, latest) == 0
 
 
 def test_risky_then_clean_scan_computes_zero_and_removes_old_paths(path_scope):
