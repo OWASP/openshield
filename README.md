@@ -149,7 +149,16 @@ recording shows the standalone CLI help and scan options.
 
 ![OpenShield terminal session showing the CLI help and scan options](docs/assets/demo/cli-help.gif)
 
-See the [CLI guide](docs/cli.md) for installation, Azure authentication, and exit codes.
+Install the standalone Azure scanner with Python 3.11 or later once the
+v0.4.0 package is published:
+
+```sh
+python -m pip install owasp-openshield==0.4.0
+openshield --version
+```
+
+The dashboard, API, AI agent, and MCP server use separate repository deployments.
+See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
 
 ## Live Demo
 

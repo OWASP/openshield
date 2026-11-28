@@ -1,6 +1,6 @@
 # OpenShield Azure scanner CLI
 
-OpenShield is an open-source cloud security posture scanner for Azure. The `owasp-openshield` Python distribution provides the standalone `openshield` command. It runs the repository's Azure rules locally and prints findings without requiring the hosted API or PostgreSQL.
+OpenShield is an open-source cloud security posture scanner for Azure. The `owasp-openshield` Python distribution provides the standalone `openshield` command. It runs the packaged Azure rules locally and prints findings in text or JSON. The dashboard, API, worker, AI agent, and MCP server are separate deployment components available in the source repository.
 
 > **Package name:** Install `owasp-openshield`, then run `openshield`. The separate `openshield` distribution on PyPI belongs to an unrelated antivirus project.
 
@@ -9,7 +9,8 @@ OpenShield is an open-source cloud security posture scanner for Azure. The `owas
 Python 3.11 or later is required.
 
 ```sh
-python -m pip install owasp-openshield
+python -m pip install owasp-openshield==0.4.0
+openshield --version
 az login
 openshield scan --subscription-id YOUR-AZURE-SUBSCRIPTION-UUID
 openshield scan --subscription-id YOUR-AZURE-SUBSCRIPTION-UUID --format json
