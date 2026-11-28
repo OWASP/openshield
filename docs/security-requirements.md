@@ -38,8 +38,12 @@ permissions, service tiers, Azure API behavior and organizational context.
 Remediation playbooks can affect availability and require operator review.
 
 OpenShield does not claim that its framework mappings constitute certification
-or complete benchmark coverage. Unsupported versions receive no guaranteed
-security fixes.
+or complete benchmark coverage. Compliance reports are versioned technical
+evidence coverage against a specific mapping-pack revision, not an audit
+opinion; see `docs/compliance-mapping-pack.md` for supported framework
+editions, mapping-pack versioning, and what is excluded from each framework's
+pass-rate denominator. Unsupported versions receive no guaranteed security
+fixes.
 
 ## Verification evidence
 
@@ -47,3 +51,6 @@ The security policy, architecture, assurance case, automated test suite, SAST,
 secret scanning, dependency review, SBOM generation and container scanning form
 the public evidence for these requirements. Known defects must be tracked and
 resolved through GitHub issues or private advisories as appropriate.
+
+The reviewed input boundaries, limits, allowlists and intentional free-text
+exceptions are recorded in `docs/input-validation-audit.md`.

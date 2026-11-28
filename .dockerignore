@@ -1,8 +1,11 @@
 .git
+.gitdata
 .github
 .pytest_cache
 .ruff_cache
 .venv
+.lock-tools
+.test-venv
 venv
 **/.venv
 **/venv
@@ -17,3 +20,18 @@ coverage.xml
 .coverage
 htmlcov
 sbom.cyclonedx.json
+
+
+# Local credentials, build output, and README media
+**/.env
+**/.env.*
+**/.envrc
+**/.azure
+**/.aws
+**/.pypirc
+**/.DS_Store
+**/playwright-report
+**/test-results
+/frontend/dist
+/website/dist
+/docs/assets/demo

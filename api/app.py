@@ -4,14 +4,21 @@ import logging
 import os
 import sys
 
-import jwt
 from dotenv import load_dotenv
 from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from api.models.finding import DatabaseManager
-from api.observability import configure_logging, get_request_id, init_app, init_sentry
+from api.auth import SHARED_SECRET_MODE, KNOWN_ROLES, WRITE_ROLES, TokenRejected, build_verifier
+from api.models.finding import DatabaseManager, get_pool_stats
+from api.observability import (
+    configure_logging,
+    get_request_id,
+    init_app,
+    init_sentry,
+    probe_rate_limit,
+    set_pool_stats_provider,
+)
 
 load_dotenv()
 
@@ -29,7 +36,28 @@ _MAX_CONTENT_LENGTH = 2 * 1024 * 1024  # 2 MB
 
 _INSECURE_JWT_DEFAULT = "change-me-in-production"
 _MIN_JWT_SECRET_LENGTH = 32
+_MAX_AUTHORIZATION_HEADER_LENGTH = 8192
 _GENERATE_CMD = 'python -c "import secrets; print(secrets.token_urlsafe(32))"'
+
+# A token's signature proves who signed it, not what the bearer is allowed to
+# do. Every accepted token must carry one of these roles (see issue #294 and
+# api/auth.py). Only operator/admin may perform a write (any non-GET/HEAD);
+# viewer is read-only. This is enforced regardless of demo mode - public_demo
+# only ever widens *read* access to skip the token requirement entirely, it
+# does not touch write authorization.
+_KNOWN_ROLES = KNOWN_ROLES
+_WRITE_ROLES = WRITE_ROLES
+
+# POST paths that read-only roles (viewer) may also call
+_READ_ACCESSIBLE_POSTS = frozenset({"/api/agent/query"})
+
+# Generous enough for legitimate manual or automated readiness checks from
+# one source, but bounded well under the default pool size
+# (DB_POOL_MAX_CONN=10) so a single caller can never claim more than half
+# the pool's capacity by itself, even if every allowed request in the
+# window lands at once. See probe_rate_limit's docstring for why this is
+# in-memory rather than the shared Postgres-backed rate_limit().
+_READY_MAX_REQUESTS_PER_WINDOW = 5
 
 
 def _is_production() -> bool:
@@ -100,7 +128,21 @@ def create_app() -> Flask:
     # Trust exactly one reverse-proxy hop (Render's edge) for the client IP
     # and scheme, so request.remote_addr reflects the real caller instead of
     # collapsing every client onto Render's proxy address. Rate limiting and
-    # any other per-IP logic depend on this being accurate.
+    # any other per-IP logic (api.observability.probe_rate_limit,
+    # api.rate_limit.rate_limit) depend on this being accurate.
+    #
+    # This is a trust boundary, not just a convenience setting: x_for=1 makes
+    # Flask take the *last* entry of an inbound X-Forwarded-For header as the
+    # real client IP, on the assumption that Render's edge is the only thing
+    # capable of appending to it before the request reaches this process. If
+    # the origin were ever reachable directly - bypassing Render's edge, e.g.
+    # a misconfigured DNS record or a leaked origin IP - a direct caller's own
+    # X-Forwarded-For header would be trusted as-is, and they could set it to
+    # a fresh IP on every request. Every per-IP control in this file (the
+    # probe-endpoint limiter, the Postgres-backed rate limiter) would then
+    # bucket each request as a "new" caller, which is equivalent to no rate
+    # limiting for that path at all. Keeping the origin unreachable except
+    # through Render's edge is what this setting's correctness depends on.
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 
     # ------------------------------------------------------------------ #
@@ -110,11 +152,22 @@ def create_app() -> Flask:
     # every later before_request handler (including JWT auth) and to the
     # error handlers. Also mounts the public /metrics endpoint.
     init_app(app)
+    set_pool_stats_provider(get_pool_stats)
 
     # ------------------------------------------------------------------ #
     # Configuration & Security                                             #
     # ------------------------------------------------------------------ #
     app.config["JWT_SECRET"] = _resolve_jwt_secret()
+    # Read at request time so a rotated secret or test override applies.
+    verifier = build_verifier(lambda: app.config["JWT_SECRET"])
+    app.config["AUTH_MODE"] = verifier.mode
+    if verifier.mode == SHARED_SECRET_MODE and _is_production():
+        logger.warning(
+            "!!! SECURITY WARNING: OPENSHIELD_AUTH_MODE=shared_secret IN PRODUCTION !!! "
+            "Anyone holding JWT_SECRET can mint any role. Configure OPENSHIELD_AUTH_MODE=oidc "
+            "with OIDC_ISSUER, OIDC_AUDIENCE and OIDC_JWKS_URL for enterprise deployments "
+            "(docs/security/authentication.md)."
+        )
     app.config["MAX_CONTENT_LENGTH"] = _MAX_CONTENT_LENGTH
 
     # ------------------------------------------------------------------ #
@@ -138,6 +191,14 @@ def create_app() -> Flask:
             "PUBLIC DEMO MODE ENABLED (OPENSHIELD_PUBLIC_DEMO=true): "
             "Unauthenticated GET requests to /api/* are permitted. "
             "Do not use this setting with real Azure scan data in production."
+        )
+
+    if not os.environ.get("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS"):
+        logger.warning(
+            "!!! SECURITY WARNING: OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS NOT SET !!! "
+            "Any authenticated operator/admin token can trigger a scan against any "
+            "subscription_id. Set this to a comma-separated allowlist of the "
+            "subscription(s) this deployment is authorized to scan."
         )
 
     @app.teardown_appcontext
@@ -167,7 +228,7 @@ def create_app() -> Flask:
             return None
 
         auth = request.headers.get("Authorization", "")
-        if not auth.startswith("Bearer "):
+        if len(auth) > _MAX_AUTHORIZATION_HEADER_LENGTH or not auth.startswith("Bearer "):
             return jsonify(
                 {
                     "error": "Missing or malformed Authorization header",
@@ -177,38 +238,52 @@ def create_app() -> Flask:
 
         token = auth.split(" ", 1)[1]
         try:
-            payload = jwt.decode(
-                token,
-                app.config["JWT_SECRET"],
-                algorithms=["HS256"],
-            )
-            g.user = payload
-        except jwt.ExpiredSignatureError:
-            return jsonify({"error": "Token has expired", "request_id": get_request_id()}), 401
-        except jwt.InvalidTokenError:
-            logger.warning("Invalid JWT token")
-            return jsonify({"error": "Invalid token", "request_id": get_request_id()}), 401
+            principal = verifier.verify(token)
+        except TokenRejected as rejected:
+            return jsonify({"error": rejected.message, "request_id": get_request_id()}), rejected.status
+        g.user = principal
+
+        role = principal["role"]
+        if (
+            request.method not in ("GET", "HEAD")
+            and role not in _WRITE_ROLES
+            and request.path not in _READ_ACCESSIBLE_POSTS
+        ):
+            return jsonify(
+                {
+                    "error": "This token's role is not authorized for write operations",
+                    "request_id": get_request_id(),
+                }
+            ), 403
 
         return None
 
     # ------------------------------------------------------------------ #
     # Blueprints                                                            #
     # ------------------------------------------------------------------ #
+    from api.routes.agent import agent_bp
     from api.routes.ai import ai_bp
+    from api.routes.assurance import assurance_bp
+    from api.routes.attack_graph import attack_graph_bp
     from api.routes.cbom import cbom_bp
     from api.routes.compliance import compliance_bp
     from api.routes.drift import drift_bp
     from api.routes.findings import findings_bp
+    from api.routes.patterns import patterns_bp
     from api.routes.prioritization import prioritization_bp
     from api.routes.resources import resources_bp
     from api.routes.scans import scans_bp
     from api.routes.score import score_bp
 
+    app.register_blueprint(agent_bp)
     app.register_blueprint(ai_bp)
+    app.register_blueprint(assurance_bp)
+    app.register_blueprint(attack_graph_bp)
     app.register_blueprint(cbom_bp)
     app.register_blueprint(compliance_bp)
     app.register_blueprint(drift_bp)
     app.register_blueprint(findings_bp)
+    app.register_blueprint(patterns_bp)
     app.register_blueprint(prioritization_bp)
     app.register_blueprint(resources_bp)
     app.register_blueprint(scans_bp)
@@ -230,11 +305,15 @@ def create_app() -> Flask:
         return jsonify({"status": "ok"})
 
     @app.get("/ready")
+    @probe_rate_limit(_READY_MAX_REQUESTS_PER_WINDOW)
     def ready():
         """Readiness probe: 200 when the database is reachable, else 503."""
         try:
-            db = DatabaseManager()
-            db.ping()
+            # Register the manager on Flask's request context before pinging.
+            # The existing teardown handler then returns the pooled connection
+            # on both the success and error paths.
+            g.db = DatabaseManager()
+            g.db.ping()
             return jsonify({"status": "ready"}), 200
         except Exception as exc:
             logger.warning("Readiness check failed: %s", exc)

@@ -41,12 +41,12 @@ def test_list_scans_error_does_not_leak_exception(client, auth_headers):
 
 def test_get_scan_status_error_does_not_leak_exception(client, auth_headers):
     with patch.object(scans_route, "_get_db", return_value=_raising_db("get_scan")):
-        resp = client.get("/api/scans/some-id", headers=auth_headers)
+        resp = client.get("/api/scans/00000000-0000-0000-0000-000000000001", headers=auth_headers)
     _assert_no_leak(resp, 500)
 
 
 def test_trigger_scan_db_error_does_not_leak_exception(client, auth_headers):
-    with patch.object(scans_route, "_get_db", return_value=_raising_db("create_pending_scan")):
+    with patch.object(scans_route, "_get_db", return_value=_raising_db("admit_scan")):
         resp = client.post(
             "/api/scans/trigger",
             json={"subscription_id": "00000000-0000-0000-0000-000000000001"},
@@ -92,7 +92,7 @@ def test_resources_error_does_not_leak_exception(client, auth_headers):
 
 
 def test_prioritization_error_does_not_leak_exception(client, auth_headers):
-    with patch.object(prioritization_route, "_get_db", return_value=_raising_db("get_findings")):
+    with patch.object(prioritization_route, "_get_db", return_value=_raising_db("_get_conn")):
         resp = client.get("/api/prioritization", headers=auth_headers)
     _assert_no_leak(resp, 500)
 

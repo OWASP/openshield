@@ -46,16 +46,22 @@ class MockAzureClient:
     """Drop-in replacement for AzureClient that returns configured fake data."""
 
     def __init__(self) -> None:
-        self._storage_accounts: List[Any] = []
+        self._storage_accounts: Optional[List[Any]] = []
         self._network_security_groups: List[Any] = []
+        self._express_route_ports: Optional[List[Any]] = []
         self._virtual_machines: List[Any] = []
-        self._key_vaults: List[Any] = []
-        self._sql_servers: List[Any] = []
+        self._virtual_machine_scale_sets: List[Any] = []
+        self._key_vaults: Optional[List[Any]] = []
+        self._sql_servers: Optional[List[Any]] = []
         self._service_principals: List[Any] = []
         self._sql_firewall_rules: Dict[Tuple[str, str], List[Any]] = {}
         # --- Additional state added for full rule-coverage tests ---------- #
         self._network_interfaces: Dict[Tuple[str, str], Any] = {}
+        self._all_network_interfaces: Optional[List[Any]] = []
+        self._route_tables: Optional[List[Any]] = []
+        self._subnets: Dict[str, Optional[Any]] = {}
         self._vm_extensions: Dict[Tuple[str, str], Optional[List[Any]]] = {}
+        self._disks: Dict[str, Optional[Any]] = {}
         self._storage_lifecycle: Dict[Tuple[str, str], Optional[bool]] = {}
         self._storage_logging: Dict[Tuple[str, str, str], Optional[bool]] = {}
         self._virtual_networks: List[Any] = []
@@ -72,31 +78,67 @@ class MockAzureClient:
         self._kv_keys: Dict[str, List[Any]] = {}
         self._diagnostic_settings: Dict[str, Optional[bool]] = {}
         self._diagnostic_default: Optional[bool] = False
+        self._jit_policies: Optional[List[Any]] = []
         self._conditional_access_policies: List[Any] = []
         # Credential stub for Graph/SDK-based rules (idn_003..009).
         self.credential = _StubCredential()
         self._regions_with_resources: List[str] = []
         self._network_watcher_regions: List[str] = []
-        self._nsg_flow_logs: Dict[str, List[Any]] = {}
+        self._flow_logs_by_region: Dict[str, Optional[List[Any]]] = {}
         self._dns_zones: List[Any] = []
         self._dns_record_sets: Dict[Tuple[str, str], List[Any]] = {}
         self._web_apps: List[Any] = []
         self._managed_clusters: Optional[List[Any]] = []
+        self._aks_security_posture: Optional[List[Any]] = []
         self._applications: Optional[List[Dict[str, Any]]] = []
         self._managed_identity_principals: Optional[List[Dict[str, Any]]] = []
         self._subscription_role_assignments: Optional[List[Any]] = []
         self._container_registries: Optional[List[Any]] = []
         self._blob_containers: Dict[Tuple[str, str], Optional[List[Any]]] = {}
         self._blob_service_properties: Dict[Tuple[str, str], Optional[Any]] = {}
+        self._security_assessments: Optional[List[Any]] = None
+        self._vm_patch_status: Dict[Tuple[str, str], Optional[Any]] = {}
         # None by default, matching AzureClient.devops_client's "not configured" state.
         self.devops_client: Optional[Any] = None
+        # Privileged access / identity collectors (issue #258)
+        self._privileged_role_members: Optional[List[Dict[str, Any]]] = []
+        self._privileged_users_mfa_methods: Optional[List[Dict[str, Any]]] = []
+        self._pim_role_assignments: Optional[List[Dict[str, Any]]] = []
+        self._identity_protection_policies: Optional[Dict[str, Any]] = {
+            "userRiskPolicy": {"isEnabled": True, "riskLevel": "medium"},
+            "signInRiskPolicy": {"isEnabled": True, "riskLevel": "medium"},
+        }
+        self._privileged_groups: Optional[List[Dict[str, Any]]] = []
         # Some rules read azure_client.subscription_id when constructing an
         # SDK management client inside scan() (e.g. AZ-NET-007..010).
         self.subscription_id = "00000000-0000-0000-0000-000000000001"
 
-    def set_storage_accounts(self, accounts: List[Any]) -> "MockAzureClient":
+    def set_storage_accounts(self, accounts: Optional[List[Any]]) -> "MockAzureClient":
+        """``None`` simulates a failed list call, as AzureClient.list_storage_accounts() reports it."""
         self._storage_accounts = accounts
         return self
+
+    def set_express_route_ports(self, ports: Optional[List[Any]]) -> "MockAzureClient":
+        """Configure ExpressRoute Direct inventory; ``None`` represents an API failure."""
+        self._express_route_ports = ports
+        return self
+
+    def get_express_route_ports(self) -> Optional[List[Any]]:
+        return self._express_route_ports
+
+    def set_network_interfaces(self, interfaces: Optional[List[Any]]) -> "MockAzureClient":
+        self._all_network_interfaces = interfaces
+        return self
+
+    def get_network_interfaces(self) -> Optional[List[Any]]:
+        return self._all_network_interfaces
+
+    def set_route_tables(self, route_tables: Optional[List[Any]]) -> "MockAzureClient":
+        self._route_tables = route_tables
+        return self
+
+    def get_route_tables(self) -> Optional[List[Any]]:
+        return self._route_tables
 
     def set_managed_clusters(self, clusters: Optional[List[Any]]) -> "MockAzureClient":
         """Configure AKS inventory; ``None`` represents an API failure."""
@@ -105,6 +147,14 @@ class MockAzureClient:
 
     def get_managed_clusters(self) -> Optional[List[Any]]:
         return self._managed_clusters
+
+    def set_aks_security_posture(self, posture: Optional[List[Any]]) -> "MockAzureClient":
+        """Configure AKS enterprise evidence; ``None`` represents collection failure."""
+        self._aks_security_posture = posture
+        return self
+
+    def get_aks_security_posture(self) -> Optional[List[Any]]:
+        return self._aks_security_posture
 
     def set_applications(self, applications: Optional[List[Dict[str, Any]]]) -> "MockAzureClient":
         self._applications = applications
@@ -135,6 +185,14 @@ class MockAzureClient:
     def get_container_registries(self) -> Optional[List[Any]]:
         return self._container_registries
 
+    def list_devops_service_endpoints(self) -> Optional[List[Any]]:
+        """Mirror AzureClient: raise when ``devops_client`` is unset, else delegate."""
+        from scanner.devops_client import IntegrationNotConfigured
+
+        if self.devops_client is None:
+            raise IntegrationNotConfigured("Azure DevOps is not configured")
+        return self.devops_client.get_service_endpoints()
+
     def set_blob_containers(
         self, resource_group: str, account_name: str, containers: Optional[List[Any]]
     ) -> "MockAzureClient":
@@ -163,11 +221,17 @@ class MockAzureClient:
         self._virtual_machines = vms
         return self
 
-    def set_key_vaults(self, vaults: List[Any]) -> "MockAzureClient":
+    def set_virtual_machine_scale_sets(self, scale_sets: List[Any]) -> "MockAzureClient":
+        self._virtual_machine_scale_sets = scale_sets
+        return self
+
+    def set_key_vaults(self, vaults: Optional[List[Any]]) -> "MockAzureClient":
+        """``None`` simulates a failed list call, as AzureClient.list_key_vaults() reports it."""
         self._key_vaults = vaults
         return self
 
-    def set_sql_servers(self, servers: List[Any]) -> "MockAzureClient":
+    def set_sql_servers(self, servers: Optional[List[Any]]) -> "MockAzureClient":
+        """``None`` simulates a failed list call, as AzureClient.list_sql_servers() reports it."""
         self._sql_servers = servers
         return self
 
@@ -181,8 +245,11 @@ class MockAzureClient:
         self._sql_firewall_rules[(resource_group, server_name)] = rules
         return self
 
-    def get_storage_accounts(self) -> List[Any]:
+    def list_storage_accounts(self) -> Optional[List[Any]]:
         return self._storage_accounts
+
+    def get_storage_accounts(self) -> List[Any]:
+        return self._storage_accounts or []
 
     def get_network_security_groups(self) -> List[Any]:
         return self._network_security_groups
@@ -190,11 +257,20 @@ class MockAzureClient:
     def get_virtual_machines(self) -> List[Any]:
         return self._virtual_machines
 
-    def get_key_vaults(self) -> List[Any]:
+    def get_virtual_machine_scale_sets(self) -> List[Any]:
+        return self._virtual_machine_scale_sets
+
+    def list_key_vaults(self) -> Optional[List[Any]]:
         return self._key_vaults
 
-    def get_sql_servers(self) -> List[Any]:
+    def get_key_vaults(self) -> List[Any]:
+        return self._key_vaults or []
+
+    def list_sql_servers(self) -> Optional[List[Any]]:
         return self._sql_servers
+
+    def get_sql_servers(self) -> List[Any]:
+        return self._sql_servers or []
 
     def get_service_principals(self) -> List[Any]:
         return self._service_principals
@@ -213,6 +289,14 @@ class MockAzureClient:
     def get_network_interface(self, resource_group: str, nic_name: str) -> Optional[Any]:
         return self._network_interfaces.get((resource_group, nic_name))
 
+    def set_subnet(self, subnet_id: str, subnet: Optional[Any]) -> "MockAzureClient":
+        """Configure the Subnet resource returned for a subnet ID; ``None`` represents an unreadable subnet."""
+        self._subnets[subnet_id] = subnet
+        return self
+
+    def get_subnet(self, subnet_id: str) -> Optional[Any]:
+        return self._subnets.get(subnet_id)
+
     def set_vm_extensions(
         self, resource_group: str, vm_name: str, extensions: Optional[List[Any]]
     ) -> "MockAzureClient":
@@ -222,6 +306,44 @@ class MockAzureClient:
     def get_vm_extensions(self, resource_group: str, vm_name: str) -> Optional[List[Any]]:
         # Default to an empty list (compliant-by-default) unless configured.
         return self._vm_extensions.get((resource_group, vm_name), [])
+
+    def set_disk(self, disk_id: str, disk: Optional[Any]) -> "MockAzureClient":
+        """Configure the Disk resource returned for a managed disk ID; ``None`` represents an unreadable disk."""
+        self._disks[disk_id] = disk
+        return self
+
+    def get_disk(self, disk_id: str) -> Optional[Any]:
+        return self._disks.get(disk_id)
+
+    def set_jit_policies(self, policies: Optional[List[Any]]) -> "MockAzureClient":
+        """Configure the Defender for Cloud JIT policies; ``None`` represents an unreadable/indeterminate result."""
+        self._jit_policies = policies
+        return self
+
+    def get_jit_network_access_policies(self) -> Optional[List[Any]]:
+        return self._jit_policies
+
+    def set_vm_patch_status(self, resource_group: str, vm_name: str, summary: Optional[Any]) -> "MockAzureClient":
+        """Configure the AvailablePatchSummary returned for a VM; ``None`` means no real
+        assessment evidence is available."""
+        self._vm_patch_status[(resource_group, vm_name)] = summary
+        return self
+
+    def get_vm_patch_status(self, resource_group: str, vm_name: str) -> Optional[Any]:
+        return self._vm_patch_status.get((resource_group, vm_name))
+
+    # ------------------------------------------------------------------ #
+    # Microsoft Defender for Cloud                                          #
+    # ------------------------------------------------------------------ #
+
+    def set_security_assessments(self, assessments: Optional[List[Any]]) -> "MockAzureClient":
+        """Configure Defender for Cloud assessments; ``None`` represents an API failure
+        or a subscription that was never onboarded to Defender for Cloud."""
+        self._security_assessments = assessments
+        return self
+
+    def get_security_assessments(self) -> Optional[List[Any]]:
+        return self._security_assessments
 
     # ------------------------------------------------------------------ #
     # Storage — lifecycle & service logging (three-state: True/False/None) #
@@ -284,17 +406,16 @@ class MockAzureClient:
     def get_vnet_peerings(self, resource_group: str, vnet_name: str) -> List[Any]:
         return self._vnet_peerings.get((resource_group, vnet_name), [])
 
-    def set_nsg_flow_logs(self, resource_group: str, flow_logs: List[Any]) -> "MockAzureClient":
-        # NOTE: az_net_012 calls get_nsg_flow_logs(resource_group) with a single
-        # argument and iterates the result. This mock matches that *expected*
-        # contract so the rule's detection logic can be exercised. The real
-        # AzureClient does not implement get_nsg_flow_logs at all — see the
-        # validation report (AZ-NET-012 always false-positives in production).
-        self._nsg_flow_logs[resource_group] = flow_logs
+    def set_flow_logs_by_region(self, region: str, flow_logs: Optional[List[Any]]) -> "MockAzureClient":
+        # ``None`` models a region whose Network Watcher/flow-log listing
+        # failed (or wasn't set at all - regions absent from this dict are
+        # the same case). A region simply never set here means "no Network
+        # Watcher found there", matching AzureClient.get_flow_logs()'s contract.
+        self._flow_logs_by_region[region] = flow_logs
         return self
 
-    def get_nsg_flow_logs(self, resource_group: str) -> List[Any]:
-        return self._nsg_flow_logs.get(resource_group, [])
+    def get_flow_logs(self) -> Dict[str, Optional[List[Any]]]:
+        return self._flow_logs_by_region
 
     def set_regions_with_resources(self, regions: List[str]) -> "MockAzureClient":
         self._regions_with_resources = regions
@@ -400,6 +521,45 @@ class MockAzureClient:
 
     def get_web_apps(self) -> List[Any]:
         return self._web_apps
+
+    # ------------------------------------------------------------------ #
+    # Privileged Access & Identity (issue #258)                            #
+    # ------------------------------------------------------------------ #
+
+    def set_privileged_role_members(self, members: Optional[List[Dict[str, Any]]]) -> "MockAzureClient":
+        self._privileged_role_members = members
+        return self
+
+    def get_privileged_role_members(self) -> Optional[List[Dict[str, Any]]]:
+        return self._privileged_role_members
+
+    def set_privileged_users_mfa_methods(self, methods: Optional[List[Dict[str, Any]]]) -> "MockAzureClient":
+        self._privileged_users_mfa_methods = methods
+        return self
+
+    def get_privileged_users_mfa_methods(self) -> Optional[List[Dict[str, Any]]]:
+        return self._privileged_users_mfa_methods
+
+    def set_pim_role_assignments(self, assignments: Optional[List[Dict[str, Any]]]) -> "MockAzureClient":
+        self._pim_role_assignments = assignments
+        return self
+
+    def get_pim_role_assignments(self) -> Optional[List[Dict[str, Any]]]:
+        return self._pim_role_assignments
+
+    def set_identity_protection_policies(self, policies: Optional[Dict[str, Any]]) -> "MockAzureClient":
+        self._identity_protection_policies = policies
+        return self
+
+    def get_identity_protection_policies(self) -> Optional[Dict[str, Any]]:
+        return self._identity_protection_policies
+
+    def set_privileged_groups(self, groups: Optional[List[Dict[str, Any]]]) -> "MockAzureClient":
+        self._privileged_groups = groups
+        return self
+
+    def get_privileged_groups(self) -> Optional[List[Dict[str, Any]]]:
+        return self._privileged_groups
 
     @staticmethod
     def parse_resource_id(resource_id: str) -> Dict[str, str]:

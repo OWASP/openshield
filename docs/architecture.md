@@ -2,7 +2,7 @@
 
 ## Overview
 
-OpenShield is a modular, open source Cloud Security Posture Management (CSPM) platform for Azure. It scans your Azure subscription against 65 security rules, maps findings to compliance frameworks (CIS, NIST CSF, ISO 27001, SOC 2), stores results in PostgreSQL, and exposes posture data through a Flask REST API consumed by a live React dashboard.
+OpenShield is a modular, open source Cloud Security Posture Management (CSPM) platform for Azure. It scans Azure and connected Kubernetes evidence against documented security rules, maps findings to compliance frameworks (CIS, NIST CSF, ISO 27001, SOC 2), stores results in PostgreSQL, and exposes posture data through a Flask REST API consumed by a live React dashboard.
 
 ---
 
@@ -43,9 +43,9 @@ OpenShield is a modular, open source Cloud Security Posture Management (CSPM) pl
 ┌───────────▼──────────────────────────────────────────────────────┐
 │                   Rule Modules (scanner/rules/)                   │
 │                                                                   │
-│  65 rule files across Storage, Network, Identity, Database,       │
-│  Compute, Key Vault, AKS, post-quantum cryptography, and          │
-│  Supply Chain (Container Registry, IaC state, DevOps pipelines)   │
+│  Rule files across Storage, Network, Identity, Database,          │
+│  Compute, Key Vault, AKS, post-quantum cryptography, Backup,      │
+│  Serverless, Private Endpoint posture, and Supply Chain           │
 └───────────┬───────────────────────────────────────────────────────┘
             │ calls
 ┌───────────▼──────────────────────────────────────────────────────┐
@@ -111,19 +111,27 @@ result = engine.run_scan()
 
 ### 4. Current Rule Modules
 
-There are 65 rule files in `scanner/rules/`. See `docs/rules-reference.md` for the full table.
+See `docs/rules-reference.md` for the full table of documented controls.
 
 | Category | Count | Rules |
 |---|---|---|
-| Storage | 5 | AZ-STOR-001 to 005 |
-| Network | 15 | AZ-NET-001 to 015 |
-| Identity | 15 | AZ-IDN-001 to 015 |
-| Database | 4 | AZ-DB-001 to 004 |
+| Storage | 10 | AZ-STOR-001 to 010 |
+| Network | 27 | AZ-NET-001 to 027 |
+| Identity | 25 | AZ-IDN-001 to 025 |
+| Database | 7 | AZ-DB-001 to 007 |
+| Cosmos DB | 2 | AZ-COSMOS-001 to 002 |
+| Managed Cache | 1 | AZ-CACHE-001 |
 | Compute | 4 | AZ-CMP-001 to 004 |
-| Key Vault | 5 | AZ-KV-001 to 005 |
-| Kubernetes | 6 | AZ-AKS-001 to 006 |
+| Key Vault | 6 | AZ-KV-001 to 006 |
+| Kubernetes | 27 | AZ-AKS-001 to 027 |
 | Post-quantum | 3 | AZ-PQC-001 to 003 |
+| Governance | 10 | AZ-GOV-001 to 010 |
+| Backup | 4 | AZ-BAK-001, 002, 004, 006 |
+| Serverless | 5 | AZ-FUNC-001 to 005 |
+| Private Endpoint | 6 | AZ-PE-001 to 006 |
 | Supply Chain | 8 | AZ-SC-001 to 008 |
+| Security Operations | 10 | AZ-SECOPS-001 to 010 |
+| Data Link | 2 | AZ-DL-001 to 002 |
 
 Every rule has a matching Azure CLI playbook in `playbooks/cli/`.
 
@@ -135,7 +143,7 @@ Every finding returned by a rule must conform to this schema:
 {
     "rule_id": str,  # e.g. "AZ-STOR-001"
     "rule_name": str,
-    "severity": str,  # HIGH | MEDIUM | LOW | INFO
+    "severity": str,  # CRITICAL | HIGH | MEDIUM | LOW | INFO
     "category": str,  # Storage | Network | Identity | Database | Compute | Key Vault
     "resource_id": str,  # full Azure resource ID
     "resource_name": str,
@@ -143,7 +151,7 @@ Every finding returned by a rule must conform to this schema:
     "description": str,
     "remediation": str,
     "playbook": str,  # path to the CLI remediation script
-    "frameworks": dict,  # {"CIS": "3.5", "NIST": "PR.AC-3", "ISO27001": "A.9.4.1"}
+    "frameworks": dict,  # {"CIS": "3.5", "NIST": "PR.AC-3", "ISO27001": "A.8.3"}
     "metadata": dict,  # optional rule-specific context
     "detected_at": str,  # ISO 8601, added by engine
     "scan_id": str,  # UUID, added by engine
@@ -181,7 +189,8 @@ run_scan()
     → CVE enrichment via NVD API (cve_references, cvss_score, exploit_available)
     → db.save_scan(result)           # persists to PostgreSQL
     →   scans row: scan_id, subscription_id, started_at, completed_at,
-                   total_findings, score (severity-weighted 0-100)
+                   total_findings, score (severity-weighted 0-100),
+                   severity_contract_version
     →   findings rows: one per finding with full metadata + CVE fields
     → return scan result JSON
 
@@ -194,8 +203,10 @@ GET /api/findings
     → returns { count, findings[] }
 
 GET /api/score
-    → db.get_score()                 # severity-weighted: HIGH -10, MEDIUM -5, LOW -2
-    → returns plain integer (e.g. 18)
+    → db.get_score()                 # contract v1: CRITICAL -20, HIGH -10, MEDIUM -5, LOW -2
+    → returns { status, score, max_score } — status is "OK" (score: 0-100) or
+      "NO_SCAN_DATA" (score: null) when no completed scan exists yet, never a
+      false 100
 
 GET /api/resources
     → aggregates unique resources from latest scan's findings
@@ -249,9 +260,10 @@ The flow:
 2. Use the second CLI argument as `scan_id`, or generate one from the current UTC timestamp.
 3. Accept either a raw findings list or an object with a `findings` array.
 4. Normalise each finding into Sentinel-friendly fields such as `RuleId`, `RuleName`, `Severity`, `SeverityScore`, `ResourceId`, and `TimeGenerated`.
-5. HMAC-sign the payload with `SENTINEL_SHARED_KEY`.
-6. POST the records to the Log Analytics Data Collector API.
-7. Query and analytics rules in `sentinel/rules/` operate on `OpenShieldFindings_CL`.
+5. Validate the complete batch before sending it. If configuration or any record is invalid, reject the entire batch with a concise error and send no records.
+6. HMAC-sign the payload with `SENTINEL_SHARED_KEY`.
+7. POST the records to the Log Analytics Data Collector API.
+8. Query and analytics rules in `sentinel/rules/` operate on `OpenShieldFindings_CL`.
 
 Required environment variables:
 

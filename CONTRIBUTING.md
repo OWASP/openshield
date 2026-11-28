@@ -6,6 +6,11 @@ Welcome! OpenShield is built by the community - students, developers, and securi
 
 ## What Can I Contribute?
 
+For Python development on Linux/Python 3.11, install the runtime and test tools with
+`python -m pip install --require-hashes --only-binary=:all: -r requirements-dev.txt`.
+Production installs use `requirements.txt` and exclude test/lint tools. See
+[dependency locking](docs/dependency-locking.md) before changing dependencies.
+
 | Contribution Type | Difficulty | Time |
 |---|---|---|
 | New misconfiguration scan rule | Beginner | 20–30 min |
@@ -26,7 +31,7 @@ Every misconfiguration rule is a self-contained Python file in `scanner/rules/`.
 
 ### Step 1 - Pick an Issue
 
-Browse issues labelled [`good-first-issue`](https://github.com/openshield-org/openshield/issues?q=label%3Agood-first-issue) or [`help-wanted`](https://github.com/openshield-org/openshield/issues?q=label%3Ahelp-wanted).
+Browse issues labelled [`good-first-issue`](https://github.com/OWASP/openshield/issues?q=label%3Agood-first-issue) or [`help-wanted`](https://github.com/OWASP/openshield/issues?q=label%3Ahelp-wanted).
 
 Comment on the issue: **"I'd like to work on this"** - we will assign it to you.
 
@@ -50,9 +55,9 @@ from typing import Any, Dict, List
 
 RULE_ID = "AZ-STOR-001"
 RULE_NAME = "Public Blob Access Enabled on Storage Account"
-SEVERITY = "HIGH"  # HIGH / MEDIUM / LOW / INFO
+SEVERITY = "HIGH"  # CRITICAL / HIGH / MEDIUM / LOW / INFO
 CATEGORY = "Storage"  # Storage / Network / Identity / Database / Compute / Key Vault / Kubernetes
-FRAMEWORKS = {"CIS": "3.5", "NIST": "PR.AC-3", "ISO27001": "A.9.4.1"}
+FRAMEWORKS = {"CIS": "3.5", "NIST": "PR.AC-3", "ISO27001": "A.8.3"}
 DESCRIPTION = (
     "Storage accounts with public blob access enabled allow anyone on the "
     "internet to read data without authentication. This can lead to data "
@@ -89,6 +94,8 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
 ```
 
 That's it. One file, one rule.
+
+Choose severity using the versioned [finding severity contract](docs/severity-contract.md). Rule files must use a canonical contract value; aliases such as `INFORMATIONAL` are accepted at API boundaries but are not valid rule declarations.
 
 ### Step 4 - Add a Remediation Playbook
 
@@ -151,7 +158,7 @@ Adds scan rule AZ-STOR-001 - detects storage accounts with public blob access en
 - Rule ID: AZ-STOR-001
 - Severity: HIGH
 - Category: Storage
-- Frameworks mapped: CIS 3.5, NIST PR.AC-3, ISO 27001 A.9.4.1, SOC 2 CC6.6
+- Frameworks mapped: CIS 3.5, NIST PR.AC-3, ISO 27001 A.8.3, SOC 2 CC6.6
 
 ## Tested against
 - [ ] Azure free trial subscription
@@ -176,7 +183,7 @@ Use the format: `AZ-[CATEGORY]-[NUMBER]`
 | Database | DB | AZ-DB-001 |
 | Compute | CMP | AZ-CMP-001 |
 | Key Vault | KV | AZ-KV-001 |
-| Kubernetes (AKS) | AKS | AZ-AKS-001 |
+| Kubernetes (AKS) | AKS | AZ-AKS-001 to AZ-AKS-021 |
 
 Check existing rules before picking a number to avoid clashes.
 
@@ -201,11 +208,15 @@ Use the existing wrapper methods in `scanner/azure_client.py` rather than constr
 | `azure_client.get_sql_server_auditing_policy(resource_group, server_name)` | ServerBlobAuditingPolicy or None |
 | `azure_client.get_key_vaults()` | List of Key Vault objects |
 | `azure_client.get_managed_clusters()` | List of AKS ManagedCluster objects, or `None` on API failure |
+| `azure_client.get_aks_security_posture()` | Cached ARM, Defender, and Kubernetes evidence, or `None` on AKS inventory failure |
 | `azure_client.get_applications()` | Paginated App Registration dictionaries, or `None` on Graph failure |
 | `azure_client.get_managed_identity_service_principals()` | Managed Identity service principals, or `None` on Graph failure |
 | `azure_client.get_subscription_role_assignments()` | Subscription RBAC assignments, or `None` on API failure |
 | `azure_client.get_service_principals()` | List of role assignments for service principals |
 | `azure_client.get_conditional_access_policies()` | List of Conditional Access policy dicts from Microsoft Graph |
+| `azure_client.get_function_app_security_posture()` | Cached, secret-free Function App posture dicts, or `None` on API failure |
+| `azure_client.get_private_endpoint_posture()` | Public-access and approved Private Link state for supported PaaS resources, or `None` on API failure |
+| `azure_client.get_recovery_vault_security_posture()` | Cached Recovery Services vault security settings, or `None` on API failure |
 
 Most list methods return an empty list on failure. Methods that fetch one resource or one policy return `None` when the result cannot be determined.
 
