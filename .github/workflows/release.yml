@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_recovery:
+        description: Publish the original v0.4.0 distributions after environment approval
+        type: boolean
+        default: false
 
 concurrency:
   group: signed-release-${{ github.ref }}
@@ -13,6 +19,7 @@ permissions: {}
 
 jobs:
   release:
+    if: github.event_name == 'push'
     permissions:
       contents: write
       id-token: write
@@ -165,9 +172,55 @@ jobs:
             python-dist/*.tar.gz
           if-no-files-found: error
 
+  pypi-recovery:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'OWASP/openshield' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      checksums_digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify original run, artifact and signed tag
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.recover_pypi_v040 source
+      - name: Download original validated distributions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id }}
+          artifact-ids: ${{ steps.source.outputs.artifact_id }}
+          path: python-dist
+          merge-multiple: true
+      - name: Verify exact distributions and metadata
+        id: verify
+        run: python3 -m scripts.recover_pypi_v040 distributions python-dist
+      - name: Stage verified distributions for the PyPI job
+        id: upload
+        if: inputs.publish_recovery
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pypi-recovery-v0.4.0-${{ github.run_attempt }}
+          path: python-dist/*
+          if-no-files-found: error
+
   pypi:
-    needs: python-artifacts
-    if: github.repository == 'OWASP/openshield'
+    needs: [python-artifacts, pypi-recovery]
+    if: >-
+      !cancelled() && github.repository == 'OWASP/openshield' &&
+      ((github.event_name == 'push' && needs.python-artifacts.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+        github.ref_protected && inputs.publish_recovery && needs.pypi-recovery.result == 'success'))
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -176,12 +229,13 @@ jobs:
       - name: Download validated distributions
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          artifact-ids: ${{ needs.python-artifacts.outputs.artifact_id }}
+          artifact-ids: ${{ needs.python-artifacts.outputs.artifact_id || needs.pypi-recovery.outputs.artifact_id }}
           path: python-dist
+          merge-multiple: true
       - name: Verify distribution digests
         working-directory: python-dist
         env:
-          EXPECTED_DIGEST: ${{ needs.python-artifacts.outputs.checksums_digest }}
+          EXPECTED_DIGEST: ${{ needs.python-artifacts.outputs.checksums_digest || needs.pypi-recovery.outputs.checksums_digest }}
         run: |
           set -euo pipefail
           shopt -s nullglob dotglob

@@ -34,6 +34,12 @@ def verify(environment: dict[str, str], run=command) -> dict[str, str]:
     if (expected_tag or "RELEASE_COMMIT" in environment) and not SHA.fullmatch(expected_tag):
         raise ValueError("Invalid expected annotated-tag object")
 
+    return verify_signed_source(tag, commit, expected_tag, run, checkout=True)
+
+
+def verify_signed_source(
+    tag: str, commit: str, expected_tag: str, run=command, *, checkout: bool = False
+) -> dict[str, str]:
     ref = json.loads(run(["gh", "api", f"repos/{REPOSITORY}/git/ref/tags/{tag}"]))
     obj = ref.get("object", {})
     tag_object = obj.get("sha", "")
@@ -48,7 +54,7 @@ def verify(environment: dict[str, str], run=command) -> dict[str, str]:
     target = signed.get("object", {})
     if signed.get("tag") != tag or target.get("type") != "commit" or target.get("sha") != commit:
         raise ValueError("The signed tag must directly identify the event commit")
-    if run(["git", "rev-parse", "HEAD"]) != commit:
+    if checkout and run(["git", "rev-parse", "HEAD"]) != commit:
         raise ValueError("Checkout differs from the verified commit")
     run(["git", "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"])
     # Nonzero exit, including transport/repository errors, prevents publication.
