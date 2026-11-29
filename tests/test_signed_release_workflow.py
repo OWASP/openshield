@@ -70,13 +70,18 @@ def test_pypi_uses_immutable_artifact_from_validated_release_job():
     assert build["outputs"]["artifact_id"] == "${{ steps.upload.outputs.artifact-id }}"
 
     publish = jobs["pypi"]
-    assert publish["needs"] == "python-artifacts"
-    assert publish["if"] == "github.repository == 'OWASP/openshield'"
+    assert publish["needs"] == ["python-artifacts", "pypi-recovery"]
+    assert "needs.python-artifacts.result == 'success'" in publish["if"]
     assert publish["environment"] == "pypi"
     assert publish["permissions"] == {"id-token": "write"}
     download, check, upload = publish["steps"]
-    assert download["with"]["artifact-ids"] == "${{ needs.python-artifacts.outputs.artifact_id }}"
-    assert check["env"]["EXPECTED_DIGEST"] == "${{ needs.python-artifacts.outputs.checksums_digest }}"
+    assert download["with"]["artifact-ids"] == (
+        "${{ needs.python-artifacts.outputs.artifact_id || needs.pypi-recovery.outputs.artifact_id }}"
+    )
+    assert download["with"]["merge-multiple"] is True
+    assert check["env"]["EXPECTED_DIGEST"] == (
+        "${{ needs.python-artifacts.outputs.checksums_digest || needs.pypi-recovery.outputs.checksums_digest }}"
+    )
     assert re.fullmatch(r"pypa/gh-action-pypi-publish@[0-9a-f]{40}", upload["uses"])
     assert upload["with"] == {"packages-dir": "python-dist/", "attestations": True}
 
@@ -104,3 +109,36 @@ def test_publish_distribution_check_rejects_mutated_set(tmp_path, mutation):
         sdist.unlink()
     result = subprocess.run(["bash", "-c", check["run"]], cwd=tmp_path, env={**os.environ, "EXPECTED_DIGEST": digest})
     assert (result.returncode == 0) == (mutation is None)
+
+
+def test_dispatch_is_verify_only_by_default_and_cannot_run_release_jobs():
+    workflow = _workflow()
+    assert workflow[True]["workflow_dispatch"]["inputs"]["publish_recovery"]["default"] is False
+    jobs = workflow["jobs"]
+    assert jobs["release"]["if"] == "github.event_name == 'push'"
+    for job in ("container", "python-artifacts"):
+        assert jobs[job]["needs"] == "release"
+        assert "if" not in jobs[job]
+
+    recovery = jobs["pypi-recovery"]
+    assert recovery["if"] == (
+        "github.event_name == 'workflow_dispatch' && github.repository == 'OWASP/openshield' && "
+        "github.ref == 'refs/heads/main' && github.ref_protected"
+    )
+    assert recovery["permissions"] == {"actions": "read", "contents": "read"}
+    assert "environment" not in recovery
+    _, source, download, verify, stage = recovery["steps"]
+    assert source["run"] == "python3 -m scripts.recover_pypi_v040 source"
+    assert download["with"] == {
+        "github-token": "${{ github.token }}",
+        "run-id": "${{ steps.source.outputs.run_id }}",
+        "artifact-ids": "${{ steps.source.outputs.artifact_id }}",
+        "path": "python-dist",
+        "merge-multiple": True,
+    }
+    assert verify["run"] == "python3 -m scripts.recover_pypi_v040 distributions python-dist"
+    assert stage["if"] == "inputs.publish_recovery"
+    assert (
+        "github.ref_protected && inputs.publish_recovery && needs.pypi-recovery.result == 'success'"
+        in jobs["pypi"]["if"]
+    )
