@@ -10,6 +10,9 @@ from setuptools import setup
 from setuptools.command.build_py import build_py
 
 
+RELEASE_VERSION = "0.4.0"
+
+
 class CliBuildPy(build_py):
     """Keep hosted worker entry points out of the standalone distribution."""
 
@@ -28,6 +31,8 @@ def version() -> str:
     if tag:
         if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
             raise ValueError("RELEASE_TAG must be a vMAJOR.MINOR.PATCH tag")
+        if tag != f"v{RELEASE_VERSION}":
+            raise ValueError(f"RELEASE_TAG {tag} does not match package release version {RELEASE_VERSION}")
         tagged_commit = subprocess.check_output(["git", "rev-parse", f"{tag}^{{commit}}"], text=True).strip()
         current_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         if tagged_commit != current_commit:

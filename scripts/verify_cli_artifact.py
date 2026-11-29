@@ -53,9 +53,18 @@ def verify_archive_scope(artifact: Path) -> None:
 
 def main() -> None:
     artifacts = Path(sys.argv[1]).resolve()
-    files = list(artifacts.glob("owasp_openshield-*.whl")) + list(artifacts.glob("owasp_openshield-*.tar.gz"))
-    if len(files) != 2:
-        raise SystemExit(f"Expected one wheel and one sdist, found {files}")
+    wheels = list(artifacts.glob("owasp_openshield-*.whl"))
+    sdists = list(artifacts.glob("owasp_openshield-*.tar.gz"))
+    files = wheels + sdists
+    if len(wheels) != 1 or len(sdists) != 1 or set(artifacts.iterdir()) != set(files):
+        raise SystemExit(f"Expected only one OpenShield wheel and one sdist in {artifacts}")
+    release_tag = os.environ.get("RELEASE_TAG")
+    if release_tag:
+        expected = release_tag.removeprefix("v")
+        if wheels[0].name != f"owasp_openshield-{expected}-py3-none-any.whl" or (
+            sdists[0].name != f"owasp_openshield-{expected}.tar.gz"
+        ):
+            raise SystemExit(f"Distribution filenames do not match {release_tag}")
     for artifact in files:
         verify_archive_scope(artifact)
     with tempfile.TemporaryDirectory(prefix="openshield-package-") as temporary:
@@ -72,13 +81,11 @@ def main() -> None:
             run(str(python), "-m", "pip", "check", cwd=target)
             run(str(openshield), "--help", cwd=target)
             run(str(openshield), "--version", cwd=target)
-            release_tag = os.environ.get("RELEASE_TAG")
             if release_tag:
-                expected = release_tag.lstrip("v")
                 version_result = run(str(openshield), "--version", cwd=target, capture_output=True)
                 output = version_result.stdout.strip()
                 print(f"Version check: expected {expected}, got {output}")
-                assert expected in output, f"Version mismatch: expected {expected!r} in {output!r}"
+                assert output == f"openshield {expected}", f"Unexpected CLI version: {output!r}"
             run(str(openshield), "scan", "--help", cwd=target)
             verification = """
 import importlib.resources as resources

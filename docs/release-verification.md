@@ -55,3 +55,53 @@ GitHub or Sigstore audited the source code.
 6. After publication, download and verify every asset using the commands above.
 
 Existing historical lightweight tags are not retroactively described as signed.
+
+## First PyPI publication
+
+1. In [repository environments](https://github.com/OWASP/openshield/settings/environments),
+   create `pypi`. Add an independent required reviewer, enable Prevent self-review,
+   disable administrator bypass, and allow only the exact release tag `v0.4.0`
+   under Selected branches and tags. Update the tag allowlist for later versions.
+2. Recheck the [package name](https://pypi.org/project/owasp-openshield/).
+   Register a [pending GitHub publisher](https://pypi.org/manage/account/publishing/)
+   with project `owasp-openshield`, owner `OWASP`, repository `openshield`,
+   workflow `release.yml`, and environment `pypi`. Pending registration does
+   not reserve the name. The first successful upload creates the PyPI project.
+3. Confirm the release preparation commit is on official `main` and required
+   CI passed. Check that the target tag does not exist locally or remotely, then
+   create and verify the signed annotated tag. Replace the SHA with the approved
+   commit that contains the release preparation changes.
+
+   ```sh
+   set -eu
+   git fetch owasp main dev
+   release_commit=APPROVED_MAIN_COMMIT_SHA
+   git merge-base --is-ancestor "$release_commit" owasp/main
+   test -z "$(git tag --list v0.4.0)"
+   existing_tag=$(git ls-remote owasp refs/tags/v0.4.0)
+   test -z "$existing_tag"
+   git tag -s -m "OpenShield v0.4.0" v0.4.0 "$release_commit"
+   git tag -v v0.4.0
+   git push owasp refs/tags/v0.4.0:refs/tags/v0.4.0
+   ```
+
+4. In the Signed Release Actions run, confirm signed-tag and main-ancestry
+   verification and the Python artifact validation passed. An independent
+   reviewer approves the `pypi` deployment. GitHub Releases and the Docker
+   workflow retain their separate publication controls.
+5. Verify both distributions on PyPI, then smoke-test a fresh install. On the
+   PyPI file details pages, confirm the publisher is `OWASP/openshield`, the
+   workflow is `release.yml`, and the environment is `pypi`.
+
+   ```sh
+   python3.11 -m venv .venv-verify
+   . .venv-verify/bin/activate
+   python -m pip install --index-url https://pypi.org/simple 'owasp-openshield==0.4.0'
+   python -m pip check
+   openshield --version
+   openshield scan --help
+   python -m pip install --index-url https://pypi.org/simple pypi-attestations
+   pypi-attestations verify pypi --repository https://github.com/OWASP/openshield \
+     pypi:owasp_openshield-0.4.0-py3-none-any.whl \
+     pypi:owasp_openshield-0.4.0.tar.gz
+   ```

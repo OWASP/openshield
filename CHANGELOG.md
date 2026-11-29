@@ -7,7 +7,14 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0]
+
 ### Added
+
+- Standalone Azure scanner CLI distributed as `owasp-openshield` for Python 3.11+. The `openshield scan` command reports findings in text or JSON and flags incomplete runs. The wheel and source distribution include the rule manifest and reference playbooks.
+- PyPI Trusted Publishing from a signed release tag, with isolated artifact validation and package provenance.
+- Hosted evidence graph inventory, edge population, and attack-path API endpoints (#352–#354).
+- AI agent and MCP server in the repository deployment (#397). The Python distribution contains the scanner CLI and its Azure scanning dependencies.
 
 - Add shared failure-injection scenarios for the evaluate() contract for issue #389: `tests/test_failure_injection.py` runs every migrated rule through `ScanEngine` and the compliance report for failed collection, permission denial, timeout, exhausted throttling, malformed output, empty inventory and partial inventory, and `docs/failure-scenario-matrix.md` documents the failure-to-status matrix.
 - Add the evaluate() contract foundation for issue #369: `AzureClient.list_storage_accounts()` and `list_key_vaults()` return `None` when the list call fails, shared `inventory_unavailable()`, `no_resources_found()` and `fail_findings()` helpers with standard reason codes in `scanner/evaluation.py`, and `tests/test_rule_evaluation_contract.py`, which every rule exposing `evaluate()` must pass.
@@ -15,7 +22,6 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Add all ten evidence-rich enterprise network and perimeter controls `AZ-NET-018` through `AZ-NET-027` for issue #253, preserving API failures and incomplete data as indeterminate.
 - Branch protection declared as versioned GitHub rulesets for `dev` and `main`, with a scheduled drift audit that retains evidence (#298)
 - CI and CodeQL post-merge runs on `dev` and `main` (#298)
-- Ten evidence-rich enterprise network and perimeter controls `AZ-NET-018` through `AZ-NET-027` for issue #253, preserving API failures and incomplete data as indeterminate
 - Fifteen enterprise AKS and Kubernetes workload rules covering API restrictions, network policy, Defender, secrets, workload isolation, RBAC, and image trust
 - OIDC bearer-token verification (`OPENSHIELD_AUTH_MODE=oidc`) with JWKS signature, issuer, audience, tenant and IdP app-role enforcement (#294)
 - Azure Network Layer Assurance API with 20-domain coverage, network-rule classification, and authoritative IP forwarding and direct Internet route checks
@@ -24,7 +30,6 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Azure public-cloud Physical Layer Assurance API with complete OSI and IEEE PHY domain, sublayer, and provider-evidence coverage
 - Semgrep SAST integrated into GitHub Actions CI as an open-source, account-free complement to CodeQL
 - OpenSSF Best Practices Passing Badge achieved with 100% of applicable Passing-level criteria completed
-- Official live OpenSSF badge and verified project record added to project documentation
 - CBOM endpoints with per-asset quantum risk scoring and migration guidance
 - NCSC UK and ENISA post-quantum compliance framework mappings
 - Harvest Now Decrypt Later exposure window calculation per cryptographic asset
@@ -139,7 +144,8 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - GitHub Actions continuous integration pipeline
 - SBOM generation with Syft
 
-[Unreleased]: https://github.com/OWASP/openshield/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/OWASP/openshield/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/OWASP/openshield/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OWASP/openshield/releases/tag/v0.3.0
 [0.2.3]: https://github.com/OWASP/openshield/commit/3d6d7cc
 [0.2.2]: https://github.com/OWASP/openshield/commit/9575a33
