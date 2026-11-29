@@ -9,13 +9,14 @@ concurrency:
   group: signed-release-${{ github.ref }}
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+permissions: {}
 
 jobs:
   release:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.verify.outputs.release_tag }}
@@ -36,6 +37,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release_integrity.py verify
+
+      - name: Extract release notes
+        run: |
+          awk -v heading="## [${TAG#v}]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && (/^## / || /^\[Unreleased\]:/) { exit }
+            found { print }
+            END { if (!found) exit 1 }
+          ' CHANGELOG.md > "$RUNNER_TEMP/openshield-release-notes.md"
+          test -s "$RUNNER_TEMP/openshield-release-notes.md"
 
       - name: Install Syft
         env:
@@ -88,6 +99,7 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
+          body_path: ${{ runner.temp }}/openshield-release-notes.md
           generate_release_notes: true
           make_latest: true
           files: dist/*
@@ -104,3 +116,81 @@ jobs:
       release_tag: ${{ needs.release.outputs.release_tag }}
       release_commit: ${{ needs.release.outputs.release_commit }}
       tag_object: ${{ needs.release.outputs.tag_object }}
+
+  python-artifacts:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      checksums_digest: ${{ steps.checksums.outputs.digest }}
+    env:
+      RELEASE_TAG: ${{ needs.release.outputs.release_tag }}
+      RELEASE_COMMIT: ${{ needs.release.outputs.release_commit }}
+      EXPECTED_TAG_OBJECT: ${{ needs.release.outputs.tag_object }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ needs.release.outputs.release_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify signed tag and main ancestry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_integrity.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install build
+          python -m build --outdir python-dist
+      - name: Verify isolated installs and release version
+        run: python scripts/verify_cli_artifact.py python-dist
+      - name: Record validated distribution digests
+        id: checksums
+        working-directory: python-dist
+        run: |
+          set -euo pipefail
+          digest=$(sha256sum -- *.whl *.tar.gz | sha256sum)
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Upload validated distributions
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: validated-python-distributions-${{ github.run_attempt }}
+          path: |
+            python-dist/*.whl
+            python-dist/*.tar.gz
+          if-no-files-found: error
+
+  pypi:
+    needs: python-artifacts
+    if: github.repository == 'OWASP/openshield'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download validated distributions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.python-artifacts.outputs.artifact_id }}
+          path: python-dist
+      - name: Verify distribution digests
+        working-directory: python-dist
+        env:
+          EXPECTED_DIGEST: ${{ needs.python-artifacts.outputs.checksums_digest }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          files=(*)
+          test "${#files[@]}" -eq 2
+          digest=$(sha256sum -- *.whl *.tar.gz | sha256sum)
+          test "${digest%% *}" = "$EXPECTED_DIGEST"
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: python-dist/
+          attestations: true
