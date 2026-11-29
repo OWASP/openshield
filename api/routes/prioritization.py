@@ -57,7 +57,9 @@ def get_prioritization():
     """Return a risk-ranked prioritization view derived from the latest scan's findings.
 
     Aggregates findings by rule, scores each rule by (severity_weight × affected_resource_count),
-    and sorts descending to surface the highest-priority fixes first.
+    and sorts descending to surface the highest-priority fixes first. Derived from
+    the latest completed scan, including one that found nothing, so fixes that have
+    already landed drop out of the ranking.
     """
     try:
         import psycopg2.extras
@@ -66,7 +68,7 @@ def get_prioritization():
         conn = db._get_conn()
 
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT scan_id FROM scans WHERE total_findings > 0 ORDER BY started_at DESC LIMIT 1")
+            cur.execute("SELECT scan_id FROM scans WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1")
             row = cur.fetchone()
             if not row:
                 empty = {"matrix": [], "rankings": [], "action_items": [], "summary": {}}

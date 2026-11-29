@@ -31,7 +31,9 @@ def get_resources():
     """Return unique Azure resources derived from the most recent scan's findings.
 
     Groups findings by resource_id and surfaces the highest-severity finding per
-    resource as the resource's risk level.
+    resource as the resource's risk level. The scan is the latest completed one,
+    including a scan that found nothing, so a remediated resource stops being
+    reported rather than persisting from an older scan.
     """
     try:
         import psycopg2.extras
@@ -42,7 +44,7 @@ def get_resources():
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             # Get the most recent scan metadata
             cur.execute(
-                "SELECT scan_id, started_at FROM scans WHERE total_findings > 0 ORDER BY started_at DESC LIMIT 1"
+                "SELECT scan_id, started_at FROM scans WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1"
             )
             latest_scan = cur.fetchone()
             if not latest_scan:
