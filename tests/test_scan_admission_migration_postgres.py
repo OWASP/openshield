@@ -380,3 +380,47 @@ def test_upgrade_from_the_dev_head_reaches_a_single_head():
             with conn.cursor() as cur:
                 cur.execute("SELECT to_regclass('rule_evaluations')")
                 assert cur.fetchone()[0] is not None
+
+
+def test_verified_unversioned_baseline_adoption_reaches_head(monkeypatch):
+    """Stamp only the existing baseline, then execute all later migrations.
+
+    Build the fixture from the baseline itself so its schema is known to match.
+    Removing version metadata is safe only inside this disposable test database.
+    """
+    baseline = "b3f1a2c4d5e6"
+    scan_id = str(uuid.uuid4())
+    subscription_id = str(uuid.uuid4())
+    with _scratch_database() as dsn:
+        _upgrade(dsn, baseline)
+        with psycopg2.connect(dsn) as conn:
+            with conn.cursor() as cur:
+                cur.execute("DROP TABLE alembic_version")
+                cur.execute(
+                    "INSERT INTO scans (scan_id, subscription_id, started_at, status) "
+                    "VALUES (%s, %s, now(), 'completed')",
+                    (scan_id, subscription_id),
+                )
+
+        with monkeypatch.context() as env:
+            env.setenv("DATABASE_URL", dsn)
+            command.stamp(_alembic_config(), baseline)
+        assert _current_revision(dsn) == baseline
+        _upgrade(dsn, "head")
+        _upgrade(dsn, "head")  # Normal startup remains safe after adoption.
+
+        with psycopg2.connect(dsn) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT version_num FROM alembic_version")
+                assert cur.fetchall() == [(_HEAD,)]
+                for table in ("rate_limit_hits", "rule_evaluations", "attack_paths"):
+                    cur.execute("SELECT to_regclass(%s)", (table,))
+                    assert cur.fetchone()[0] is not None, table
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'scans'"
+                )
+                columns = {row[0] for row in cur.fetchall()}
+                assert {"lease_expires_at", "compliance_mapping_snapshot"} <= columns
+                cur.execute("SELECT subscription_id, status FROM scans WHERE scan_id = %s", (scan_id,))
+                assert cur.fetchone() == (subscription_id, "completed")
