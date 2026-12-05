@@ -29,7 +29,10 @@ def get_drift():
     ADDED   = (rule_id, resource_id) in the latest scan but not the previous one.
     REMOVED = (rule_id, resource_id) in the previous scan but not the latest one.
 
-    If only one scan exists the response returns an empty event list.
+    Both sides come from completed scans, so a scan that found nothing still
+    counts as the latest posture and the findings it cleared are reported as
+    REMOVED. If fewer than two completed scans exist the response returns an
+    empty event list.
     """
     try:
         import psycopg2.extras
@@ -39,7 +42,7 @@ def get_drift():
 
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
-                "SELECT scan_id, started_at FROM scans WHERE total_findings > 0 ORDER BY started_at DESC LIMIT 2"
+                "SELECT scan_id, started_at FROM scans WHERE status = 'completed' ORDER BY started_at DESC LIMIT 2"
             )
             scans = cur.fetchall()
 

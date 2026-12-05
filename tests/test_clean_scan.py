@@ -1,6 +1,7 @@
 """Tests proving that a clean (zero-finding) completed scan is shown by posture
 endpoints instead of falling back to stale data from an older scan."""
 
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 from api.models.finding import DatabaseManager
@@ -455,3 +456,200 @@ def test_get_cve_summary_ignores_a_stray_subscription_id_attribute():
         db.get_cve_summary()
 
     assert "subscription_id = %s" not in conn.cursor.return_value.execute.call_args[0][0]
+
+
+# ── route-level latest-scan selectors ─────────────────────────────────────────
+#
+# The three posture routes resolve "the latest scan" themselves rather than
+# going through DatabaseManager, so the fix above does not reach them. These
+# tests drive the real HTTP endpoints and use a fake scans table that honours
+# whichever predicate the route actually sends, so they measure behaviour
+# rather than asserting on SQL text.
+
+_OLD_SCAN = "00000000-0000-0000-0000-00000000aaaa"
+_CLEAN_SCAN = "00000000-0000-0000-0000-00000000bbbb"
+
+_SCAN_ROWS = (
+    {
+        "scan_id": _OLD_SCAN,
+        "started_at": datetime(2026, 8, 20, tzinfo=timezone.utc),
+        "status": "completed",
+        "total_findings": 2,
+    },
+    {
+        "scan_id": _CLEAN_SCAN,
+        "started_at": datetime(2026, 8, 21, tzinfo=timezone.utc),
+        "status": "completed",
+        "total_findings": 0,
+    },
+)
+
+_OLD_FINDINGS = (
+    {
+        "scan_id": _OLD_SCAN,
+        "rule_id": "AZ-STOR-001",
+        "rule_name": "Public Blob Access Enabled on Storage Account",
+        "severity": "HIGH",
+        "category": "Storage",
+        "remediation": "Disable public blob access on the storage account.",
+        "resource_id": (
+            "/subscriptions/00000000-0000-0000-0000-000000000001/"
+            "resourceGroups/rg-prod/providers/Microsoft.Storage/storageAccounts/prodsa"
+        ),
+        "resource_name": "prodsa",
+        "resource_type": "Microsoft.Storage/storageAccounts",
+        "detected_at": datetime(2026, 8, 20, tzinfo=timezone.utc),
+    },
+    {
+        "scan_id": _OLD_SCAN,
+        "rule_id": "AZ-NET-001",
+        "rule_name": "Unrestricted SSH Access",
+        "severity": "CRITICAL",
+        "category": "Network",
+        "remediation": "Restrict the inbound SSH rule to known address ranges.",
+        "resource_id": (
+            "/subscriptions/00000000-0000-0000-0000-000000000001/"
+            "resourceGroups/rg-prod/providers/Microsoft.Network/networkSecurityGroups/prod-nsg"
+        ),
+        "resource_name": "prod-nsg",
+        "resource_type": "Microsoft.Network/networkSecurityGroups",
+        "detected_at": datetime(2026, 8, 20, tzinfo=timezone.utc),
+    },
+)
+
+
+class _PostureCursor:
+    """A cursor over a two-row scans table that applies the route's own filter.
+
+    Both scans completed; the newer one found nothing because the findings in
+    the older one were remediated. A route selecting on total_findings > 0
+    therefore resolves the older scan, and one selecting on completed status
+    resolves the newer one. Nothing here inspects the SQL for a fixed string,
+    so a route cannot pass by rewording its query.
+    """
+
+    def __init__(self):
+        self.queries = []
+        self._rows = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    @staticmethod
+    def _eligible(sql):
+        if "total_findings > 0" in sql:
+            return [row for row in _SCAN_ROWS if row["total_findings"] > 0]
+        if "status = 'completed'" in sql:
+            return [row for row in _SCAN_ROWS if row["status"] == "completed"]
+        raise AssertionError(f"scans query carries no latest-scan predicate: {sql}")
+
+    def execute(self, query, params=None):
+        self.queries.append(query)
+        sql = " ".join(query.split())
+        if "FROM scans" in sql:
+            eligible = sorted(self._eligible(sql), key=lambda row: row["started_at"], reverse=True)
+            limit = 2 if "LIMIT 2" in sql else 1
+            self._rows = eligible[:limit]
+        elif "FROM findings" in sql:
+            wanted = {str(value) for value in (params or ())}
+            matched = [f for f in _OLD_FINDINGS if str(f["scan_id"]) in wanted]
+            if "risk_rank" in sql:
+                self._rows = [
+                    {
+                        "resource_id": f["resource_id"],
+                        "resource_name": f["resource_name"],
+                        "resource_type": f["resource_type"],
+                        "category": f["category"],
+                        "discovered_at": f["detected_at"],
+                        "risk_rank": 4,
+                    }
+                    for f in matched
+                ]
+            elif "COUNT(DISTINCT resource_id)" in sql:
+                self._rows = [
+                    {
+                        "rule_id": f["rule_id"],
+                        "rule_name": f["rule_name"],
+                        "severity": f["severity"],
+                        "category": f["category"],
+                        "remediation": f["remediation"],
+                        "affected_count": 1,
+                        "resource_name": f["resource_name"],
+                    }
+                    for f in matched
+                ]
+            elif "UPPER(severity)" in sql:
+                self._rows = [{"severity": f["severity"], "count": 1} for f in matched]
+            else:
+                self._rows = [dict(f) for f in matched]
+        else:
+            self._rows = []
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+def _posture_db():
+    cursor = _PostureCursor()
+    connection = MagicMock()
+    connection.cursor.return_value = cursor
+    db = MagicMock()
+    db._get_conn.return_value = connection
+    return db, cursor
+
+
+def test_drift_reports_the_remediation_instead_of_two_older_scans(client, auth_headers):
+    """A clean completed scan must be drift's latest side.
+
+    Selecting on total_findings > 0 leaves only the older scan eligible, so
+    drift sees fewer than two scans, reports no events at all, and stamps
+    last_checked with the older scan. The remediation that produced the clean
+    scan then never appears as REMOVED.
+    """
+    import api.routes.drift as drift_route
+
+    db, _ = _posture_db()
+    with patch.object(drift_route, "_get_db", return_value=db):
+        response = client.get("/api/drift", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["summary"]["removed"] == 2
+    assert payload["summary"]["last_checked"] == "2026-08-21T00:00:00+00:00"
+    assert {event["rule_violated"] for event in payload["events"]} == {"AZ-STOR-001", "AZ-NET-001"}
+    assert {event["type"] for event in payload["events"]} == {"REMOVED"}
+
+
+def test_resources_do_not_describe_an_older_scans_inventory(client, auth_headers):
+    """/api/resources must report the clean scan's empty inventory."""
+    import api.routes.resources as resources_route
+
+    db, _ = _posture_db()
+    with patch.object(resources_route, "_get_db", return_value=db):
+        response = client.get("/api/resources", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["resources"] == []
+    assert payload["summary"]["total"] == 0
+    assert payload["summary"]["last_scan_at"] == "2026-08-21T00:00:00+00:00"
+
+
+def test_prioritization_does_not_rank_remediated_findings(client, auth_headers):
+    """/api/prioritization must not keep ranking fixes that already landed."""
+    import api.routes.prioritization as prioritization_route
+
+    db, _ = _posture_db()
+    with patch.object(prioritization_route, "_get_db", return_value=db):
+        response = client.get("/api/prioritization", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["rankings"] == []
+    assert payload["action_items"] == []
