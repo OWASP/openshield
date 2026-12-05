@@ -26,7 +26,7 @@ function loadApiModule(options = {}) {
   source += `\nreturn {
     api, apiFetch, DEFAULT_REQUEST_TIMEOUT_MS, ApiRequestError,
     ApiTimeoutError, ApiCancellationError, ApiHttpError, ApiNetworkError,
-    normalizeScore, normalizeComplianceFramework,
+    normalizeScore, normalizeComplianceFramework, buildComplianceFromFrameworks,
   };`;
 
   const store = new Map(Object.entries(storage));
@@ -597,6 +597,43 @@ checkAsync('api.getScore() surfaces a real evaluated score unchanged', async () 
   assert.equal(result.score, 63);
 });
 
+
+test('scan finding counts cannot fabricate compliance history from unreviewed controls', () => {
+  const { buildComplianceFromFrameworks } = loadApiModule();
+  const framework = {
+    framework: 'Synthetic framework', status: 'NO_REVIEWED_CONTROLS', score_percent: null,
+    total_controls: 10, passed: 0, failed: 0, reviewed_controls: 0, unreviewed_controls: 10,
+    controls: [{ control_id: 'synthetic', status: 'UNREVIEWED_MAPPING', review_status: 'pending' }],
+  };
+  const history = [
+    { started_at: '2026-11-28T00:00:00Z', total_findings: 10 },
+    { started_at: '2026-11-27T00:00:00Z', total_findings: 20 },
+  ];
+  const result = buildComplianceFromFrameworks(framework, framework, framework, framework, history);
+  assert.deepEqual(result.trend, []);
+  assert.ok(result.frameworks.every((fw) => fw.score === null && fw.status === 'NO_REVIEWED_CONTROLS'));
+  assert.ok(result.controls.every((control) => control.status === 'UNREVIEWED_MAPPING' && control.reviewStatus === 'pending'));
+});
+
+test('compliance and framework requests preserve measured zero, scores, and null states without scan history', async () => {
+  const responses = [
+    { framework: 'CIS', score_percent: 0, status: 'OK' },
+    { framework: 'NIST', score_percent: 91, status: 'OK' },
+    { framework: 'ISO', score_percent: null, status: 'NO_SCAN_DATA' },
+    { framework: 'SOC2', score_percent: null, status: 'NO_REVIEWED_CONTROLS' },
+  ];
+  const endpoints = ['cis', 'nist', 'iso27001', 'soc2'];
+  const { api } = loadApiModule(async (url) => {
+    const index = endpoints.findIndex((endpoint) => url.endsWith(`/compliance/${endpoint}`));
+    assert.notEqual(index, -1, `unexpected dependency: ${url}`);
+    return jsonResponse(responses[index]);
+  });
+  const result = await api.getCompliance();
+  assert.deepEqual(result.trend, []);
+  assert.deepEqual(result.frameworks.map((fw) => fw.score), [0, 91, null, null]);
+  assert.deepEqual(result.frameworks.map((fw) => fw.status), responses.map((fw) => fw.status));
+  assert.deepEqual((await api.getFrameworks()).map((fw) => fw.score), [0, 91, null, null]);
+});
 
 let failures = 0;
 for (const { description, fn } of tests) {

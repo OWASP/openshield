@@ -1,4 +1,6 @@
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import EmptyState from '../shared/EmptyState';
+import { useI18n } from '../../i18n/I18nState';
 
 const COLORS = {
   'CIS Azure': '#3b82f6',
@@ -23,6 +25,13 @@ const CustomTooltip = ({ active, payload, label }) => {
 };
 
 export default function ComparisonChart({ trend }) {
+  const { t } = useI18n();
+  if (!trend?.length) return (
+    <EmptyState
+      title={t('compliance.history.unavailable')}
+      description={t('compliance.history.description')}
+    />
+  );
   const frameworks = Object.keys(trend[0] || {}).filter((k) => k !== 'month');
 
   return (

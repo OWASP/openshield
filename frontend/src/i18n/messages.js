@@ -2,6 +2,8 @@ export const DEFAULT_LOCALE = 'en';
 
 export const messages = {
   en: {
+    'compliance.history.unavailable': 'Compliance history unavailable',
+    'compliance.history.description': 'Historical framework scores are not available. Current assessments are shown above.',
     'nav.monitoring': 'Monitor', 'nav.discovery': 'Discover', 'nav.prioritization': 'Prioritize',
     'nav.scan': 'Scan', 'nav.compliance': 'Comply', 'nav.drift': 'Drift', 'nav.ai': 'AI',
     'theme.dark': 'Dark mode', 'theme.light': 'Light mode', 'theme.toggle': 'Toggle colour theme',
@@ -18,6 +20,8 @@ export const messages = {
     'status.live': 'Live', 'status.reconnecting': 'Reconnecting', 'skip.content': 'Skip to main content',
   },
   es: {
+    'compliance.history.unavailable': 'Historial de cumplimiento no disponible',
+    'compliance.history.description': 'Las puntuaciones históricas de los marcos no están disponibles. Las evaluaciones actuales se muestran arriba.',
     'nav.monitoring': 'Monitorear', 'nav.discovery': 'Descubrir', 'nav.prioritization': 'Priorizar',
     'nav.scan': 'Escanear', 'nav.compliance': 'Cumplimiento', 'nav.drift': 'Cambios', 'nav.ai': 'IA',
     'theme.dark': 'Modo oscuro', 'theme.light': 'Modo claro', 'theme.toggle': 'Cambiar tema de color',
