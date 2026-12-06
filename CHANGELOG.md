@@ -7,6 +7,10 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Migrate `AZ-COSMOS-001`, `AZ-COSMOS-002`, `AZ-CACHE-001`, `AZ-DL-001` and `AZ-DL-002` to the `evaluate()` coverage contract for issue #378. Each rule now reports PASS, FAIL, UNKNOWN, ERROR or NOT_APPLICABLE per Cosmos DB account, managed cache or enabled ExpressRoute Direct link, records the inspected values as evidence, and keeps `scan()` as a wrapper over the FAIL evaluations. A failed inventory, or a client without the Cosmos DB or managed cache getter, is `ERROR / INVENTORY_UNAVAILABLE`. An opt-in tag that is not set or an approved exception is `NOT_APPLICABLE`. A property that was not returned (or a port bandwidth that cannot be read) is `UNKNOWN / MISSING_PROPERTIES`. Findings are unchanged, except that a resource returned without an ID is now `UNKNOWN / MISSING_PROPERTIES` instead of a finding with an empty `resource_id`. Adds the `NO_ENABLED_LINKS`, `BELOW_BANDWIDTH_THRESHOLD` and `MACSEC_NOT_CONFIGURED` reason codes.
+
 ## [0.4.0]
 
 ### Added

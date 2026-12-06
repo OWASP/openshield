@@ -22,6 +22,8 @@ encryption properties, unknown key sources, or an unavailable container API are
 indeterminate and produce no finding. A finding is emitted only when the
 requirement is explicitly enabled and an unsafe state is positively observed.
 
+`AZ-COSMOS-001`, `AZ-COSMOS-002` and `AZ-CACHE-001` implement `evaluate()`. Each account or cache is reported as `PASS`, `FAIL`, `NOT_APPLICABLE` (`POLICY_NOT_REQUIRED` or `APPROVED_EXCEPTION`) or `UNKNOWN / MISSING_PROPERTIES` when the inspected property was not returned, and a failed inventory is `ERROR / INVENTORY_UNAVAILABLE`.
+
 The tags are policy inputs, not evidence of approval by themselves; operators
 must maintain the corresponding exception and criticality records outside the
 scanner.
