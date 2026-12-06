@@ -2,7 +2,70 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from api.services import ai_provider
+
+
+def _openai_chat_response(text: str) -> MagicMock:
+    resp = MagicMock()
+    resp.status_code = 200
+    resp.json.return_value = {"choices": [{"message": {"content": text}}]}
+    return resp
+
+
+def test_openai_and_xai_are_supported_providers():
+    assert "openai" in ai_provider.PROVIDERS
+    assert "xai" in ai_provider.PROVIDERS
+    assert ai_provider.DEFAULT_MODELS["openai"]
+    assert ai_provider.DEFAULT_MODELS["xai"]
+
+
+@patch("api.services.ai_provider.requests.post")
+def test_openai_posts_to_openai_endpoint_with_bearer_auth(mock_post):
+    mock_post.return_value = _openai_chat_response("openai answer")
+
+    result = ai_provider.get_completion("openai", "sk-openai-secret", "prompt")
+
+    assert result == "openai answer"
+    args, kwargs = mock_post.call_args
+    url = args[0] if args else kwargs.get("url", "")
+    assert url == "https://api.openai.com/v1/chat/completions"
+    assert kwargs["headers"]["Authorization"] == "Bearer sk-openai-secret"
+    assert "sk-openai-secret" not in url
+
+
+@patch("api.services.ai_provider.requests.post")
+def test_xai_posts_to_xai_endpoint_with_bearer_auth(mock_post):
+    mock_post.return_value = _openai_chat_response("grok answer")
+
+    result = ai_provider.get_completion("xai", "xai-secret", "prompt")
+
+    assert result == "grok answer"
+    args, kwargs = mock_post.call_args
+    url = args[0] if args else kwargs.get("url", "")
+    assert url == "https://api.x.ai/v1/chat/completions"
+    assert kwargs["headers"]["Authorization"] == "Bearer xai-secret"
+
+
+@patch("api.services.ai_provider.requests.post")
+def test_openai_invalid_key_raises_value_error(mock_post):
+    resp = MagicMock()
+    resp.status_code = 401
+    mock_post.return_value = resp
+
+    with pytest.raises(ValueError):
+        ai_provider.get_completion("openai", "bad-key", "prompt")
+
+
+@patch("api.services.ai_provider.requests.post")
+def test_xai_rate_limit_raises_runtime_error(mock_post):
+    resp = MagicMock()
+    resp.status_code = 429
+    mock_post.return_value = resp
+
+    with pytest.raises(RuntimeError):
+        ai_provider.get_completion("xai", "xai-secret", "prompt")
 
 
 @patch("api.services.ai_provider.requests.post")

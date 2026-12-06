@@ -19,7 +19,7 @@ from api.observability import LLM_PROVIDER_LATENCY_SECONDS
 
 logger = logging.getLogger(__name__)
 
-PROVIDERS = ("anthropic", "groq", "gemini")
+PROVIDERS = ("anthropic", "groq", "gemini", "openai", "xai")
 
 # Providers that expose native tool-use. Azure OpenAI is the in-tenant default;
 # openai and anthropic let an operator bring their own GPT / Claude key.
@@ -30,6 +30,15 @@ DEFAULT_MODELS = {
     "groq": "llama-3.1-8b-instant",
     "gemini": "gemini-1.5-flash",
     "openai": "gpt-4o-mini",
+    "xai": "grok-2-latest",
+}
+
+# Single-prompt backends that speak the OpenAI chat-completions protocol: same
+# request body and response shape, differing only in base URL and display name.
+_OPENAI_COMPATIBLE = {
+    "groq": ("https://api.groq.com/openai/v1/chat/completions", "Groq"),
+    "openai": ("https://api.openai.com/v1/chat/completions", "OpenAI"),
+    "xai": ("https://api.x.ai/v1/chat/completions", "xAI"),
 }
 
 
@@ -45,9 +54,10 @@ def get_completion(provider: str, api_key: str, prompt: str, model: str = None) 
     with LLM_PROVIDER_LATENCY_SECONDS.labels(provider=provider).time():
         if provider == "anthropic":
             return _anthropic(api_key, prompt, resolved_model)
-        if provider == "groq":
-            return _groq(api_key, prompt, resolved_model)
-        return _gemini(api_key, prompt, resolved_model)
+        if provider == "gemini":
+            return _gemini(api_key, prompt, resolved_model)
+        url, name = _OPENAI_COMPATIBLE[provider]
+        return _openai_compatible(url, name, api_key, prompt, resolved_model)
 
 
 def _anthropic(api_key: str, prompt: str, model: str) -> str:
@@ -79,10 +89,11 @@ def _anthropic(api_key: str, prompt: str, model: str) -> str:
         raise RuntimeError(f"Anthropic request failed: {exc}") from exc
 
 
-def _groq(api_key: str, prompt: str, model: str) -> str:
+def _openai_compatible(url: str, name: str, api_key: str, prompt: str, model: str) -> str:
+    """Call any OpenAI chat-completions compatible endpoint (Groq, OpenAI, xAI)."""
     try:
         resp = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
+            url,
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "content-type": "application/json",
@@ -95,16 +106,16 @@ def _groq(api_key: str, prompt: str, model: str) -> str:
             timeout=30,
         )
         if resp.status_code == 401:
-            raise ValueError("Invalid Groq API key")
+            raise ValueError(f"Invalid {name} API key")
         if resp.status_code == 429:
-            raise RuntimeError("Groq rate limit reached, try again later")
+            raise RuntimeError(f"{name} rate limit reached, try again later")
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"]
     except (ValueError, RuntimeError):
         raise
     except requests.exceptions.RequestException as exc:
-        logger.error("Groq request failed: %s", exc)
-        raise RuntimeError(f"Groq request failed: {exc}") from exc
+        logger.error("%s request failed: %s", name, exc)
+        raise RuntimeError(f"{name} request failed: {exc}") from exc
 
 
 def _gemini(api_key: str, prompt: str, model: str) -> str:
