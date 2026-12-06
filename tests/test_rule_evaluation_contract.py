@@ -388,6 +388,68 @@ def _devops_client(include_fail: bool) -> MockAzureClient:
     return client
 
 
+# ── Data protection and data link fixtures (AZ-COSMOS-*, AZ-CACHE-001, AZ-DL-*) ──
+
+
+def _cosmos_client(include_fail: bool) -> MockAzureClient:
+    """A Cosmos DB account passing AZ-COSMOS-001/002, plus a failing one when ``include_fail``."""
+    required = {
+        "oshield:cosmos-local-auth-disabled": "true",
+        "oshield:cosmos-public-access-disabled": "true",
+    }
+    good = make_resource(
+        id=f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.DocumentDB/databaseAccounts/good",
+        name="good",
+        disable_local_auth=True,
+        public_network_access="Disabled",
+        tags=required,
+    )
+    bad = make_resource(
+        id=f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.DocumentDB/databaseAccounts/bad",
+        name="bad",
+        disable_local_auth=False,
+        public_network_access="Enabled",
+        tags=required,
+    )
+    return MockAzureClient().set_cosmos_accounts([good, bad] if include_fail else [good])
+
+
+def _cache_client(include_fail: bool) -> MockAzureClient:
+    """A managed cache passing AZ-CACHE-001, plus a failing one when ``include_fail``."""
+    required = {"oshield:cache-private-tls-required": "true"}
+    good = make_resource(
+        id=f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.Cache/Redis/good",
+        name="good",
+        public_network_access="Disabled",
+        minimum_tls_version="1.2",
+        tags=required,
+    )
+    bad = make_resource(
+        id=f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.Cache/Redis/bad",
+        name="bad",
+        public_network_access="Enabled",
+        minimum_tls_version="1.0",
+        tags=required,
+    )
+    return MockAzureClient().set_managed_caches([good, bad] if include_fail else [good])
+
+
+def _express_route_client(include_fail: bool, bandwidth: int = 100) -> MockAzureClient:
+    """An ExpressRoute Direct port whose links pass AZ-DL-001/002, plus failing ones when ``include_fail``."""
+    port_id = f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.Network/expressRoutePorts/erd1"
+
+    def link(name: str, cipher: str | None) -> Any:
+        config = make_resource(cipher=cipher) if cipher is not None else None
+        return make_resource(name=name, admin_state="Enabled", mac_sec_config=config)
+
+    links = [link("good", "GcmAesXpn256")]
+    if include_fail:
+        # No MACsec trips AZ-DL-001; a non-XPN cipher trips AZ-DL-002.
+        links += [link("nomacsec", None), link("nonxpn", "GcmAes256")]
+    port = make_resource(id=port_id, name="erd1", bandwidth_in_gbps=bandwidth, links=links)
+    return MockAzureClient().set_express_route_ports([port])
+
+
 _SECOPS_FIXTURES: Dict[str, ContractFixture] = {
     "AZ-SECOPS-001": ContractFixture(
         passing=lambda: _secops_client(
@@ -643,6 +705,24 @@ FIXTURES: Dict[str, ContractFixture] = {
     ),
     **_SECOPS_FIXTURES,
     **_SUPPLY_CHAIN_FIXTURES,
+    **{
+        rule_id: ContractFixture(
+            passing=lambda: _cosmos_client(include_fail=False),
+            failing=lambda: _cosmos_client(include_fail=True),
+        )
+        for rule_id in ("AZ-COSMOS-001", "AZ-COSMOS-002")
+    },
+    "AZ-CACHE-001": ContractFixture(
+        passing=lambda: _cache_client(include_fail=False),
+        failing=lambda: _cache_client(include_fail=True),
+    ),
+    **{
+        rule_id: ContractFixture(
+            passing=lambda: _express_route_client(include_fail=False),
+            failing=lambda: _express_route_client(include_fail=True),
+        )
+        for rule_id in ("AZ-DL-001", "AZ-DL-002")
+    },
     **{
         f"AZ-STOR-{n:03d}": ContractFixture(
             passing=lambda: _storage_client(include_fail=False),

@@ -49,6 +49,8 @@ class MockAzureClient:
         self._storage_accounts: Optional[List[Any]] = []
         self._network_security_groups: List[Any] = []
         self._express_route_ports: Optional[List[Any]] = []
+        self._cosmos_accounts: Optional[List[Any]] = []
+        self._managed_caches: Optional[List[Any]] = []
         self._virtual_machines: List[Any] = []
         self._virtual_machine_scale_sets: List[Any] = []
         self._key_vaults: Optional[List[Any]] = []
@@ -125,6 +127,22 @@ class MockAzureClient:
 
     def get_express_route_ports(self) -> Optional[List[Any]]:
         return self._express_route_ports
+
+    def set_cosmos_accounts(self, accounts: Optional[List[Any]]) -> "MockAzureClient":
+        """Configure Cosmos DB inventory; ``None`` represents an API failure."""
+        self._cosmos_accounts = accounts
+        return self
+
+    def get_cosmos_accounts(self) -> Optional[List[Any]]:
+        return self._cosmos_accounts
+
+    def set_managed_caches(self, caches: Optional[List[Any]]) -> "MockAzureClient":
+        """Configure managed cache inventory; ``None`` represents an API failure."""
+        self._managed_caches = caches
+        return self
+
+    def get_managed_caches(self) -> Optional[List[Any]]:
+        return self._managed_caches
 
     def set_network_interfaces(self, interfaces: Optional[List[Any]]) -> "MockAzureClient":
         self._all_network_interfaces = interfaces
