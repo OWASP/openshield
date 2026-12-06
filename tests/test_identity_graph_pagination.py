@@ -114,6 +114,60 @@ def test_later_page_failure_marks_rule_failed(monkeypatch, mock_azure, subscript
 
 
 @pytest.mark.parametrize(
+    "rule,collection,field",
+    [
+        (az_idn_004, "roleDefinitions", "id"),
+        (az_idn_004, "roleDefinitions", "displayName"),
+        (az_idn_005, "roleDefinitions", "id"),
+        (az_idn_005, "roleDefinitions", "displayName"),
+        (az_idn_005, "roleAssignments", "id"),
+        (az_idn_005, "roleAssignments", "roleDefinitionId"),
+        (az_idn_005, "roleAssignments", "principalId"),
+        (az_idn_004, "roleEligibilitySchedules", "roleDefinitionId"),
+    ],
+)
+@pytest.mark.parametrize("invalid", ["missing", None, "", " \t", 123, [], {}])
+def test_later_page_required_field_failure_marks_rule_failed(
+    monkeypatch, mock_azure, subscription_id, rule, collection, field, invalid
+):
+    """Reject incomplete objects before any findings or principal lookups."""
+    import scanner.engine as engine_mod
+
+    records = {
+        "roleDefinitions": ROLE,
+        "roleAssignments": ASSIGNMENT,
+        "roleEligibilitySchedules": {"roleDefinitionId": "other-role"},
+    }
+    malformed = dict(records[collection])
+    if invalid == "missing":
+        del malformed[field]
+    else:
+        malformed[field] = invalid
+    next_url = BASE + collection + "?$skiptoken=second"
+    pages = {BASE + name: {"value": [record]} for name, record in records.items()}
+    pages[BASE + collection]["@odata.nextLink"] = next_url
+    pages[next_url] = {"value": [malformed]}
+    requested = []
+
+    def get(url, **kwargs):
+        requested.append(url)
+        assert url in pages
+        return Mock(status_code=200, json=lambda: pages[url], raise_for_status=lambda: None)
+
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(engine_mod, "AzureClient", lambda _: mock_azure)
+    monkeypatch.setattr(engine_mod, "collect_snapshot", lambda *_: None)
+    monkeypatch.setattr(engine_mod.ScanEngine, "load_rules", lambda self: None)
+    engine = engine_mod.ScanEngine(subscription_id)
+    engine.rules = [rule]
+    result = engine.run_scan()
+    assert next_url in requested
+    assert result["failed_rule_ids"] == [rule.RULE_ID]
+    assert result["findings"] == []
+    assert not any("/users/" in url for url in requested)
+
+
+@pytest.mark.parametrize(
     "next_link",
     [
         BASE + "roleDefinitions",  # cycle

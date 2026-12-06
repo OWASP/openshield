@@ -50,6 +50,7 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
         roles = graph_collection(
             "https://graph.microsoft.com/v1.0/roleManagement/directory/roleDefinitions",
             headers=headers,
+            required_fields=("id", "displayName"),
         )
         role_definitions = {r["id"]: r["displayName"] for r in roles if r.get("displayName") in HIGH_RISK_ROLES}
 
@@ -59,6 +60,7 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
         assignments = graph_collection(
             "https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments",
             headers=headers,
+            required_fields=("id", "roleDefinitionId", "principalId"),
         )
 
     except Exception as exc:

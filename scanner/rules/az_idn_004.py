@@ -53,12 +53,14 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
         role_definitions = graph_collection(
             "https://graph.microsoft.com/v1.0/roleManagement/directory/roleDefinitions",
             headers=headers,
+            required_fields=("id", "displayName"),
         )
 
         # Step 2 — Get all PIM eligible role assignments
         eligible_schedules = graph_collection(
             "https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilitySchedules",
             headers=headers,
+            required_fields=("roleDefinitionId",),
         )
 
     except Exception as exc:
