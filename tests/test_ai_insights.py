@@ -78,7 +78,7 @@ def test_missing_provider_returns_400(client, auth_headers):
 
 
 def test_unsupported_provider_returns_400(client, auth_headers):
-    payload = {**VALID_PAYLOAD, "provider": "openai"}
+    payload = {**VALID_PAYLOAD, "provider": "unknown-provider"}
     resp = _post(client, payload, auth_headers)
     assert resp.status_code == 400
 
