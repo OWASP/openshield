@@ -1,8 +1,28 @@
 # OpenShield AI: Production Architecture Diagrams
 
-Companion to the design spec
-[`superpowers/specs/2026-12-05-openshield-ai-production-model-design.md`](superpowers/specs/2026-12-05-openshield-ai-production-model-design.md).
-Diagrams use Mermaid and render on GitHub.
+## CSPM agent and MCP today
+
+The packaged CLI sends questions to the agent API. MCP clients use a separate server that exposes scoped CSPM tools.
+
+```mermaid
+flowchart TB
+    CLI["openshield ask"] --> API["Agent API"]
+    API --> SCOPE["Bind tenant and check subscription"]
+    SCOPE --> LOOP["Agent loop"]
+    LOOP <-->|"Tool requests and results"| MODEL["Configured model provider"]
+    LOOP --> POLICY["Role-based tool checks"]
+    POLICY --> TOOLS["CSPM tools"]
+    CLIENT["MCP client"] --> MCP["MCP server"]
+    MCP --> MCP_POLICY["Deployment tenant, subscription allowlist and role checks"]
+    MCP_POLICY --> TOOLS
+    TOOLS --> EVIDENCE["Azure scan data and compliance findings"]
+```
+
+See the [agent design](superpowers/specs/2026-11-06-cspm-ai-rag-agent-design.md) for implementation context.
+
+## Proposed RAG deployment and local inference
+
+The diagrams below describe a separate RAG API path and its proposed self-hosted model deployment. Local inference, wider agent orchestration, and the deployment tiers are design targets.
 
 ## 1. High-level component architecture
 
@@ -46,9 +66,7 @@ flowchart TB
     style GUARD fill:#5b3a7a,color:#fff
 ```
 
-The only new code is the `local` provider (green). Everything else already
-ships. The guardrail layer (purple) sits below the model and holds for every
-backend.
+The proposed local provider is shown in green. The purple node represents the guardrail layer in the RAG request flow.
 
 ## 2. Request data flow (self-hosted tier, no data leaves)
 
@@ -69,7 +87,7 @@ sequenceDiagram
     R->>K: retrieve grounded knowledge
     K-->>R: top chunks + sources
     R->>G: fence untrusted text in random-boundary blocks
-    G-->>R: injection-safe prompt
+    G-->>R: prompt with fenced evidence
     R->>M: get_completion("local", prompt)  [in-house endpoint]
     M-->>R: raw completion
     R->>G: validate output vs evidence (drop hallucinated rule IDs)
@@ -103,7 +121,7 @@ flowchart LR
 
 Recommended launch default: keep BYO cloud, add `local`, ship the self-hosted
 path on **Tier B (Ollama CPU)** so the free / no-data-leaves claim is real with
-zero new infra cost. **Tier C** is the documented enterprise scale-up.
+existing CPU capacity where available. **Tier C** is the documented enterprise scale-up.
 
 ## 4. Tier B container topology (Ollama sidecar)
 

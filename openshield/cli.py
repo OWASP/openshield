@@ -59,12 +59,17 @@ def main(argv: list[str] | None = None) -> int:
     ask = commands.add_parser("ask", help="Ask the CSPM AI agent a question")
     ask.add_argument("question", help="Question to ask the CSPM AI agent")
     ask.add_argument(
-        "--subscription", "-s", dest="subscription", default=None,
+        "--subscription",
+        "-s",
+        dest="subscription",
+        default=None,
         help="Azure subscription ID (defaults to AZURE_SUBSCRIPTION_ID)",
     )
     ask.add_argument("--framework", "-f", dest="framework", default=None, help="Compliance framework (optional)")
     ask.add_argument(
-        "--url", dest="url", default=None,
+        "--url",
+        dest="url",
+        default=None,
         help="API base URL (defaults to OPENSHIELD_API_URL or http://localhost:5000)",
     )
     ask.add_argument("--token", dest="token", default=None, help="Bearer token (defaults to OPENSHIELD_TOKEN)")

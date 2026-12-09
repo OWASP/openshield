@@ -2,9 +2,8 @@
 
 **Date:** 2026-12-05
 **Scope:** the retrieval-augmented-generation pipeline that grounds the AI
-endpoints. Describes what ships today on `feat/pip-release` and the production
-target. Companion to the
-[production model design spec](superpowers/specs/2026-12-05-openshield-ai-production-model-design.md).
+endpoints and the proposed production deployment. See the
+[AI architecture overview](ai-production-architecture.md).
 
 ## 1. What the RAG is for
 
