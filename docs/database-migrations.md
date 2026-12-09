@@ -31,37 +31,67 @@ For a brand-new database:
 2. Deploy normally; `startup.sh` runs `alembic upgrade head`.
 3. Confirm `alembic current` reports the head revision.
 
-For an existing production database that already has OpenShield tables:
+For an unversioned database verified to match the baseline exactly:
 
-1. Back up the database.
-2. Verify the live schema matches the baseline revision in `alembic/versions/`.
-3. Run `alembic stamp head` once before the first Alembic-enabled deployment.
-4. Deploy normally; `startup.sh` must continue to run only `alembic upgrade head`.
+1. Back up the database and verify schema equivalence as described below.
+2. Run `alembic stamp b3f1a2c4d5e6` to record only the verified baseline.
+3. Run `alembic upgrade head` to apply subsequent migrations.
+4. Confirm the resulting revision and representative schema objects.
+5. Deploy normally; `startup.sh` must continue to run only `alembic upgrade head`.
 
-Do not automate `alembic stamp head` in application code, startup scripts,
-containers, or deployment configuration.
+Do not automate stamping in application code, startup scripts, containers, or
+deployment configuration.
 
 ## Existing production databases
 
-The baseline migration represents the schema that OpenShield already created in
-production before Alembic was adopted. It must not be run against an unversioned
-database that already contains the `scans` and `findings` tables.
+Choose the path that matches both the database's schema and its recorded revision:
 
-Before deploying this Alembic-enabled release to an existing production database:
+| Database state | Action |
+| --- | --- |
+| Fresh, empty database | Follow the fresh-database instructions above; do not stamp. |
+| Unversioned, exactly matches the baseline | Follow the verified baseline-adoption procedure below. |
+| Already versioned and schema matches its recorded revision | Inspect `alembic current` and `alembic history`, then run `alembic upgrade head` normally. Do not repeat adoption. |
+| Schema mismatch, unknown revision, or previously incorrect stamp | Stop and reconcile the schema and revision history from a backup before planning corrective operations. Do not blindly stamp or downgrade. |
 
-1. Back up the database.
-2. Verify that `scans`, `findings`, their columns, constraints, and indexes match
-   the baseline revision in `alembic/versions/`.
-3. Record the existing schema at the baseline revision without executing DDL:
+### Verified baseline adoption
+
+The baseline is `b3f1a2c4d5e6`, defined in
+`alembic/versions/b3f1a2c4d5e6_baseline_schema.py`. It has no parent revision.
+The moving alias `head` includes later schema and data migrations; it must not be
+used to record a database that has only the baseline schema.
+
+1. Back up the database and confirm that it has no recorded Alembic revision.
+2. Compare `scans` and `findings` with the baseline definition: columns, types,
+   defaults, nullability, primary/foreign keys, constraints, and indexes must
+   match. Table names alone are insufficient. If anything differs, stop and
+   reconcile the mismatch instead of stamping.
+3. Record the verified baseline without executing its table-creation DDL, then
+   apply the subsequent migrations:
 
    ```bash
-   alembic stamp head
+   alembic stamp b3f1a2c4d5e6
    alembic current
+   alembic upgrade head
+   alembic current
+   alembic heads
    ```
 
-This is a one-time operational step for existing databases. Never add automatic
-stamping to application code, startup scripts, containers, or deployment
-configuration. After stamping, normal deployments use only:
+4. Confirm that `current` matches the single revision reported by `heads` and
+   inspect post-baseline objects such as `rate_limit_hits`, `rule_evaluations`,
+   `scans.lease_expires_at`, `scans.compliance_mapping_snapshot`, and `attack_paths`.
+   A revision marker alone does not establish schema equivalence. Test this
+   procedure on a disposable copy before applying it to production; migrations
+   can transform existing data as well as change schema.
+
+Do not run the baseline's table-creation migration against an existing baseline
+schema. Conversely, `alembic stamp head` followed by `alembic upgrade head` skips
+all pending migrations and is not baseline adoption. A database already stamped
+incorrectly needs schema/data and revision reconciliation; this guide does not
+provide a blanket recovery command.
+
+Stamping is a one-time operation only for the verified unversioned-baseline case.
+Never add automatic stamping to application code, startup scripts, containers,
+or deployment configuration. Normal deployments continue to use only:
 
 ```bash
 alembic upgrade head

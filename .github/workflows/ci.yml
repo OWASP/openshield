@@ -739,7 +739,7 @@ jobs:
         run: npm run test:severity
 
       - name: Run score/compliance null-state tests
-        run: node src/utils/api.test.mjs
+        run: node src/utils/api.test.mjs && npm run test:compliance
 
       - name: Run accessibility and internationalization checks
         run: npm run test:a11y && npm run test:i18n
