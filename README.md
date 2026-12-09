@@ -23,20 +23,15 @@
 
 ---
 
-## Project Leadership
+## The Problem
 
-OpenShield is led through a collaborative, maintainer-led governance model.
+Azure misconfigurations can be easy to miss across subscriptions. When a scan flags a public storage account, an overprivileged identity, or an exposed network rule, teams still have to work out which resources are affected, which controls apply, and what to fix first. Preparing for post-quantum migration also requires teams to identify where classical cryptography is in use.
 
-| Name | Role | Responsibilities |
-|---|---|---|
-| [Vishnu Ajith](https://github.com/Vishnu2707) | Project Lead | Project direction, final governance decisions, releases, and organization administration |
-| [Muhammad Ibrahim](https://github.com/m-khan-97) | Co-Project Lead | Engineering direction, security and enterprise-readiness, contributor coordination, and project delivery |
-| [Muhammad Sihan Haroon](https://github.com/H-Sihan) | Co-Project Lead | Technical leadership, contributor coordination, and project delivery |
+## How OpenShield Helps
 
-The complete leadership and maintainer responsibilities are recorded in
-[MAINTAINERS.md](MAINTAINERS.md) and governed by [GOVERNANCE.md](GOVERNANCE.md).
+OpenShield scans Azure for misconfigurations, maps findings to compliance controls, and provides remediation playbooks for review. Its post-quantum checks flag cryptographic assets for migration planning.
 
----
+CSPM AI helps teams investigate those findings in plain language. Ask which critical findings affect a subscription or which controls need attention. The agent can query scan and compliance data through tools scoped by tenant, subscription, and role. Teams can use the agent API or `openshield ask`, and external agents can access scoped tools through MCP.
 
 ## What OpenShield Does
 
