@@ -1,15 +1,17 @@
-# OpenShield scanner CLI
+# OpenShield CLI
 
-The standalone CLI runs the Azure rule engine on your machine and prints a scan result. The dashboard, hosted API and worker, AI agent, and MCP server are separate repository deployments. The Python distribution is `owasp-openshield`; the command is `openshield`. The `openshield` project on PyPI belongs to another publisher.
+Use `openshield scan` to run the Azure rule engine locally. Use `openshield ask`
+from a checkout that includes the command to query a running CSPM AI API. The
+Python distribution is `owasp-openshield`, and its command is `openshield`.
 
 ## Install and authenticate
 
-Python 3.11 or later is required. Install the standalone scanner from PyPI once v0.4.0 is published.
+Python 3.11 or later is required. Install the published scanner from PyPI.
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate                 # Windows PowerShell: .venv\Scripts\Activate.ps1
-python -m pip install owasp-openshield==0.4.0
+python -m pip install owasp-openshield
 python -m pip check
 openshield --version
 ```
@@ -29,7 +31,31 @@ openshield scan
 
 The UUID above is an example, not a usable subscription. `openshield --help`, `openshield scan --help`, and `openshield --version` work without Azure credentials.
 
-## Output and exit status
+## Query CSPM AI from the PR checkout
+
+The PyPI 0.4.0 wheel provides `scan`. To use `ask` before a release includes it,
+install the CLI from a checkout of the branch containing the command:
+
+```sh
+python -m pip install .
+openshield ask --help
+```
+
+Start an OpenShield API with the agent configured. Set `OPENSHIELD_TOKEN` in
+your environment to an API bearer token with a tenant claim authorised for the
+subscription. The local Docker Compose API listens on port 8000:
+
+```sh
+openshield ask "What are my critical findings?" --url http://localhost:8000 --subscription <uuid>
+```
+
+You can set `OPENSHIELD_API_URL` and `AZURE_SUBSCRIPTION_ID` to omit the
+corresponding flags. The default API URL is `http://localhost:5000`.
+The optional `--framework` hint accepts `mcsb`, `cis`, or `iso27001`.
+The command prints the answer and execution metadata. A successful query exits
+with status 0, and a configuration, connection, or API error exits with status 1.
+
+## Scan output and exit status
 
 Readable output shows the scan ID, subscription, status, finding count, each finding's severity, rule ID and resource ID, and failed rule IDs. `--format json` prints the existing scan result object, including `findings`, `evaluations`, `failed_rule_ids`, and `severity_contract_version`. On startup or configuration failure, JSON mode returns a small error object with `status`, `subscription_id`, `failed_rule_ids`, and `error`.
 
@@ -65,7 +91,7 @@ Failed rules: none
 
 - The scanner reads Azure state. Packaged playbooks are reference files; the CLI never runs them.
 - JSON and readable findings can contain Azure resource IDs, names, and configuration evidence. Store outputs as sensitive operational data and redact them before posting in an issue or PR.
-- Error output avoids echoing raw Azure exception bodies, credentials, and tokens. The CLI does not persist scans locally or send findings to OpenShield's hosted API.
+- Error output avoids echoing raw Azure exception bodies, credentials, and tokens. `openshield scan` prints its results locally. `openshield ask` sends the question and subscription ID to the API you configure.
 - Use a dedicated least-privilege identity for automated scans. Do not put client secrets in command arguments or checked-in files.
 - An install from a local wheel proves that artifact can be installed. It does not prove that the package exists on PyPI or that a real subscription scan succeeded.
 

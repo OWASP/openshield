@@ -27,7 +27,7 @@ def _mock_response(status_code: int, json_body: dict) -> MagicMock:
 def _run_cli(*args: str, env: dict | None = None) -> tuple[int, str, str]:
     """Run the CLI with the given argv and return (exit_code, stdout, stderr)."""
     import io
-    from cli import main
+    from openshield.cli import main
 
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
