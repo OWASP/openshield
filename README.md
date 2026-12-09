@@ -9,7 +9,7 @@
 
 **Open source Cloud Security Posture Management (CSPM) for Azure.** Detect misconfigurations, map findings to CIS, NIST, ISO 27001, and SOC 2, and flag cryptographic assets for post-quantum migration planning.
 
-[**Website**](https://owasp.github.io/openshield/) · [**Documentation**](docs/) · [**Releases**](https://github.com/OWASP/openshield/releases) · [**Security Policy**](.github/SECURITY.md) · [**Discord**](https://discord.gg/openshield)
+[**Website**](https://owasp.github.io/openshield/) · [**Documentation**](docs/) · [**Releases**](https://github.com/OWASP/openshield/releases) · [**Security Policy**](.github/SECURITY.md) · [**Join Discord**](https://discord.gg/RhJDByJBB)
 
 [![OWASP Project](https://img.shields.io/badge/OWASP-Project-00549E)](https://github.com/OWASP/openshield)
 [![CSPM AI](https://img.shields.io/badge/CSPM-AI-2563eb)](docs/ai-production-architecture.md)
