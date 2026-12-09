@@ -7,22 +7,19 @@
 
 <br/>
 
-**Open source Cloud Security Posture Management (CSPM) for Azure** detect misconfigurations, map them to CIS / NIST / ISO 27001 / SOC 2, remediate with one command, and identify cryptographic assets requiring quantum-safe migration.
+**Open source Cloud Security Posture Management (CSPM) for Azure.** Detect misconfigurations, map findings to CIS, NIST, ISO 27001, and SOC 2, and flag cryptographic assets for post-quantum migration planning.
 
-[**Website**](https://owasp.github.io/openshield/) · [**Documentation**](docs/) · [**Changelog**](CHANGELOG.md) · [**Security Policy**](.github/SECURITY.md) · [**Discord**](https://discord.gg/openshield)
+[**Website**](https://owasp.github.io/openshield/) · [**Documentation**](docs/) · [**Releases**](https://github.com/OWASP/openshield/releases) · [**Security Policy**](.github/SECURITY.md) · [**Discord**](https://discord.gg/openshield)
 
+[![OWASP Project](https://img.shields.io/badge/OWASP-Project-00549E)](https://github.com/OWASP/openshield)
 [![CSPM AI](https://img.shields.io/badge/CSPM-AI-2563eb)](docs/ai-production-architecture.md)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/13618/badge)](https://www.bestpractices.dev/projects/13618)
-[![OpenShield CI](https://github.com/OWASP/openshield/actions/workflows/ci.yml/badge.svg)](https://github.com/OWASP/openshield/actions/workflows/ci.yml)
+[![Build & Tests](https://github.com/OWASP/openshield/actions/workflows/ci.yml/badge.svg)](https://github.com/OWASP/openshield/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/OWASP/openshield/actions/workflows/codeql.yml/badge.svg)](https://github.com/OWASP/openshield/actions/workflows/codeql.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/release/python-3110/)
-[![GitHub Repo stars](https://img.shields.io/github/stars/OWASP/openshield?style=flat-square)](https://github.com/OWASP/openshield/stargazers)
+[![MIT License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/OWASP/openshield)](https://github.com/OWASP/openshield/stargazers)
 
 </div>
-
-Release artifacts include SHA-256 checksums, an SBOM, and identity-bound
-provenance attestations. See [release verification](docs/release-verification.md).
 
 ---
 
@@ -41,18 +38,6 @@ The complete leadership and maintainer responsibilities are recorded in
 
 ---
 
-## The Problem
-
-Comprehensive cloud security tooling is often priced well beyond the reach of startups, SMEs, universities, and student teams, so many Azure environments run with little or no posture visibility. A misconfigured storage blob, an overprivileged service principal, or an open NSG rule can sit undetected for months.
-
-OpenShield gives these teams free, open source visibility into their Azure security posture, with compliance mapping, one-command remediation, and a built-in CSPM AI assistant.
-
-## Post-Quantum Readiness
-
-OpenShield also flags classical cryptographic assets that will eventually need migration to post-quantum algorithms: TLS key exchange on App Services, RSA or ECC Key Vault keys, and certificates using classical signatures. Findings map to NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) to support migration planning.
-
----
-
 ## What OpenShield Does
 
 | Feature | Description |
@@ -63,12 +48,14 @@ OpenShield also flags classical cryptographic assets that will eventually need m
 | **Scan History API** | Stores scans and findings in PostgreSQL and exposes findings, score, scan history, compliance posture, drift, and resource inventory over REST |
 | **Remediation Playbooks** | Every documented rule ships with a matching review-gated remediation script |
 | **Security Dashboard** | Full React dashboard deployed on Vercel - live monitoring, findings, compliance, drift, prioritization, and AI-layer views |
-| **Project Website** | Documentation and reference site at [owasp.github.io/openshield](https://owasp.github.io/openshield/) - blog, rules gallery, architecture, evidence guides, roadmap, and releases |
 | **Sentinel Integration** | Normalises findings and pushes them into Microsoft Sentinel via a Log Analytics custom table and KQL analytics rules |
 
 ---
 
 ## Security Assurance
+
+Release artifacts include SHA-256 checksums, an SBOM, and identity-bound
+provenance attestations. See [release verification](docs/release-verification.md).
 
 OpenShield has achieved the **OpenSSF Best Practices Passing Badge**, completing 100% of the applicable Passing-level criteria across project governance, change control, reporting, quality, security, and code analysis.
 
@@ -128,7 +115,7 @@ For the CSPM AI assistant (providers, RAG pipeline, guardrails, and deployment
 tiers), see the [AI production architecture](docs/ai-production-architecture.md)
 and [RAG pipeline design](docs/ai-rag-pipeline-design.md).
 
-## Product Preview
+## Demo
 
 The dashboard screenshot uses synthetic findings and scan history. The terminal
 recording shows the standalone CLI help and scan options.
@@ -153,16 +140,6 @@ openshield ask "What are my critical findings?" --subscription <uuid>
 
 The dashboard, API, and MCP server use separate repository deployments.
 See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
-
-## Live Demo
-
-| Service | URL |
-|---|---|
-| **Security Dashboard** (Vercel) | `https://openshield-gules.vercel.app` |
-| **REST API** (Render) | `https://openshield-api.onrender.com` |
-| **Project Website** | `https://owasp.github.io/openshield/` |
-
-> **Note:** The API is hosted on Render. The dashboard connects automatically on load and shows live data from the PostgreSQL database.
 
 > [!IMPORTANT]
 > **Security Requirement:** Production deployments **fail at startup** if `JWT_SECRET` is missing, set to the insecure default, or shorter than 32 characters. Generate a strong secret with:
@@ -278,9 +255,6 @@ npm install
 
 # Local dev - points at http://localhost:5000 by default
 npm run dev
-
-# To develop against the live Render backend:
-VITE_API_URL=https://openshield-api.onrender.com npm run dev
 ```
 
 No token is required in public demo mode. By default, API endpoints require a JWT, and POST endpoints always require one.
@@ -304,15 +278,7 @@ Contributors are credited below.
 
 ---
 
-## Roadmap
-
-The scanner, compliance mapping, REST API, dashboard, Sentinel integration, and
-CSPM AI assistant are shipped. Active and upcoming work:
-
-- [ ] Production hardening of the CSPM AI (real-time guardrails, self-hosted open-model option)
-- [ ] Multi-cloud support (AWS, GCP)
-
-See [ROADMAP.md](ROADMAP.md) for the full July 2026 to June 2027 plan.
+See the [roadmap](ROADMAP.md) for planned work.
 
 ---
 
