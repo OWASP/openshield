@@ -83,32 +83,31 @@ Project policies and assurance evidence:
 ## Architecture
 
 ```mermaid
-flowchart TD
-    A["React Dashboard\nVercel · Live"]
-    B["Flask REST API\nJWT · CORS · Blueprints"]
-    C["Scanner Engine\n150+ Python rules"]
-    D["Azure Subscription\nScanned via Azure SDK + Graph"]
-    E["Compliance Framework JSON\nCIS · NIST · ISO 27001 · SOC 2"]
-    F["PostgreSQL Database\nFindings · Scans"]
-    G["Azure CLI Playbooks\nremediation scripts"]
-    H["sentinel/ingest.py\nNormalise + HMAC upload"]
-    I["Microsoft Sentinel\nOpenShieldFindings_CL · KQL rules"]
+flowchart TB
+    AZ["Azure subscriptions"] -->|"Resource configuration"| SCAN["OpenShield scanner"]
+    SCAN --> DB[("Scan results, compliance and post-quantum findings")]
 
-    A -->|REST calls| B
-    B -->|trigger scans| C
-    B -->|read/write| F
-    B -->|compliance score| E
-    C -->|Azure SDK + Graph| D
-    C -->|findings| F
-    C -->|scan output JSON| H
-    G -->|manual fixes| D
-    H -->|Data Collector API| I
-    I -->|alerts| A
+    CLI["openshield ask"] --> API["Agent API"]
+    API --> AGENT["CSPM AI<br/>Tenant, subscription and role checks"]
+    AGENT <-->|"Model requests and responses"| MODEL["Configured model provider"]
+    AGENT --> TOOLS["Scoped CSPM tools"]
+
+    CLIENT["External agent"] --> MCP["MCP server<br/>Tenant, subscription and role checks"]
+    MCP --> TOOLS
+    TOOLS --> DB
+
+    DASH["Dashboard"] --> INSIGHTS["REST API and AI insights"]
+    INSIGHTS --> DB
 ```
 
-For CSPM AI (providers, RAG pipeline, guardrails, and deployment
-tiers), see the [AI production architecture](docs/ai-production-architecture.md)
-and [RAG pipeline design](docs/ai-rag-pipeline-design.md).
+The scanner produces Azure posture evidence. CSPM AI investigates that evidence
+through the agent API, and external agents access scoped tools through MCP.
+See the [AI architecture](docs/ai-production-architecture.md) and
+[RAG pipeline design](docs/ai-rag-pipeline-design.md) for request flows and
+deployment details.
+
+Planned work includes specialised security agents, approval before applying
+fixes, and verification with follow-up scans.
 
 ## Demo
 

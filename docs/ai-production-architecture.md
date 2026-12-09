@@ -24,12 +24,12 @@ See the [agent design](superpowers/specs/2026-11-06-cspm-ai-rag-agent-design.md)
 
 The diagrams below describe a separate RAG API path and its proposed self-hosted model deployment. Local inference, wider agent orchestration, and the deployment tiers are design targets.
 
-## 1. High-level component architecture
+### 1. Retrieval-backed AI API
 
 ```mermaid
 flowchart TB
     subgraph client["Client"]
-        UI["Web UI / CLI / chat"]
+        UI["Dashboard or REST client"]
     end
 
     subgraph api["OpenShield API (Flask)"]
@@ -49,9 +49,9 @@ flowchart TB
 
     subgraph models["Model backends (pluggable)"]
         ANTH["anthropic<br/>(BYO key)"]
-        GROQ["groq<br/>(free, OSS)"]
+        GROQ["Groq API"]
         GEM["gemini<br/>(BYO key)"]
-        LOCAL["local (NEW)<br/>OpenAI-compatible base_url<br/>Ollama (CPU) / vLLM (GPU)<br/>no key, no data leaves"]
+        LOCAL["Proposed local provider<br/>OpenAI-compatible endpoint<br/>Ollama or vLLM"]
     end
 
     UI -->|"HTTPS question"| ROUTE
@@ -68,7 +68,7 @@ flowchart TB
 
 The proposed local provider is shown in green. The purple node represents the guardrail layer in the RAG request flow.
 
-## 2. Request data flow (self-hosted tier, no data leaves)
+### 2. Proposed request flow with a local model
 
 ```mermaid
 sequenceDiagram
@@ -93,23 +93,23 @@ sequenceDiagram
     R->>G: validate output vs evidence (drop hallucinated rule IDs)
     G-->>R: clean, cited answer
     R-->>U: grounded answer + sources
-    Note over R,M: No outbound third-party call.<br/>Failure surfaces as explicit error, never a zeroed "all clear".
+    Note over R,M: This request uses an internal model endpoint.<br/>Inference failures surface as explicit errors.
 ```
 
-## 3. Deployment tiers (one code path, operator chooses)
+### 3. Proposed deployment options
 
 ```mermaid
 flowchart LR
     CODE["Same get_completion()<br/>+ local provider"]
 
-    subgraph A["Tier A — Free hosted"]
-        GROQ2["Groq API<br/>$0 · fast · data leaves to Groq"]
+    subgraph A["Hosted API"]
+        GROQ2["Groq API<br/>Requests go to the hosted provider"]
     end
-    subgraph B["Tier B — Self-hosted CPU"]
-        OLL["Ollama sidecar<br/>8B Q4 · 8-10GB RAM · no GPU<br/>$0 extra · 10-30s/answer · no data leaves"]
+    subgraph B["Self-hosted CPU"]
+        OLL["Ollama sidecar<br/>Model sized for available RAM"]
     end
-    subgraph C["Tier C — Self-hosted GPU"]
-        VLLM["vLLM<br/>~24GB VRAM (4090 / L4)<br/>fast · multi-user · no data leaves"]
+    subgraph C["Self-hosted GPU"]
+        VLLM["vLLM<br/>Model sized for available GPU memory"]
     end
 
     CODE --> A
@@ -119,11 +119,9 @@ flowchart LR
     style B fill:#1f6f3f,color:#fff
 ```
 
-Recommended launch default: keep BYO cloud, add `local`, ship the self-hosted
-path on **Tier B (Ollama CPU)** so the free / no-data-leaves claim is real with
-existing CPU capacity where available. **Tier C** is the documented enterprise scale-up.
+The proposed local provider can use a CPU or GPU deployment. Resource requirements depend on the model and expected concurrency.
 
-## 4. Tier B container topology (Ollama sidecar)
+### 4. Proposed Ollama container topology
 
 ```mermaid
 flowchart TB
@@ -134,16 +132,16 @@ flowchart TB
         API -->|"OPENSHIELD_LOCAL_BASE_URL<br/>http://ollama:11434/v1"| OLLAMA
         API --> PG
     end
-    NET(["Internet"]) -.->|"only user HTTPS,<br/>no model egress"| API
+    NET["Client"] -->|"HTTPS through deployment ingress"| API
 
     style OLLAMA fill:#1f6f3f,color:#fff
 ```
 
-## 5. Phased roadmap
+### 5. Proposed implementation phases
 
 ```mermaid
 flowchart LR
-    P1["Phase 1 — launch blocker<br/>• local provider<br/>• Ollama sidecar recipe<br/>• build RAG index at startup<br/>• auth + tenant scope<br/>• timeout + token budget + audit log"]
+    P1["Phase 1: local inference<br/>• local provider<br/>• Ollama sidecar recipe<br/>• build RAG index at startup<br/>• auth + tenant scope<br/>• timeout + token budget + audit log"]
     P2["Phase 2<br/>• SSE streaming chat<br/>• embedding RAG (optional)<br/>• vLLM GPU recipe"]
     P3["Phase 3<br/>• fine-tuned CSPM 7B<br/>drops into local provider<br/>(model-name swap)"]
     P1 --> P2 --> P3
@@ -151,7 +149,7 @@ flowchart LR
     style P1 fill:#7a3a3a,color:#fff
 ```
 
-## 6. Trust boundary summary
+### 6. Proposed model traffic boundary
 
 ```mermaid
 flowchart TB
@@ -161,17 +159,16 @@ flowchart TB
         DB2[("findings")]
         M2["local model"]
     end
-    subgraph external["External (only when BYO cloud is used)"]
+    subgraph external["External hosted providers"]
         CLOUD["Anthropic / Groq / Gemini"]
     end
 
     API2 --- DB2
     API2 --- M2
-    API2 -.->|"ONLY if operator picks a cloud provider"| CLOUD
+    API2 -.->|"When configured for hosted inference"| CLOUD
 
     style M2 fill:#1f6f3f,color:#fff
     style CLOUD fill:#8a5a1a,color:#fff
 ```
 
-On the self-hosted tiers, the dashed line to external cloud never activates:
-findings, prompts, and answers all stay inside the trusted boundary.
+The dashed line represents hosted inference. Keeping model requests inside the deployment depends on configuring an internal model endpoint and restricting egress.

@@ -46,7 +46,7 @@ flowchart TB
 - **Index build** (`ai/embed.py`): a pure-Python BM25 index. No embeddings, no external service. It computes term frequencies, document frequencies, IDF, and average document length, then writes `ai/vectorstore/bm25_index.json` atomically. Run by `python -m ai.embed`.
 - **Retrieval** (`ai/retriever.py`): loads and strictly validates the index, tokenizes the query the same way, scores every chunk with BM25 (`k1=1.5`, `b=0.75`), returns the top 5 with normalized `source` and `source_meta` for the frontend citation badges. A missing or malformed index raises `VectorStoreNotBuilt` (the route turns this into a 503, never a silent empty answer).
 
-## 3. Query path at request time (ai/routes/ai.py)
+## 3. Query path at request time (api/routes/ai.py)
 
 ```mermaid
 sequenceDiagram
@@ -61,7 +61,7 @@ sequenceDiagram
     Q->>RT: query, n_results=5
     RT-->>Q: chunks + sources
     Q->>G: wrap context in KNOWLEDGE data block (random boundary)
-    G-->>EP: injection-safe prompt
+    G-->>EP: prompt with fenced evidence
     EP->>M: prompt (findings block + knowledge block)
     M-->>EP: answer
     EP-->>EP: validate output vs evidence, attach sources
@@ -76,8 +76,8 @@ free-text `ai_ask` endpoint queries with the operator's own question.
 
 ```mermaid
 flowchart LR
-    subgraph now["Launch (keep)"]
-        BM["BM25 index<br/>built at startup/deploy<br/>(no more manual 503s)"]
+    subgraph now["Planned startup indexing"]
+        BM["BM25 index<br/>built at startup/deploy<br/>(proposed)"]
     end
     subgraph p2["Phase 2 (optional)"]
         HY["Hybrid retrieval<br/>BM25 + local embeddings<br/>(nomic-embed-text, CPU)<br/>over finding narratives + playbooks"]
@@ -93,7 +93,7 @@ flowchart LR
 ```
 
 - **Launch blocker (the one real gap):** build the BM25 index automatically at container build or app startup when missing, so retrieval never 503s in production. No change to `retrieve()` or the index format.
-- **Phase 2 (optional):** add a local embedding retriever (`nomic-embed-text` via Ollama, CPU-fine) for semantic recall over finding narratives and playbooks, keeping BM25 as a backstop. Runs entirely in-house, so it does not break the no-data-leaves promise.
+- **Phase 2 (optional):** add a local embedding retriever (`nomic-embed-text` via Ollama, CPU-fine) for semantic recall over finding narratives and playbooks, keeping BM25 as a backstop. The proposed design uses a local embedding model.
 - **Invariant regardless of retriever:** any quantitative claim (counts, lists, compliance pass/fail) is served from exact structured data, never vector similarity, so the tool never undercounts criticals.
 
 ## 5. Why BM25 is the right default (not a limitation)
