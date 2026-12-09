@@ -223,9 +223,9 @@ openshield/
 
 ### Deploy OpenShield
 
-1. **Choose a release.** Download a tagged release and verify its checksums and provenance. Deploy the API and scan worker from the same revision. [Releases](https://github.com/OWASP/openshield/releases) ? [Release verification](docs/release-verification.md)
-2. **Configure the deployment.** Run the API and scan worker as separate services backed by PostgreSQL. Configure `DATABASE_URL`, `OPENSHIELD_ENV=production`, a strong `JWT_SECRET`, and the worker's Azure identity. Set the authorised subscriptions and dashboard origin. Configure OIDC for team access and point the dashboard's `VITE_API_URL` at your HTTPS API endpoint. [Deployment guide](docs/deployment/render.md) ? [Authentication](docs/security/authentication.md)
-3. **Verify the rollout.** Apply database migrations using the deployment runbook, check API readiness and worker health, then confirm that an authorised scan completes and appears in the dashboard. [Database migrations](docs/database-migrations.md) ? [Deployment verification](docs/deployment/render.md)
+1. **Choose a release.** Download a tagged release and verify its checksums and provenance. Deploy the API and scan worker from the same revision. [Releases](https://github.com/OWASP/openshield/releases) · [Release verification](docs/release-verification.md)
+2. **Configure the deployment.** Run the API and scan worker as separate services backed by PostgreSQL. Configure `DATABASE_URL`, `OPENSHIELD_ENV=production`, a strong `JWT_SECRET`, and the worker's Azure identity. Set the authorised subscriptions and dashboard origin. Configure OIDC for team access and point the dashboard's `VITE_API_URL` at your HTTPS API endpoint. [Deployment guide](docs/deployment/render.md) · [Authentication](docs/security/authentication.md)
+3. **Verify the rollout.** Apply database migrations using the deployment runbook, check API readiness and worker health, then confirm that an authorised scan completes and appears in the dashboard. [Database migrations](docs/database-migrations.md) · [Deployment verification](docs/deployment/render.md)
 
 ### Use the CLI
 
