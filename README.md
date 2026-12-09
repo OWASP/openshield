@@ -158,13 +158,10 @@ openshield --version
 
 # Scan an Azure subscription
 openshield scan --subscription-id <uuid>
-
-# Ask the CSPM AI agent about your posture
-openshield ask "What are my critical findings?" --subscription <uuid>
 ```
 
 The dashboard, API, and MCP server use separate repository deployments.
-See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
+See the [CLI guide](docs/cli.md) for Azure authentication, exit codes, and running `openshield ask` from a checkout.
 
 > [!IMPORTANT]
 > **Security Requirement:** Production deployments **fail at startup** if `JWT_SECRET` is missing, set to the insecure default, or shorter than 32 characters. Generate a strong secret with:

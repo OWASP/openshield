@@ -1,4 +1,4 @@
-"""Command line entry point for the standalone Azure scanner."""
+"""Command line entry point for Azure scans and CSPM AI queries."""
 
 import argparse
 import json
@@ -39,7 +39,7 @@ def _preflight(credential: object, subscription_id: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="openshield", description="OpenShield: Azure CSPM scanner and CSPM AI assistant"
+        prog="openshield", description="Scan Azure subscriptions and query the OpenShield CSPM AI agent."
     )
     try:
         package_version = version("owasp-openshield")
@@ -56,7 +56,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     scan.add_argument("--format", choices=("text", "json"), default="text")
 
-    ask = commands.add_parser("ask", help="Ask the CSPM AI agent a question")
+    ask = commands.add_parser(
+        "ask",
+        help="Query a running OpenShield API",
+        description="Send a question to the CSPM AI agent on a running OpenShield API.",
+    )
     ask.add_argument("question", help="Question to ask the CSPM AI agent")
     ask.add_argument(
         "--subscription",
@@ -65,7 +69,9 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Azure subscription ID (defaults to AZURE_SUBSCRIPTION_ID)",
     )
-    ask.add_argument("--framework", "-f", dest="framework", default=None, help="Compliance framework (optional)")
+    ask.add_argument(
+        "--framework", "-f", dest="framework", default=None, help="Optional framework hint: mcsb, cis, or iso27001"
+    )
     ask.add_argument(
         "--url",
         dest="url",
