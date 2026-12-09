@@ -27,8 +27,14 @@ import logging
 import os
 
 from api.agent.guardrails import can_call
+from api.agent.tools import _VALID_FRAMEWORKS
 
 logger = logging.getLogger(__name__)
+
+# Derived from api.agent.tools._VALID_FRAMEWORKS (which reads FRAMEWORK_FILE_MAP)
+# so the MCP tool schema cannot drift out of sync with backend validation.
+_SUPPORTED_FRAMEWORKS: list[str] = sorted(_VALID_FRAMEWORKS)
+_VALID_SEVERITIES: list[str] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 
 # ---------------------------------------------------------------------------
 # Tool definitions (plain dicts — loaded at import time, no mcp dependency).
@@ -58,7 +64,7 @@ _TOOL_SPECS: list[dict] = [
                 "subscription_id": {"type": "string"},
                 "severity": {
                     "type": "string",
-                    "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"],
+                    "enum": _VALID_SEVERITIES,
                     "description": "Optional severity filter",
                 },
                 "state": {
@@ -72,13 +78,13 @@ _TOOL_SPECS: list[dict] = [
     },
     {
         "name": "get_compliance_posture",
-        "description": ("Return compliance score and gaps for a framework (mcsb, cis, iso27001)."),
+        "description": (f"Return compliance score and gaps for a framework ({', '.join(_SUPPORTED_FRAMEWORKS)})."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "framework": {
                     "type": "string",
-                    "enum": ["mcsb", "cis", "iso27001"],
+                    "enum": _SUPPORTED_FRAMEWORKS,
                 },
                 "subscription_id": {"type": "string"},
             },

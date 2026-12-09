@@ -164,3 +164,20 @@ def test_call_tool_tenant_id_comes_from_env(monkeypatch):
     _run(fn, "get_findings", {"subscription_id": "sub-x"})
 
     assert captured_tenant.get("value") == "expected-tenant"
+
+
+def test_get_findings_severity_schema_includes_info():
+    """get_findings schema must include all canonical severities including INFO."""
+    tool = next(t for t in TOOLS if t["name"] == "get_findings")
+    severities = tool["inputSchema"]["properties"]["severity"]["enum"]
+    assert severities == ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+
+
+def test_get_compliance_posture_framework_schema_matches_backend():
+    """get_compliance_posture enum must match _VALID_FRAMEWORKS and exclude mcsb."""
+    from api.agent.tools import _VALID_FRAMEWORKS
+
+    tool = next(t for t in TOOLS if t["name"] == "get_compliance_posture")
+    frameworks = tool["inputSchema"]["properties"]["framework"]["enum"]
+    assert frameworks == sorted(_VALID_FRAMEWORKS)
+    assert "mcsb" not in frameworks
