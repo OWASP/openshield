@@ -14,17 +14,9 @@
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/13618/badge)](https://www.bestpractices.dev/projects/13618)
 [![OpenShield CI](https://github.com/OWASP/openshield/actions/workflows/ci.yml/badge.svg)](https://github.com/OWASP/openshield/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/OWASP/openshield/actions/workflows/codeql.yml/badge.svg)](https://github.com/OWASP/openshield/actions/workflows/codeql.yml)
-[![Deploy](https://github.com/OWASP/openshield/actions/workflows/deploy.yml/badge.svg?branch=dev)](https://github.com/OWASP/openshield/actions/workflows/deploy.yml)
-[![OWASP](https://img.shields.io/badge/OWASP-listing%20review-orange.svg)](https://owasp.org)
-
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/release/python-3110/)
 [![GitHub Repo stars](https://img.shields.io/github/stars/OWASP/openshield?style=flat-square)](https://github.com/OWASP/openshield/stargazers)
-[![GitHub contributors](https://img.shields.io/github/contributors/OWASP/openshield?style=flat-square)](https://github.com/OWASP/openshield/graphs/contributors)
-[![GitHub last commit](https://img.shields.io/github/last-commit/OWASP/openshield?style=flat-square)](https://github.com/OWASP/openshield/commits/main)
-[![GitHub issues](https://img.shields.io/github/issues/OWASP/openshield?style=flat-square)](https://github.com/OWASP/openshield/issues)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
-[![Discord](https://img.shields.io/badge/Discord-Join%20Us-7289da)](https://discord.gg/openshield)
 
 </div>
 
@@ -50,23 +42,13 @@ The complete leadership and maintainer responsibilities are recorded in
 
 ## The Problem
 
-Enterprise cloud security tools like **Wiz**, **Prisma Cloud**, and **Microsoft Defender for Cloud** cost **$50,000–$500,000/year**.
+Comprehensive cloud security tooling is often priced well beyond the reach of startups, SMEs, universities, and student teams, so many Azure environments run with little or no posture visibility. A misconfigured storage blob, an overprivileged service principal, or an open NSG rule can sit undetected for months.
 
-Startups, SMEs, universities, and student teams are left with **zero visibility** into their Azure security posture. A misconfigured storage blob, an overprivileged service principal, or an open NSG rule can sit undetected for months.
+OpenShield gives these teams free, open source visibility into their Azure security posture, with compliance mapping, one-command remediation, and a built-in CSPM AI assistant.
 
-**OpenShield changes that.**
+## Post-Quantum Readiness
 
-## Why Post-Quantum Cryptography Matters Now
-
-Adversaries are collecting encrypted Azure traffic today to decrypt it when quantum computers become available. This is called a Harvest Now Decrypt Later attack and it is happening right now.
-
-OpenShield scans Azure for classical cryptographic assets that need migration before it is too late:
-
-- TLS configurations using RSA or ECDH key exchange on App Services
-- Key Vault keys using RSA or ECC algorithms vulnerable to Shor's algorithm
-- Certificates using classical signature algorithms
-
-Findings map to NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) and feed directly into post-quantum migration planning.
+OpenShield also flags classical cryptographic assets that will eventually need migration to post-quantum algorithms: TLS key exchange on App Services, RSA or ECC Key Vault keys, and certificates using classical signatures. Findings map to NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) to support migration planning.
 
 ---
 
@@ -74,10 +56,11 @@ Findings map to NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA
 
 | Feature | Description |
 |---|---|
-| **Misconfiguration Scanner** | Runs 154 Azure security rules across storage, network, identity, database, compute, Key Vault, AKS, Kubernetes workloads, post-quantum cryptography, backup, serverless, private endpoint, supply chain, and governance posture |
+| **Misconfiguration Scanner** | Runs 150+ Azure security rules across storage, network, identity, database, compute, Key Vault, AKS, Kubernetes workloads, post-quantum cryptography, backup, serverless, private endpoint, supply chain, and governance posture |
+| **CSPM AI Assistant** | Natural-language Q&A over your findings, grounded in retrieval (RAG) and guarded against prompt injection. Bring your own model key (Claude, Gemini, Groq). Reachable from the dashboard AI Layer, the REST API (`/api/agent/query`), the `openshield ask` CLI command, and an MCP server for Claude Desktop and Copilot |
 | **Compliance Mapper** | Maps findings to CIS Benchmarks, NIST CSF, ISO 27001, and SOC 2 framework JSON files |
 | **Scan History API** | Stores scans and findings in PostgreSQL and exposes findings, score, scan history, compliance posture, drift, and resource inventory over REST |
-| **Remediation Playbooks** | Every documented rule ships with a matching review-gated remediation script (154 playbooks) |
+| **Remediation Playbooks** | Every documented rule ships with a matching review-gated remediation script |
 | **Security Dashboard** | Full React dashboard deployed on Vercel - live monitoring, findings, compliance, drift, prioritization, and AI-layer views |
 | **Project Website** | Documentation and reference site at [owasp.github.io/openshield](https://owasp.github.io/openshield/) - blog, rules gallery, architecture, evidence guides, roadmap, and releases |
 | **Sentinel Integration** | Normalises findings and pushes them into Microsoft Sentinel via a Log Analytics custom table and KQL analytics rules |
@@ -120,11 +103,11 @@ Project policies and assurance evidence:
 flowchart TD
     A["React Dashboard\nVercel · Live"]
     B["Flask REST API\nJWT · CORS · Blueprints"]
-    C["Scanner Engine\n154 Python rules"]
+    C["Scanner Engine\n150+ Python rules"]
     D["Azure Subscription\nScanned via Azure SDK + Graph"]
     E["Compliance Framework JSON\nCIS · NIST · ISO 27001 · SOC 2"]
     F["PostgreSQL Database\nFindings · Scans"]
-    G["Azure CLI Playbooks\n154 remediation scripts"]
+    G["Azure CLI Playbooks\nremediation scripts"]
     H["sentinel/ingest.py\nNormalise + HMAC upload"]
     I["Microsoft Sentinel\nOpenShieldFindings_CL · KQL rules"]
 
@@ -140,6 +123,10 @@ flowchart TD
     I -->|alerts| A
 ```
 
+For the CSPM AI assistant (providers, RAG pipeline, guardrails, and deployment
+tiers), see the [AI production architecture](docs/ai-production-architecture.md)
+and [RAG pipeline design](docs/ai-rag-pipeline-design.md).
+
 ## Product Preview
 
 The dashboard screenshot uses synthetic findings and scan history. The terminal
@@ -149,15 +136,21 @@ recording shows the standalone CLI help and scan options.
 
 ![OpenShield terminal session showing the CLI help and scan options](docs/assets/demo/cli-help.gif)
 
-Install the standalone Azure scanner with Python 3.11 or later once the
-v0.4.0 package is published:
+Install the standalone CLI with Python 3.11 or later (see the
+[Releases](https://github.com/OWASP/openshield/releases) page for the latest version):
 
 ```sh
-python -m pip install owasp-openshield==0.4.0
+python -m pip install owasp-openshield
 openshield --version
+
+# Scan an Azure subscription
+openshield scan --subscription-id <uuid>
+
+# Ask the CSPM AI assistant about your posture
+openshield ask "What are my critical findings?" --subscription <uuid>
 ```
 
-The dashboard, API, AI agent, and MCP server use separate repository deployments.
+The dashboard, API, and MCP server use separate repository deployments.
 See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
 
 ## Live Demo
@@ -181,17 +174,18 @@ See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
 
 ## Tech Stack
 
-| Layer | Technology | Cost |
-|---|---|---|
-| Project Website | Astro, deployed on GitHub Pages | Free |
-| Security Dashboard | React + Vite + Tailwind, deployed on Vercel | Free |
-| Backend API | Python + Flask | Free |
-| Database | PostgreSQL | Render managed PostgreSQL |
-| Cloud Scanner | Python + Azure SDK | Free |
-| Remediation | Azure CLI playbooks | Free |
-| SIEM | Microsoft Sentinel | 90-day free trial |
-| CI/CD | GitHub Actions | Free |
-| Repo | GitHub | Free |
+| Layer | Technology |
+|---|---|
+| Project Website | Astro, deployed on GitHub Pages |
+| Security Dashboard | React + Vite + Tailwind, deployed on Vercel |
+| Backend API | Python + Flask |
+| Database | PostgreSQL |
+| Cloud Scanner | Python + Azure SDK |
+| CSPM AI Assistant | RAG + guardrails, bring-your-own model key (Claude, Gemini, Groq) |
+| Remediation | Azure CLI playbooks |
+| SIEM | Microsoft Sentinel |
+| CI/CD | GitHub Actions |
+| Repo | GitHub |
 
 ---
 
@@ -311,23 +305,13 @@ Contributors are credited below.
 
 ## Roadmap
 
-- [x] Project scaffolding
-- [x] Core scanner engine (Azure SDK integration)
-- [x] 30+ scan rules
-- [x] Flask API + PostgreSQL schema
-- [x] Post-quantum cryptography scanner (AZ-PQC-001 to AZ-PQC-003)
-- [x] React dashboard (live on Vercel)
-- [x] CIS Benchmark compliance mapping
-- [x] SOC 2 compliance mapping
-- [x] Sentinel alert integration
-- [x] Real-world breach scenarios documented
-- [x] First external contributor PR merged
-- [x] Azure CLI remediation playbook library
-- [x] NIST CSF + ISO 27001 mappings
-- [x] GitHub Actions CI pipeline
-- [x] Project website with docs, blog, rules gallery, and playground
-- [x] Live end-to-end data wiring (all API endpoints serving real data)
+The scanner, compliance mapping, REST API, dashboard, Sentinel integration, and
+CSPM AI assistant are shipped. Active and upcoming work:
+
+- [ ] Production hardening of the CSPM AI (real-time guardrails, self-hosted open-model option)
 - [ ] Multi-cloud support (AWS, GCP)
+
+See [ROADMAP.md](ROADMAP.md) for the full July 2026 to June 2027 plan.
 
 ---
 
