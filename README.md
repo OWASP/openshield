@@ -109,6 +109,40 @@ deployment details.
 Planned work includes specialised security agents, approval before applying
 fixes, and verification with follow-up scans.
 
+<details>
+<summary>How CSPM AI works</summary>
+
+```mermaid
+sequenceDiagram
+    participant CLI as openshield ask
+    participant API as Agent API
+    participant Model as Model provider
+    participant Tools as Scoped CSPM tools
+    participant Client as External MCP client
+    participant MCP as MCP server
+
+    CLI->>API: Send question and subscription
+    API->>API: Bind tenant and check subscription
+    loop When the model requests a tool
+        API->>Model: Send question and available tools
+        Model-->>API: Request tool call
+        API->>API: Check role for the requested tool
+        API->>Tools: Execute authorised tool
+        Tools-->>API: Return scoped result
+    end
+    API->>Model: Send tool results
+    Model-->>API: Return answer
+    API-->>CLI: Return answer and tools used
+
+    Client->>MCP: Request a CSPM tool
+    MCP->>MCP: Check deployment tenant, subscription and role
+    MCP->>Tools: Execute authorised tool
+    Tools-->>MCP: Return scoped result
+    MCP-->>Client: Return tool result
+```
+
+</details>
+
 ## Demo
 
 The dashboard screenshot uses synthetic findings and scan history. The terminal
