@@ -221,65 +221,24 @@ openshield/
 
 ## Quick Start
 
-**Backend (Flask API + Scanner)**
+### Deploy OpenShield
 
-```bash
-# Clone the repo
-git clone https://github.com/OWASP/openshield.git
-cd openshield
+1. **Choose a release.** Download a tagged release and verify its checksums and provenance. Deploy the API and scan worker from the same revision. [Releases](https://github.com/OWASP/openshield/releases) ? [Release verification](docs/release-verification.md)
+2. **Configure the deployment.** Run the API and scan worker as separate services backed by PostgreSQL. Configure `DATABASE_URL`, `OPENSHIELD_ENV=production`, a strong `JWT_SECRET`, and the worker's Azure identity. Set the authorised subscriptions and dashboard origin. Configure OIDC for team access and point the dashboard's `VITE_API_URL` at your HTTPS API endpoint. [Deployment guide](docs/deployment/render.md) ? [Authentication](docs/security/authentication.md)
+3. **Verify the rollout.** Apply database migrations using the deployment runbook, check API readiness and worker health, then confirm that an authorised scan completes and appears in the dashboard. [Database migrations](docs/database-migrations.md) ? [Deployment verification](docs/deployment/render.md)
 
-# Install Python dependencies
-pip install -r requirements.txt
+### Use the CLI
 
-# Set your Azure credentials
-export AZURE_SUBSCRIPTION_ID=your-subscription-id
-export AZURE_CLIENT_ID=your-client-id
-export AZURE_CLIENT_SECRET=your-client-secret
-export AZURE_TENANT_ID=your-tenant-id
-export JWT_SECRET=your-strong-secret   # used to protect write endpoints (scan trigger, AI)
-export DATABASE_URL=postgresql://openshield:openshield@localhost:5432/openshield
-
-# Create or update the database schema
-alembic upgrade head
-
-# Run a scan
-python -c "
-from scanner.engine import ScanEngine
-import json, os
-result = ScanEngine(os.environ['AZURE_SUBSCRIPTION_ID']).run_scan()
-print(json.dumps(result, indent=2))
-"
-
-# Start the API
-FLASK_APP=api/app.py flask run
+```sh
+python -m pip install owasp-openshield
+openshield scan --subscription-id <azure-subscription-uuid>
 ```
 
-See [Database Migrations](docs/database-migrations.md) for schema changes and the
-one-time onboarding step required for existing production databases.
+To use CSPM AI, configure a supported model provider on your API and use an
+authorised bearer token. The [CLI guide](docs/cli.md) explains which build
+includes `openshield ask` and how to point it at your deployment.
 
-**Local containers (Compose)**
-
-```bash
-# Starts PostgreSQL 16, applies migrations, then starts the API, worker, and dashboard
-docker compose --profile local up --build
-
-# Database-aware API readiness
-curl --fail http://127.0.0.1:8000/ready
-```
-
-The profile is intentionally named `local`: its database credentials and JWT secret are development-only values, ports bind to loopback, and the dashboard talks to `http://localhost:8000`. Set the four `AZURE_*` variables in your shell before starting Compose if you want the worker to execute real scans. Stop the stack with `docker compose --profile local down`; add `--volumes` only when you intentionally want to remove local database and frontend dependency data.
-
-**Frontend (React dashboard)**
-
-```bash
-cd frontend
-npm install
-
-# Local dev - points at http://localhost:5000 by default
-npm run dev
-```
-
-No token is required in public demo mode. By default, API endpoints require a JWT, and POST endpoints always require one.
+For a development environment, see the [local Compose instructions](docs/ci-pipeline.md).
 
 ---
 
