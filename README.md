@@ -42,13 +42,13 @@ The complete leadership and maintainer responsibilities are recorded in
 
 | Feature | Description |
 |---|---|
-| **Misconfiguration Scanner** | Runs 150+ Azure security rules across storage, network, identity, database, compute, Key Vault, AKS, Kubernetes workloads, post-quantum cryptography, backup, serverless, private endpoint, supply chain, and governance posture |
-| **CSPM AI Assistant** | Natural-language Q&A over your findings, grounded in retrieval (RAG) and guarded against prompt injection. Bring your own model key (Claude, Gemini, Groq). Reachable from the dashboard AI Layer, the REST API (`/api/agent/query`), the `openshield ask` CLI command, and an MCP server for Claude Desktop and Copilot |
-| **Compliance Mapper** | Maps findings to CIS Benchmarks, NIST CSF, ISO 27001, and SOC 2 framework JSON files |
-| **Scan History API** | Stores scans and findings in PostgreSQL and exposes findings, score, scan history, compliance posture, drift, and resource inventory over REST |
-| **Remediation Playbooks** | Every documented rule ships with a matching review-gated remediation script |
-| **Security Dashboard** | Full React dashboard deployed on Vercel - live monitoring, findings, compliance, drift, prioritization, and AI-layer views |
-| **Sentinel Integration** | Normalises findings and pushes them into Microsoft Sentinel via a Log Analytics custom table and KQL analytics rules |
+| **Azure posture scanning** | Runs 150+ checks across identity, networking, storage, compute, databases, Key Vault, Kubernetes, and other Azure services. |
+| **CSPM AI** | Investigates questions about Azure posture using a tool-calling agent with tenant, subscription, and role checks. Use the agent API or `openshield ask`. External agents can access scoped CSPM tools through MCP. See the [AI architecture](docs/ai-production-architecture.md). |
+| **Post-quantum cryptography readiness** | Flags Azure App Service TLS configurations, classical Key Vault keys, and certificates for migration review. Findings reference NIST FIPS 203, 204, and 205 where applicable. |
+| **Compliance mapping** | Maps findings to CIS Benchmarks, NIST CSF, ISO 27001, and SOC 2 controls. |
+| **Dashboard and scan history API** | Explore findings, posture scores, compliance, and drift in the dashboard or through the REST API. Scan data is stored in PostgreSQL. |
+| **Remediation playbooks** | Provides review-gated Azure CLI scripts for documented findings. |
+| **Microsoft Sentinel integration** | Sends normalised findings to a Log Analytics custom table for Sentinel analytics and alerting. |
 
 ---
 
@@ -111,7 +111,7 @@ flowchart TD
     I -->|alerts| A
 ```
 
-For the CSPM AI assistant (providers, RAG pipeline, guardrails, and deployment
+For CSPM AI (providers, RAG pipeline, guardrails, and deployment
 tiers), see the [AI production architecture](docs/ai-production-architecture.md)
 and [RAG pipeline design](docs/ai-rag-pipeline-design.md).
 
@@ -134,7 +134,7 @@ openshield --version
 # Scan an Azure subscription
 openshield scan --subscription-id <uuid>
 
-# Ask the CSPM AI assistant about your posture
+# Ask the CSPM AI agent about your posture
 openshield ask "What are my critical findings?" --subscription <uuid>
 ```
 
@@ -159,7 +159,7 @@ See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
 | Backend API | Python + Flask |
 | Database | PostgreSQL |
 | Cloud Scanner | Python + Azure SDK |
-| CSPM AI Assistant | RAG + guardrails, bring-your-own model key (Claude, Gemini, Groq) |
+| CSPM AI | Tool-calling agent, scoped MCP tools, and retrieval-backed AI routes |
 | Remediation | Azure CLI playbooks |
 | SIEM | Microsoft Sentinel |
 | CI/CD | GitHub Actions |
