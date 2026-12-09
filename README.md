@@ -109,8 +109,7 @@ deployment details.
 Planned work includes specialised security agents, approval before applying
 fixes, and verification with follow-up scans.
 
-<details>
-<summary>How CSPM AI works</summary>
+### How CSPM AI works
 
 ```mermaid
 sequenceDiagram
@@ -140,8 +139,6 @@ sequenceDiagram
     Tools-->>MCP: Return scoped result
     MCP-->>Client: Return tool result
 ```
-
-</details>
 
 ## Demo
 
