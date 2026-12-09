@@ -27,11 +27,11 @@
 
 Azure misconfigurations can be easy to miss across subscriptions. When a scan flags a public storage account, an overprivileged identity, or an exposed network rule, teams still have to work out which resources are affected, which controls apply, and what to fix first. Preparing for post-quantum migration also requires teams to identify where classical cryptography is in use.
 
-## How OpenShield Helps
+## How OpenShield Solves It
 
-OpenShield scans Azure for misconfigurations, maps findings to compliance controls, and provides remediation playbooks for review. Its post-quantum checks flag cryptographic assets for migration planning.
+OpenShield brings Azure scanning, compliance mapping, and post-quantum cryptography checks into an AI-led investigation workflow. The scanner records the evidence. CSPM AI uses that evidence to answer questions about which resources are affected, which controls apply, and what to address first. For example, a team can ask which public storage accounts have critical findings and what remediation guidance applies.
 
-CSPM AI helps teams investigate those findings in plain language. Ask which critical findings affect a subscription or which controls need attention. The agent can query scan and compliance data through tools scoped by tenant, subscription, and role. Teams can use the agent API or `openshield ask`, and external agents can access scoped tools through MCP.
+The current agent can query scan and compliance data through tools scoped by tenant, subscription, and role. Operators can use the API or `openshield ask`, and external agents can access scoped tools through MCP. We're extending this workflow so teams can run specialised security agents, control which actions they can take, review proposed fixes before execution, and verify the outcome with a follow-up scan.
 
 ## What OpenShield Does
 
