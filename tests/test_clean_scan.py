@@ -1,9 +1,14 @@
 """Tests proving that a clean (zero-finding) completed scan is shown by posture
 endpoints instead of falling back to stale data from an older scan."""
 
+import importlib
+from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from api.models.finding import DatabaseManager
+from api.validation import VALIDATION_ERROR_MESSAGE
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -455,3 +460,422 @@ def test_get_cve_summary_ignores_a_stray_subscription_id_attribute():
         db.get_cve_summary()
 
     assert "subscription_id = %s" not in conn.cursor.return_value.execute.call_args[0][0]
+
+
+# ── route-level latest-scan selectors ─────────────────────────────────────────
+#
+# The three posture routes resolve "the latest scan" themselves rather than
+# going through DatabaseManager, so the fix above does not reach them. These
+# tests drive the real HTTP endpoints and use a fake scans table that honours
+# whichever predicate the route actually sends, so they measure behaviour
+# rather than asserting on SQL text.
+
+_OLD_SCAN = "00000000-0000-0000-0000-00000000aaaa"
+_CLEAN_SCAN = "00000000-0000-0000-0000-00000000bbbb"
+
+# Two subscriptions whose scans interleave in time, which is what a shared
+# database looks like. _SUB_B always scans last, so an unscoped "latest
+# completed scan" selector resolves _SUB_B no matter which subscription the
+# caller asked about.
+_SUB_A = "11111111-1111-1111-1111-111111111111"
+_SUB_B = "22222222-2222-2222-2222-222222222222"
+
+_OTHER_OLD_SCAN = "00000000-0000-0000-0000-00000000cccc"
+_OTHER_NEW_SCAN = "00000000-0000-0000-0000-00000000dddd"
+
+_SCAN_ROWS = (
+    {
+        "scan_id": _OLD_SCAN,
+        "started_at": datetime(2026, 8, 20, tzinfo=timezone.utc),
+        "status": "completed",
+        "total_findings": 2,
+        "subscription_id": _SUB_A,
+    },
+    {
+        "scan_id": _CLEAN_SCAN,
+        "started_at": datetime(2026, 8, 21, tzinfo=timezone.utc),
+        "status": "completed",
+        "total_findings": 0,
+        "subscription_id": _SUB_A,
+    },
+)
+
+# _SUB_A's two scans with _SUB_B's interleaved between and after them.
+_INTERLEAVED_SCAN_ROWS = (
+    _SCAN_ROWS[0],
+    {
+        "scan_id": _OTHER_OLD_SCAN,
+        "started_at": datetime(2026, 8, 20, 12, tzinfo=timezone.utc),
+        "status": "completed",
+        "total_findings": 1,
+        "subscription_id": _SUB_B,
+    },
+    _SCAN_ROWS[1],
+    {
+        "scan_id": _OTHER_NEW_SCAN,
+        "started_at": datetime(2026, 8, 22, tzinfo=timezone.utc),
+        "status": "completed",
+        "total_findings": 1,
+        "subscription_id": _SUB_B,
+    },
+)
+
+_OLD_FINDINGS = (
+    {
+        "scan_id": _OLD_SCAN,
+        "rule_id": "AZ-STOR-001",
+        "rule_name": "Public Blob Access Enabled on Storage Account",
+        "severity": "HIGH",
+        "category": "Storage",
+        "remediation": "Disable public blob access on the storage account.",
+        "resource_id": (
+            "/subscriptions/00000000-0000-0000-0000-000000000001/"
+            "resourceGroups/rg-prod/providers/Microsoft.Storage/storageAccounts/prodsa"
+        ),
+        "resource_name": "prodsa",
+        "resource_type": "Microsoft.Storage/storageAccounts",
+        "detected_at": datetime(2026, 8, 20, tzinfo=timezone.utc),
+    },
+    {
+        "scan_id": _OLD_SCAN,
+        "rule_id": "AZ-NET-001",
+        "rule_name": "Unrestricted SSH Access",
+        "severity": "CRITICAL",
+        "category": "Network",
+        "remediation": "Restrict the inbound SSH rule to known address ranges.",
+        "resource_id": (
+            "/subscriptions/00000000-0000-0000-0000-000000000001/"
+            "resourceGroups/rg-prod/providers/Microsoft.Network/networkSecurityGroups/prod-nsg"
+        ),
+        "resource_name": "prod-nsg",
+        "resource_type": "Microsoft.Network/networkSecurityGroups",
+        "detected_at": datetime(2026, 8, 20, tzinfo=timezone.utc),
+    },
+)
+
+# _SUB_B's own findings, on its own resource. If a route resolves a scan from
+# the wrong subscription these surface in the response, which is what the
+# interleaved tests below look for.
+_OTHER_FINDINGS = (
+    {
+        "scan_id": _OTHER_NEW_SCAN,
+        "rule_id": "AZ-KV-001",
+        "rule_name": "Key Vault Soft Delete Disabled",
+        "severity": "HIGH",
+        "category": "KeyVault",
+        "remediation": "Enable soft delete on the key vault.",
+        "resource_id": (
+            f"/subscriptions/{_SUB_B}/resourceGroups/rg-other/providers/Microsoft.KeyVault/vaults/othervault"
+        ),
+        "resource_name": "othervault",
+        "resource_type": "Microsoft.KeyVault/vaults",
+        "detected_at": datetime(2026, 8, 22, tzinfo=timezone.utc),
+    },
+    {
+        "scan_id": _OTHER_OLD_SCAN,
+        "rule_id": "AZ-DB-001",
+        "rule_name": "SQL Server Public Network Access Enabled",
+        "severity": "CRITICAL",
+        "category": "Database",
+        "remediation": "Disable public network access on the SQL server.",
+        "resource_id": (f"/subscriptions/{_SUB_B}/resourceGroups/rg-other/providers/Microsoft.Sql/servers/othersql"),
+        "resource_name": "othersql",
+        "resource_type": "Microsoft.Sql/servers",
+        "detected_at": datetime(2026, 8, 20, 12, tzinfo=timezone.utc),
+    },
+)
+
+
+class _PostureCursor:
+    """A cursor over a scans table that applies the route's own filter.
+
+    With the default rows, both scans completed and the newer one found nothing
+    because the findings in the older one were remediated. A route selecting on
+    total_findings > 0 therefore resolves the older scan, and one selecting on
+    completed status resolves the newer one.
+
+    Pass *scan_rows* to swap in a table holding more than one subscription. The
+    subscription predicate is applied from the query's own parameters, so a
+    route that names subscription_id in its SQL without binding the value is
+    not silently treated as scoped. Nothing here inspects the SQL for a fixed
+    string, so a route cannot pass by rewording its query.
+    """
+
+    def __init__(self, scan_rows=_SCAN_ROWS, findings=_OLD_FINDINGS):
+        self.queries = []
+        self.params = []
+        self._scan_rows = scan_rows
+        self._findings = findings
+        self._rows = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def _eligible(self, sql, params):
+        if "total_findings > 0" in sql:
+            rows = [row for row in self._scan_rows if row["total_findings"] > 0]
+        elif "status = 'completed'" in sql:
+            rows = [row for row in self._scan_rows if row["status"] == "completed"]
+        else:
+            raise AssertionError(f"scans query carries no latest-scan predicate: {sql}")
+        if "subscription_id = %s" in sql:
+            wanted = {str(value) for value in (params or ())}
+            assert wanted, f"scans query names subscription_id but binds no value: {sql}"
+            rows = [row for row in rows if row["subscription_id"] in wanted]
+        return rows
+
+    def execute(self, query, params=None):
+        self.queries.append(query)
+        self.params.append(params)
+        sql = " ".join(query.split())
+        if "FROM scans" in sql:
+            eligible = sorted(self._eligible(sql, params), key=lambda row: row["started_at"], reverse=True)
+            limit = 2 if "LIMIT 2" in sql else 1
+            self._rows = eligible[:limit]
+        elif "FROM findings" in sql:
+            wanted = {str(value) for value in (params or ())}
+            matched = [f for f in self._findings if str(f["scan_id"]) in wanted]
+            if "risk_rank" in sql:
+                self._rows = [
+                    {
+                        "resource_id": f["resource_id"],
+                        "resource_name": f["resource_name"],
+                        "resource_type": f["resource_type"],
+                        "category": f["category"],
+                        "discovered_at": f["detected_at"],
+                        "risk_rank": 4,
+                    }
+                    for f in matched
+                ]
+            elif "COUNT(DISTINCT resource_id)" in sql:
+                self._rows = [
+                    {
+                        "rule_id": f["rule_id"],
+                        "rule_name": f["rule_name"],
+                        "severity": f["severity"],
+                        "category": f["category"],
+                        "remediation": f["remediation"],
+                        "affected_count": 1,
+                        "resource_name": f["resource_name"],
+                    }
+                    for f in matched
+                ]
+            elif "UPPER(severity)" in sql:
+                self._rows = [{"severity": f["severity"], "count": 1} for f in matched]
+            else:
+                self._rows = [dict(f) for f in matched]
+        else:
+            self._rows = []
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+def _posture_db(scan_rows=_SCAN_ROWS, findings=_OLD_FINDINGS):
+    cursor = _PostureCursor(scan_rows=scan_rows, findings=findings)
+    connection = MagicMock()
+    connection.cursor.return_value = cursor
+    db = MagicMock()
+    db._get_conn.return_value = connection
+    return db, cursor
+
+
+def _interleaved_db():
+    """A scans table holding both subscriptions, with both sets of findings."""
+    return _posture_db(
+        scan_rows=_INTERLEAVED_SCAN_ROWS,
+        findings=_OLD_FINDINGS + _OTHER_FINDINGS,
+    )
+
+
+def test_drift_reports_the_remediation_instead_of_two_older_scans(client, auth_headers, monkeypatch):
+    """A clean completed scan must be drift's latest side.
+
+    Selecting on total_findings > 0 leaves only the older scan eligible, so
+    drift sees fewer than two scans, reports no events at all, and stamps
+    last_checked with the older scan. The remediation that produced the clean
+    scan then never appears as REMOVED.
+    """
+    monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+    import api.routes.drift as drift_route
+
+    db, _ = _posture_db()
+    with patch.object(drift_route, "_get_db", return_value=db):
+        response = client.get("/api/drift", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["summary"]["removed"] == 2
+    assert payload["summary"]["last_checked"] == "2026-08-21T00:00:00+00:00"
+    assert {event["rule_violated"] for event in payload["events"]} == {"AZ-STOR-001", "AZ-NET-001"}
+    assert {event["type"] for event in payload["events"]} == {"REMOVED"}
+
+
+def test_resources_do_not_describe_an_older_scans_inventory(client, auth_headers, monkeypatch):
+    """/api/resources must report the clean scan's empty inventory."""
+    monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+    import api.routes.resources as resources_route
+
+    db, _ = _posture_db()
+    with patch.object(resources_route, "_get_db", return_value=db):
+        response = client.get("/api/resources", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["resources"] == []
+    assert payload["summary"]["total"] == 0
+    assert payload["summary"]["last_scan_at"] == "2026-08-21T00:00:00+00:00"
+
+
+def test_prioritization_does_not_rank_remediated_findings(client, auth_headers, monkeypatch):
+    """/api/prioritization must not keep ranking fixes that already landed."""
+    monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+    import api.routes.prioritization as prioritization_route
+
+    db, _ = _posture_db()
+    with patch.object(prioritization_route, "_get_db", return_value=db):
+        response = client.get("/api/prioritization", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["rankings"] == []
+    assert payload["action_items"] == []
+
+
+# ── route-level subscription scoping ──────────────────────────────────────────
+#
+# The selectors above resolve "the latest completed scan" across the whole
+# scans table. A shared database holds interleaved scans for several
+# subscriptions, so the three routes now resolve the requested (or configured)
+# subscription first and constrain the selection to it, the same contract
+# GET /api/score and GET /api/compliance/<framework> already honour.
+#
+# Each test interleaves _SUB_A and _SUB_B so that _SUB_B always scanned last.
+# An unscoped selector therefore resolves _SUB_B, and the assertions name
+# _SUB_A's data, so a route that ignores the parameter cannot pass.
+
+
+def test_drift_compares_two_scans_from_the_requested_subscription_only(client, auth_headers, monkeypatch):
+    """Both sides of the comparison must come from one subscription.
+
+    Unscoped, drift takes _SUB_B's newest scan as the latest side and _SUB_A's
+    clean scan as the previous one. _SUB_B's key vault finding is then reported
+    as ADDED and _SUB_A's two remediated findings never appear as REMOVED, so
+    the response describes a change that never happened.
+    """
+    monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+    import api.routes.drift as drift_route
+
+    db, cursor = _interleaved_db()
+    with patch.object(drift_route, "_get_db", return_value=db):
+        response = client.get(f"/api/drift?subscription_id={_SUB_A}", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["summary"]["added"] == 0
+    assert payload["summary"]["removed"] == 2
+    assert payload["summary"]["last_checked"] == "2026-08-21T00:00:00+00:00"
+    assert {event["rule_violated"] for event in payload["events"]} == {"AZ-STOR-001", "AZ-NET-001"}
+    assert cursor.params[0] == (_SUB_A,)
+
+
+def test_resources_describe_the_requested_subscription_only(client, auth_headers, monkeypatch):
+    """_SUB_A's clean scan is the inventory, not _SUB_B's newer dirty one."""
+    monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+    import api.routes.resources as resources_route
+
+    db, cursor = _interleaved_db()
+    with patch.object(resources_route, "_get_db", return_value=db):
+        response = client.get(f"/api/resources?subscription_id={_SUB_A}", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["resources"] == []
+    assert payload["summary"]["last_scan_at"] == "2026-08-21T00:00:00+00:00"
+    assert cursor.params[0] == (_SUB_A,)
+
+
+def test_prioritization_ranks_the_requested_subscription_only(client, auth_headers, monkeypatch):
+    """_SUB_B's key vault finding must not be ranked for _SUB_A."""
+    monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+    import api.routes.prioritization as prioritization_route
+
+    db, cursor = _interleaved_db()
+    with patch.object(prioritization_route, "_get_db", return_value=db):
+        response = client.get(f"/api/prioritization?subscription_id={_SUB_A}", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["rankings"] == []
+    assert payload["action_items"] == []
+    assert cursor.params[0] == (_SUB_A,)
+
+
+def test_the_other_subscription_still_sees_its_own_pair_of_scans(client, auth_headers, monkeypatch):
+    """Scoping must select _SUB_B's own scans for _SUB_B, not merely exclude it.
+
+    A route that constrained the lookup to a constant, or that returned nothing
+    whenever the parameter was present, would pass the three tests above. Drift
+    distinguishes those from real scoping in both directions: scoped to _SUB_B
+    the previous side is _SUB_B's own earlier scan, so its SQL finding is
+    REMOVED. Unscoped the previous side is _SUB_A's clean scan instead, and
+    nothing is reported as REMOVED at all.
+    """
+    monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+    import api.routes.drift as drift_route
+
+    db, cursor = _interleaved_db()
+    with patch.object(drift_route, "_get_db", return_value=db):
+        response = client.get(f"/api/drift?subscription_id={_SUB_B}", headers=auth_headers)
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["summary"]["added"] == 1
+    assert payload["summary"]["removed"] == 1
+    assert payload["summary"]["last_checked"] == "2026-08-22T00:00:00+00:00"
+    by_type = {event["type"]: event["rule_violated"] for event in payload["events"]}
+    assert by_type == {"ADDED": "AZ-KV-001", "REMOVED": "AZ-DB-001"}
+    assert cursor.params[0] == (_SUB_B,)
+
+
+def test_posture_routes_fall_back_to_the_configured_default_subscription(client, auth_headers, monkeypatch):
+    """With no query parameter the deployment's own AZURE_SUBSCRIPTION_ID is
+    used, the same fallback POST /api/scans, /api/score and the compliance
+    route apply."""
+    monkeypatch.setenv("AZURE_SUBSCRIPTION_ID", _SUB_A)
+    import api.routes.resources as resources_route
+
+    db, cursor = _interleaved_db()
+    with patch.object(resources_route, "_get_db", return_value=db):
+        response = client.get("/api/resources", headers=auth_headers)
+
+    assert response.status_code == 200
+    assert response.get_json()["summary"]["last_scan_at"] == "2026-08-21T00:00:00+00:00"
+    assert cursor.params[0] == (_SUB_A,)
+
+
+@pytest.mark.parametrize("path", ["/api/drift", "/api/resources", "/api/prioritization"])
+def test_posture_routes_reject_a_malformed_subscription_id(path, client, auth_headers, monkeypatch):
+    """A non-UUID subscription_id is a 400, never a silently unscoped posture,
+    matching GET /api/score."""
+    monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+    module = {
+        "/api/drift": "api.routes.drift",
+        "/api/resources": "api.routes.resources",
+        "/api/prioritization": "api.routes.prioritization",
+    }[path]
+    route = importlib.import_module(module)
+
+    db, cursor = _interleaved_db()
+    with patch.object(route, "_get_db", return_value=db):
+        response = client.get(f"{path}?subscription_id=not-a-uuid", headers=auth_headers)
+
+    assert response.status_code == 400
+    assert response.get_json()["error"] == VALIDATION_ERROR_MESSAGE
+    assert cursor.queries == []

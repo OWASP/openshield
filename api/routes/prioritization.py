@@ -2,9 +2,10 @@
 
 import logging
 import os
-from flask import Blueprint, g, jsonify
+from flask import Blueprint, g, jsonify, request
 
 from api.models.finding import DatabaseManager
+from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError, uuid_string
 from openshield.severity import (
     normalize_severity,
     severity_rank,
@@ -57,16 +58,37 @@ def get_prioritization():
     """Return a risk-ranked prioritization view derived from the latest scan's findings.
 
     Aggregates findings by rule, scores each rule by (severity_weight × affected_resource_count),
-    and sorts descending to surface the highest-priority fixes first.
+    and sorts descending to surface the highest-priority fixes first. Derived from
+    the latest completed scan, including one that found nothing, so fixes that have
+    already landed drop out of the ranking.
+
+    Accepts the same optional ``?subscription_id=`` as GET /api/score. A shared
+    database holds scans for more than one subscription, so without it the
+    ranking can be built from whichever subscription scanned most recently
+    rather than the one being asked about.
     """
     try:
         import psycopg2.extras
+
+        # Same scoping contract as GET /api/score and GET /api/compliance/<framework>:
+        # explicit query parameter first, then this deployment's configured default.
+        subscription_id = request.args.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
+        if subscription_id:
+            subscription_id = uuid_string(subscription_id, "subscription_id")
 
         db = _get_db()
         conn = db._get_conn()
 
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT scan_id FROM scans WHERE total_findings > 0 ORDER BY started_at DESC LIMIT 1")
+            if subscription_id:
+                cur.execute(
+                    "SELECT scan_id FROM scans "
+                    "WHERE status = 'completed' AND subscription_id = %s "
+                    "ORDER BY started_at DESC LIMIT 1",
+                    (subscription_id,),
+                )
+            else:
+                cur.execute("SELECT scan_id FROM scans WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1")
             row = cur.fetchone()
             if not row:
                 empty = {"matrix": [], "rankings": [], "action_items": [], "summary": {}}
@@ -193,6 +215,8 @@ def get_prioritization():
             }
         )
 
+    except ValidationError:
+        return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
         logger.error("Failed to build prioritization: %s", exc)
         return jsonify({"error": "Failed to retrieve prioritization"}), 500
