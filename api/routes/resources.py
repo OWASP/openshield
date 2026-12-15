@@ -2,9 +2,10 @@
 
 import logging
 import os
-from flask import Blueprint, g, jsonify
+from flask import Blueprint, g, jsonify, request
 
 from api.models.finding import DatabaseManager
+from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError, uuid_string
 from openshield.severity import LEVELS, severity_from_rank, severity_rank_sql
 
 resources_bp = Blueprint("resources", __name__)
@@ -34,18 +35,37 @@ def get_resources():
     resource as the resource's risk level. The scan is the latest completed one,
     including a scan that found nothing, so a remediated resource stops being
     reported rather than persisting from an older scan.
+
+    Accepts the same optional ``?subscription_id=`` as GET /api/score. A shared
+    database holds scans for more than one subscription, so without it this
+    inventory can describe whichever subscription scanned most recently rather
+    than the one being asked about.
     """
     try:
         import psycopg2.extras
+
+        # Same scoping contract as GET /api/score and GET /api/compliance/<framework>:
+        # explicit query parameter first, then this deployment's configured default.
+        subscription_id = request.args.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
+        if subscription_id:
+            subscription_id = uuid_string(subscription_id, "subscription_id")
 
         db = _get_db()
         conn = db._get_conn()
 
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             # Get the most recent scan metadata
-            cur.execute(
-                "SELECT scan_id, started_at FROM scans WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1"
-            )
+            if subscription_id:
+                cur.execute(
+                    "SELECT scan_id, started_at FROM scans "
+                    "WHERE status = 'completed' AND subscription_id = %s "
+                    "ORDER BY started_at DESC LIMIT 1",
+                    (subscription_id,),
+                )
+            else:
+                cur.execute(
+                    "SELECT scan_id, started_at FROM scans WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1"
+                )
             latest_scan = cur.fetchone()
             if not latest_scan:
                 return jsonify(
@@ -119,6 +139,8 @@ def get_resources():
             }
         )
 
+    except ValidationError:
+        return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
         logger.error("Failed to build resources: %s", exc)
         return jsonify({"error": "Failed to retrieve resources"}), 500
