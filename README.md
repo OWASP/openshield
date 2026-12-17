@@ -7,84 +7,50 @@
 
 <br/>
 
-**Open source Cloud Security Posture Management (CSPM) for Azure** detect misconfigurations, map them to CIS / NIST / ISO 27001 / SOC 2, remediate with one command, and identify cryptographic assets requiring quantum-safe migration.
+**Open source Cloud Security Posture Management (CSPM) for Azure.** Detect misconfigurations, map findings to CIS, NIST, ISO 27001, and SOC 2, and flag cryptographic assets for post-quantum migration planning.
 
-[**Website**](https://owasp.github.io/openshield/) · [**Documentation**](docs/) · [**Roadmap**](ROADMAP.md) · [**Changelog**](CHANGELOG.md) · [**Security Policy**](.github/SECURITY.md) · [**Discord**](https://discord.gg/openshield)
+[**Website**](https://owasp.github.io/openshield/) · [**Documentation**](docs/) · [**Releases**](https://github.com/OWASP/openshield/releases) · [**Security Policy**](.github/SECURITY.md) · [**Join Discord**](https://discord.gg/RhJDByJBB)
 
+[![OWASP Project](https://img.shields.io/badge/OWASP-Project-00549E)](https://github.com/OWASP/openshield)
+[![CSPM AI](https://img.shields.io/badge/CSPM-AI-2563eb)](docs/ai-production-architecture.md)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/13618/badge)](https://www.bestpractices.dev/projects/13618)
-[![OpenShield CI](https://github.com/OWASP/openshield/actions/workflows/ci.yml/badge.svg)](https://github.com/OWASP/openshield/actions/workflows/ci.yml)
+[![Build & Tests](https://github.com/OWASP/openshield/actions/workflows/ci.yml/badge.svg)](https://github.com/OWASP/openshield/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/OWASP/openshield/actions/workflows/codeql.yml/badge.svg)](https://github.com/OWASP/openshield/actions/workflows/codeql.yml)
-[![Deploy](https://github.com/OWASP/openshield/actions/workflows/deploy.yml/badge.svg?branch=dev)](https://github.com/OWASP/openshield/actions/workflows/deploy.yml)
-[![OWASP](https://img.shields.io/badge/OWASP-listing%20review-orange.svg)](https://owasp.org)
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](https://www.python.org/downloads/release/python-3110/)
-[![GitHub Repo stars](https://img.shields.io/github/stars/OWASP/openshield?style=flat-square)](https://github.com/OWASP/openshield/stargazers)
-[![GitHub contributors](https://img.shields.io/github/contributors/OWASP/openshield?style=flat-square)](https://github.com/OWASP/openshield/graphs/contributors)
-[![GitHub last commit](https://img.shields.io/github/last-commit/OWASP/openshield?style=flat-square)](https://github.com/OWASP/openshield/commits/main)
-[![GitHub issues](https://img.shields.io/github/issues/OWASP/openshield?style=flat-square)](https://github.com/OWASP/openshield/issues)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
-[![Discord](https://img.shields.io/badge/Discord-Join%20Us-7289da)](https://discord.gg/openshield)
+[![MIT License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/OWASP/openshield)](https://github.com/OWASP/openshield/stargazers)
 
 </div>
-
-Release artifacts include SHA-256 checksums, an SBOM, and identity-bound
-provenance attestations. See [release verification](docs/release-verification.md).
-
----
-
-## Project Leadership
-
-OpenShield is led through a collaborative, maintainer-led governance model.
-
-| Name | Role | Responsibilities |
-|---|---|---|
-| [Vishnu Ajith](https://github.com/Vishnu2707) | Project Lead | Project direction, final governance decisions, releases, and organization administration |
-| [Muhammad Ibrahim](https://github.com/m-khan-97) | Co-Project Lead | Engineering direction, security and enterprise-readiness, contributor coordination, and project delivery |
-| [Muhammad Sihan Haroon](https://github.com/H-Sihan) | Co-Project Lead | Technical leadership, contributor coordination, and project delivery |
-
-The complete leadership and maintainer responsibilities are recorded in
-[MAINTAINERS.md](MAINTAINERS.md) and governed by [GOVERNANCE.md](GOVERNANCE.md).
 
 ---
 
 ## The Problem
 
-Enterprise cloud security tools like **Wiz**, **Prisma Cloud**, and **Microsoft Defender for Cloud** cost **$50,000–$500,000/year**.
+Azure misconfigurations can be easy to miss across subscriptions. When a scan flags a public storage account, an overprivileged identity, or an exposed network rule, teams still have to work out which resources are affected, which controls apply, and what to fix first. Preparing for post-quantum migration also requires teams to identify where classical cryptography is in use.
 
-Startups, SMEs, universities, and student teams are left with **zero visibility** into their Azure security posture. A misconfigured storage blob, an overprivileged service principal, or an open NSG rule can sit undetected for months.
+## How OpenShield Solves It
 
-**OpenShield changes that.**
+OpenShield brings Azure scanning, compliance mapping, and post-quantum cryptography checks into an AI-led investigation workflow. The scanner records the evidence. CSPM AI uses that evidence to answer questions about which resources are affected, which controls apply, and what to address first. For example, a team can ask which public storage accounts have critical findings and what remediation guidance applies.
 
-## Why Post-Quantum Cryptography Matters Now
-
-Adversaries are collecting encrypted Azure traffic today to decrypt it when quantum computers become available. This is called a Harvest Now Decrypt Later attack and it is happening right now.
-
-OpenShield scans Azure for classical cryptographic assets that need migration before it is too late:
-
-- TLS configurations using RSA or ECDH key exchange on App Services
-- Key Vault keys using RSA or ECC algorithms vulnerable to Shor's algorithm
-- Certificates using classical signature algorithms
-
-Findings map to NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), and FIPS 205 (SLH-DSA) and feed directly into post-quantum migration planning.
-
----
+The current agent can query scan and compliance data through tools scoped by tenant, subscription, and role. Operators can use the API or `openshield ask`, and external agents can access scoped tools through MCP. We're extending this workflow so teams can run specialised security agents, control which actions they can take, review proposed fixes before execution, and verify the outcome with a follow-up scan.
 
 ## What OpenShield Does
 
 | Feature | Description |
 |---|---|
-| **Misconfiguration Scanner** | Runs 154 Azure security rules across storage, network, identity, database, compute, Key Vault, AKS, Kubernetes workloads, post-quantum cryptography, backup, serverless, private endpoint, supply chain, and governance posture |
-| **Compliance Mapper** | Maps findings to CIS Benchmarks, NIST CSF, ISO 27001, and SOC 2 framework JSON files |
-| **Scan History API** | Stores scans and findings in PostgreSQL and exposes findings, score, scan history, compliance posture, drift, and resource inventory over REST |
-| **Remediation Playbooks** | Every documented rule ships with a matching review-gated remediation script (154 playbooks) |
-| **Security Dashboard** | Full React dashboard deployed on Vercel - live monitoring, findings, compliance, drift, prioritization, and AI-layer views |
-| **Project Website** | Documentation and reference site at [owasp.github.io/openshield](https://owasp.github.io/openshield/) - blog, rules gallery, architecture, evidence guides, roadmap, and releases |
-| **Sentinel Integration** | Normalises findings and pushes them into Microsoft Sentinel via a Log Analytics custom table and KQL analytics rules |
+| **Azure posture scanning** | Runs 150+ checks across identity, networking, storage, compute, databases, Key Vault, Kubernetes, and other Azure services. |
+| **CSPM AI** | Investigates questions about Azure posture using a tool-calling agent with tenant, subscription, and role checks. Use the agent API or `openshield ask`. External agents can access scoped CSPM tools through MCP. See the [AI architecture](docs/ai-production-architecture.md). |
+| **Post-quantum cryptography readiness** | Flags Azure App Service TLS configurations, classical Key Vault keys, and certificates for migration review. Findings reference NIST FIPS 203, 204, and 205 where applicable. |
+| **Compliance mapping** | Maps findings to CIS Benchmarks, NIST CSF, ISO 27001, and SOC 2 controls. |
+| **Dashboard and scan history API** | Explore findings, posture scores, compliance, and drift in the dashboard or through the REST API. Scan data is stored in PostgreSQL. |
+| **Remediation playbooks** | Provides review-gated Azure CLI scripts for documented findings. |
+| **Microsoft Sentinel integration** | Sends normalised findings to a Log Analytics custom table for Sentinel analytics and alerting. |
 
 ---
 
 ## Security Assurance
+
+Release artifacts include SHA-256 checksums, an SBOM, and identity-bound
+provenance attestations. See [release verification](docs/release-verification.md).
 
 OpenShield has achieved the **OpenSSF Best Practices Passing Badge**, completing 100% of the applicable Passing-level criteria across project governance, change control, reporting, quality, security, and code analysis.
 
@@ -117,30 +83,64 @@ Project policies and assurance evidence:
 ## Architecture
 
 ```mermaid
-flowchart TD
-    A["React Dashboard\nVercel · Live"]
-    B["Flask REST API\nJWT · CORS · Blueprints"]
-    C["Scanner Engine\n154 Python rules"]
-    D["Azure Subscription\nScanned via Azure SDK + Graph"]
-    E["Compliance Framework JSON\nCIS · NIST · ISO 27001 · SOC 2"]
-    F["PostgreSQL Database\nFindings · Scans"]
-    G["Azure CLI Playbooks\n154 remediation scripts"]
-    H["sentinel/ingest.py\nNormalise + HMAC upload"]
-    I["Microsoft Sentinel\nOpenShieldFindings_CL · KQL rules"]
+flowchart TB
+    AZ["Azure subscriptions"] -->|"Resource configuration"| SCAN["OpenShield scanner"]
+    SCAN --> DB[("Scan results, compliance and post-quantum findings")]
 
-    A -->|REST calls| B
-    B -->|trigger scans| C
-    B -->|read/write| F
-    B -->|compliance score| E
-    C -->|Azure SDK + Graph| D
-    C -->|findings| F
-    C -->|scan output JSON| H
-    G -->|manual fixes| D
-    H -->|Data Collector API| I
-    I -->|alerts| A
+    CLI["openshield ask"] --> API["Agent API"]
+    API --> AGENT["CSPM AI<br/>Tenant, subscription and role checks"]
+    AGENT <-->|"Model requests and responses"| MODEL["Configured model provider"]
+    AGENT --> TOOLS["Scoped CSPM tools"]
+
+    CLIENT["External agent"] --> MCP["MCP server<br/>Tenant, subscription and role checks"]
+    MCP --> TOOLS
+    TOOLS --> DB
+
+    DASH["Dashboard"] --> INSIGHTS["REST API and AI insights"]
+    INSIGHTS --> DB
 ```
 
-## Product Preview
+The scanner produces Azure posture evidence. CSPM AI investigates that evidence
+through the agent API, and external agents access scoped tools through MCP.
+See the [AI architecture](docs/ai-production-architecture.md) and
+[RAG pipeline design](docs/ai-rag-pipeline-design.md) for request flows and
+deployment details.
+
+Planned work includes specialised security agents, approval before applying
+fixes, and verification with follow-up scans.
+
+### How CSPM AI works
+
+```mermaid
+sequenceDiagram
+    participant CLI as openshield ask
+    participant API as Agent API
+    participant Model as Model provider
+    participant Tools as Scoped CSPM tools
+    participant Client as External MCP client
+    participant MCP as MCP server
+
+    CLI->>API: Send question and subscription
+    API->>API: Bind tenant and check subscription
+    loop When the model requests a tool
+        API->>Model: Send question and available tools
+        Model-->>API: Request tool call
+        API->>API: Check role for the requested tool
+        API->>Tools: Execute authorised tool
+        Tools-->>API: Return scoped result
+    end
+    API->>Model: Send tool results
+    Model-->>API: Return answer
+    API-->>CLI: Return answer and tools used
+
+    Client->>MCP: Request a CSPM tool
+    MCP->>MCP: Check deployment tenant, subscription and role
+    MCP->>Tools: Execute authorised tool
+    Tools-->>MCP: Return scoped result
+    MCP-->>Client: Return tool result
+```
+
+## Demo
 
 The dashboard screenshot uses synthetic findings and scan history. The terminal
 recording shows the standalone CLI help and scan options.
@@ -149,26 +149,19 @@ recording shows the standalone CLI help and scan options.
 
 ![OpenShield terminal session showing the CLI help and scan options](docs/assets/demo/cli-help.gif)
 
-Install the standalone Azure scanner with Python 3.11 or later once the
-v0.4.0 package is published:
+Install the standalone CLI with Python 3.11 or later (see the
+[Releases](https://github.com/OWASP/openshield/releases) page for the latest version):
 
 ```sh
-python -m pip install owasp-openshield==0.4.0
+python -m pip install owasp-openshield
 openshield --version
+
+# Scan an Azure subscription
+openshield scan --subscription-id <uuid>
 ```
 
-The dashboard, API, AI agent, and MCP server use separate repository deployments.
-See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
-
-## Live Demo
-
-| Service | URL |
-|---|---|
-| **Security Dashboard** (Vercel) | `https://openshield-gules.vercel.app` |
-| **REST API** (Render) | `https://openshield-api.onrender.com` |
-| **Project Website** | `https://owasp.github.io/openshield/` |
-
-> **Note:** The API is hosted on Render. The dashboard connects automatically on load and shows live data from the PostgreSQL database.
+The dashboard, API, and MCP server use separate repository deployments.
+See the [CLI guide](docs/cli.md) for Azure authentication, exit codes, and running `openshield ask` from a checkout.
 
 > [!IMPORTANT]
 > **Security Requirement:** Production deployments **fail at startup** if `JWT_SECRET` is missing, set to the insecure default, or shorter than 32 characters. Generate a strong secret with:
@@ -181,17 +174,18 @@ See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
 
 ## Tech Stack
 
-| Layer | Technology | Cost |
-|---|---|---|
-| Project Website | Astro, deployed on GitHub Pages | Free |
-| Security Dashboard | React + Vite + Tailwind, deployed on Vercel | Free |
-| Backend API | Python + Flask | Free |
-| Database | PostgreSQL | Render managed PostgreSQL |
-| Cloud Scanner | Python + Azure SDK | Free |
-| Remediation | Azure CLI playbooks | Free |
-| SIEM | Microsoft Sentinel | 90-day free trial |
-| CI/CD | GitHub Actions | Free |
-| Repo | GitHub | Free |
+| Layer | Technology |
+|---|---|
+| Project Website | Astro, deployed on GitHub Pages |
+| Security Dashboard | React + Vite + Tailwind, deployed on Vercel |
+| Backend API | Python + Flask |
+| Database | PostgreSQL |
+| Cloud Scanner | Python + Azure SDK |
+| CSPM AI | Tool-calling agent, scoped MCP tools, and retrieval-backed AI routes |
+| Remediation | Azure CLI playbooks |
+| SIEM | Microsoft Sentinel |
+| CI/CD | GitHub Actions |
+| Repo | GitHub |
 
 ---
 
@@ -227,68 +221,24 @@ openshield/
 
 ## Quick Start
 
-**Backend (Flask API + Scanner)**
+### Deploy OpenShield
 
-```bash
-# Clone the repo
-git clone https://github.com/OWASP/openshield.git
-cd openshield
+1. **Choose a release.** Download a tagged release and verify its checksums and provenance. Deploy the API and scan worker from the same revision. [Releases](https://github.com/OWASP/openshield/releases) · [Release verification](docs/release-verification.md)
+2. **Configure the deployment.** Run the API and scan worker as separate services backed by PostgreSQL. Configure `DATABASE_URL`, `OPENSHIELD_ENV=production`, a strong `JWT_SECRET`, and the worker's Azure identity. Set the authorised subscriptions and dashboard origin. Configure OIDC for team access and point the dashboard's `VITE_API_URL` at your HTTPS API endpoint. [Deployment guide](docs/deployment/render.md) · [Authentication](docs/security/authentication.md)
+3. **Verify the rollout.** Apply database migrations using the deployment runbook, check API readiness and worker health, then confirm that an authorised scan completes and appears in the dashboard. [Database migrations](docs/database-migrations.md) · [Deployment verification](docs/deployment/render.md)
 
-# Install Python dependencies
-pip install -r requirements.txt
+### Use the CLI
 
-# Set your Azure credentials
-export AZURE_SUBSCRIPTION_ID=your-subscription-id
-export AZURE_CLIENT_ID=your-client-id
-export AZURE_CLIENT_SECRET=your-client-secret
-export AZURE_TENANT_ID=your-tenant-id
-export JWT_SECRET=your-strong-secret   # used to protect write endpoints (scan trigger, AI)
-export DATABASE_URL=postgresql://openshield:openshield@localhost:5432/openshield
-
-# Create or update the database schema
-alembic upgrade head
-
-# Run a scan
-python -c "
-from scanner.engine import ScanEngine
-import json, os
-result = ScanEngine(os.environ['AZURE_SUBSCRIPTION_ID']).run_scan()
-print(json.dumps(result, indent=2))
-"
-
-# Start the API
-FLASK_APP=api/app.py flask run
+```sh
+python -m pip install owasp-openshield
+openshield scan --subscription-id <azure-subscription-uuid>
 ```
 
-See [Database Migrations](docs/database-migrations.md) for schema changes and the
-one-time onboarding step required for existing production databases.
+To use CSPM AI, configure a supported model provider on your API and use an
+authorised bearer token. The [CLI guide](docs/cli.md) explains which build
+includes `openshield ask` and how to point it at your deployment.
 
-**Local containers (Compose)**
-
-```bash
-# Starts PostgreSQL 16, applies migrations, then starts the API, worker, and dashboard
-docker compose --profile local up --build
-
-# Database-aware API readiness
-curl --fail http://127.0.0.1:8000/ready
-```
-
-The profile is intentionally named `local`: its database credentials and JWT secret are development-only values, ports bind to loopback, and the dashboard talks to `http://localhost:8000`. Set the four `AZURE_*` variables in your shell before starting Compose if you want the worker to execute real scans. Stop the stack with `docker compose --profile local down`; add `--volumes` only when you intentionally want to remove local database and frontend dependency data.
-
-**Frontend (React dashboard)**
-
-```bash
-cd frontend
-npm install
-
-# Local dev - points at http://localhost:5000 by default
-npm run dev
-
-# To develop against the live Render backend:
-VITE_API_URL=https://openshield-api.onrender.com npm run dev
-```
-
-No token is required in public demo mode. By default, API endpoints require a JWT, and POST endpoints always require one.
+For a development environment, see the [local Compose instructions](docs/ci-pipeline.md).
 
 ---
 
@@ -309,25 +259,7 @@ Contributors are credited below.
 
 ---
 
-## Roadmap
-
-- [x] Project scaffolding
-- [x] Core scanner engine (Azure SDK integration)
-- [x] 30+ scan rules
-- [x] Flask API + PostgreSQL schema
-- [x] Post-quantum cryptography scanner (AZ-PQC-001 to AZ-PQC-003)
-- [x] React dashboard (live on Vercel)
-- [x] CIS Benchmark compliance mapping
-- [x] SOC 2 compliance mapping
-- [x] Sentinel alert integration
-- [x] Real-world breach scenarios documented
-- [x] First external contributor PR merged
-- [x] Azure CLI remediation playbook library
-- [x] NIST CSF + ISO 27001 mappings
-- [x] GitHub Actions CI pipeline
-- [x] Project website with docs, blog, rules gallery, and playground
-- [x] Live end-to-end data wiring (all API endpoints serving real data)
-- [ ] Multi-cloud support (AWS, GCP)
+See the [roadmap](ROADMAP.md) for planned work.
 
 ---
 
