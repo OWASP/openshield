@@ -17,18 +17,18 @@ it and cite rule IDs or controls.
 
 ```mermaid
 flowchart TB
-    subgraph ingest["1. Ingestion — ai/loader.py"]
+    subgraph ingest["1. Ingestion: ai/loader.py"]
         R["scanner/rules/az_*.py<br/>parse RULE_ID, NAME, SEVERITY,<br/>CATEGORY, DESCRIPTION, REMEDIATION<br/>source=openShield_rule"]
         C["compliance/frameworks/*.json<br/>CIS, NIST CSF, ISO 27001, SOC2<br/>one doc per control<br/>source=compliance_framework"]
         S["ai/knowledge/skills/**/*.md<br/>+ rule_mapping.json<br/>dynamic grounding: inject matching<br/>rule IDs by category keyword<br/>source=claude_red_skill"]
     end
-    subgraph chunk["2. Chunking — ai/chunker.py"]
+    subgraph chunk["2. Chunking: ai/chunker.py"]
         CH["split 512 chars, overlap 64<br/>newline-aware boundary<br/>carry parent_doc_id,<br/>chunk_index, total_chunks"]
     end
-    subgraph index["3. Index build — ai/embed.py (offline)"]
+    subgraph index["3. Index build: ai/embed.py (offline)"]
         IX["tokenize (lowercase, drop stopwords<br/>+ tokens len<=2)<br/>term freq per chunk, doc freq<br/>idf = log((N-df+0.5)/(df+0.5)+1)<br/>avg_dl<br/>write bm25_index.json (atomic tmp+replace)"]
     end
-    subgraph retrieve["4. Retrieval — ai/retriever.py"]
+    subgraph retrieve["4. Retrieval: ai/retriever.py"]
         RT["load + validate index<br/>tokenize query<br/>BM25 score (k1=1.5, b=0.75)<br/>top 5 chunks<br/>map to text + source + source_meta"]
     end
 

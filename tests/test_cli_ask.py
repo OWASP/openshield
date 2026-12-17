@@ -58,7 +58,7 @@ class TestAskCommand:
                 "ask",
                 "What are my critical findings?",
                 "--subscription",
-                "sub-001",
+                "00000000-0000-0000-0000-000000000001",
             )
 
         assert exit_code == 0
@@ -73,7 +73,7 @@ class TestAskCommand:
         assert "/api/agent/query" in call_kwargs[0][0]
         body = call_kwargs[1]["json"]
         assert body["question"] == "What are my critical findings?"
-        assert body["subscription_id"] == "sub-001"
+        assert body["subscription_id"] == "00000000-0000-0000-0000-000000000001"
 
     def test_api_error_prints_error_and_exits_1(self):
         """A 4xx response prints the error field and exits with code 1."""
@@ -87,7 +87,7 @@ class TestAskCommand:
                 "ask",
                 "What are my critical findings?",
                 "--subscription",
-                "sub-001",
+                "00000000-0000-0000-0000-000000000001",
             )
 
         assert exit_code == 1
@@ -116,7 +116,7 @@ class TestAskCommand:
                 "ask",
                 "What are my critical findings?",
                 "--subscription",
-                "sub-001",
+                "00000000-0000-0000-0000-000000000001",
             )
 
         assert exit_code == 1
@@ -135,7 +135,7 @@ class TestAskCommand:
                 "ask",
                 "What are my critical findings?",
                 "--subscription",
-                "sub-001",
+                "00000000-0000-0000-0000-000000000001",
             )
 
         assert exit_code == 1
@@ -153,7 +153,7 @@ class TestAskCommand:
                 "ask",
                 "What is my MCSB compliance score?",
                 "--subscription",
-                "sub-001",
+                "00000000-0000-0000-0000-000000000001",
                 "--framework",
                 "mcsb",
             )
@@ -161,3 +161,71 @@ class TestAskCommand:
         assert exit_code == 0
         body = mock_post.call_args[1]["json"]
         assert body.get("framework") == "mcsb"
+
+
+_SUB = "00000000-0000-0000-0000-000000000001"
+
+
+def _ask(*extra: str, env: dict | None = None, response=None, raises=None):
+    mock_resp = response or _mock_response(200, _GOOD_RESPONSE)
+    patched = patch("requests.post", side_effect=raises) if raises else patch("requests.post", return_value=mock_resp)
+    environ = {"OPENSHIELD_TOKEN": "test-token", **(env or {})}
+    with patched as mock_post, patch.dict("os.environ", environ, clear=True):
+        result = _run_cli("ask", "q?", "--subscription", _SUB, *extra)
+    return (*result, mock_post)
+
+
+class TestAskHardening:
+    def test_remote_plain_http_is_refused_without_sending_the_token(self):
+        code, _, err, mock_post = _ask("--url", "http://openshield.example.com")
+        assert code == 1 and "plain http" in err
+        mock_post.assert_not_called()
+
+    def test_plain_http_to_a_remote_host_can_be_allowed_explicitly(self):
+        code, *_ = _ask("--url", "http://10.0.0.5:5000", env={"OPENSHIELD_ALLOW_INSECURE": "1"})
+        assert code == 0
+
+    def test_loopback_http_and_https_are_allowed_and_trailing_slash_is_trimmed(self):
+        for url in ("http://localhost:5000/", "http://127.0.0.1:5000", "https://openshield.example.com/"):
+            code, _, _, mock_post = _ask("--url", url)
+            assert code == 0
+            assert "//api" not in mock_post.call_args[0][0].split("://", 1)[1]
+
+    def test_non_http_scheme_is_rejected(self):
+        code, _, err, mock_post = _ask("--url", "file:///etc/passwd")
+        assert code == 1 and "http(s)" in err
+        mock_post.assert_not_called()
+
+    def test_non_uuid_subscription_is_rejected_locally(self):
+        with patch("requests.post") as mock_post, patch.dict("os.environ", {"OPENSHIELD_TOKEN": "t"}, clear=True):
+            code, _, err = _run_cli("ask", "q?", "--subscription", "not-a-uuid")
+        assert code == 1 and "UUID" in err
+        mock_post.assert_not_called()
+
+    def test_non_json_200_is_a_clean_error_not_a_traceback(self):
+        resp = MagicMock(status_code=200, text="<html>portal</html>")
+        resp.json.side_effect = ValueError("no json")
+        code, _, err, _ = _ask(response=resp)
+        assert code == 1 and "unexpected response" in err
+
+    def test_non_dict_json_200_is_a_clean_error(self):
+        code, _, err, _ = _ask(response=_mock_response(200, ["not", "a", "dict"]))
+        assert code == 1 and "unexpected response" in err
+
+    def test_terminal_escape_sequences_in_the_answer_never_reach_the_screen(self):
+        evil = dict(_GOOD_RESPONSE, answer="ok\x1b]0;pwned\x07\x1b[31mred‮", tools_used=["a\x1bb"])
+        code, out, _, _ = _ask(response=_mock_response(200, evil))
+        assert code == 0
+        assert "\x1b" not in out and "\x07" not in out and "‮" not in out
+        assert "ok" in out and "red" in out
+
+    def test_error_text_is_sanitised_and_truncated(self):
+        resp = _mock_response(502, {"error": "\x1b[2J" + "x" * 5000})
+        code, _, err, _ = _ask(response=resp)
+        assert code == 1 and "\x1b" not in err and len(err) < 700
+
+    def test_connection_error_does_not_echo_exception_details(self):
+        import requests
+
+        code, _, err, _ = _ask(raises=requests.exceptions.ConnectionError("https://u:secret@host"))
+        assert code == 1 and "secret" not in err

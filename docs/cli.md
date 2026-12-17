@@ -31,7 +31,7 @@ openshield scan
 
 The UUID above is an example, not a usable subscription. `openshield --help`, `openshield scan --help`, and `openshield --version` work without Azure credentials.
 
-## Query CSPM AI from the PR checkout
+## Query CSPM AI (`openshield ask`, not yet in a PyPI release)
 
 The PyPI 0.4.0 wheel provides `scan`. To use `ask` before a release includes it,
 install the CLI from a checkout of the branch containing the command:
@@ -52,6 +52,7 @@ openshield ask "What are my critical findings?" --url http://localhost:8000 --su
 You can set `OPENSHIELD_API_URL` and `AZURE_SUBSCRIPTION_ID` to omit the
 corresponding flags. The default API URL is `http://localhost:5000`.
 The optional `--framework` hint accepts `mcsb`, `cis`, or `iso27001`.
+Prefer the environment variable to `--token`, which shows up in shell history and process lists. The command refuses to send the token over plain `http://` to any host except loopback (`localhost`, `127.0.0.1`, `::1`) unless `OPENSHIELD_ALLOW_INSECURE=1`, and strips terminal control characters from everything it prints.
 The command prints the answer and execution metadata. A successful query exits
 with status 0, and a configuration, connection, or API error exits with status 1.
 
