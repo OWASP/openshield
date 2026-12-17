@@ -298,3 +298,174 @@ def _anthropic_tools(api_key, system, messages, tools, model):
     except requests.exceptions.RequestException as exc:
         logger.error("Anthropic request failed: %s", exc)
         raise RuntimeError(f"Anthropic request failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Streaming chat (native multi-turn tool use). Used by api/agent/chat.py.
+# ---------------------------------------------------------------------------
+
+ANTHROPIC_CHAT_DEFAULT_MODEL = "claude-sonnet-5-5"
+_ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+
+
+def to_anthropic_tools(tools: list) -> list:
+    """Convert OpenAI-style function specs into Anthropic tool definitions."""
+    return [
+        {
+            "name": t["function"]["name"],
+            "description": t["function"].get("description", ""),
+            "input_schema": t["function"].get("parameters", {}) or {"type": "object", "properties": {}},
+        }
+        for t in tools
+    ]
+
+
+def parse_anthropic_stream(lines):
+    """Turn raw Anthropic SSE lines into normalized events.
+
+    Yields dicts of exactly these shapes:
+      {"type": "text", "delta": str}
+      {"type": "tool_use", "id": str, "name": str, "args": dict}
+      {"type": "ping"}
+      {"type": "stop", "stop_reason": str | None, "usage": {"input_tokens": int, "output_tokens": int}}
+
+    Raises RuntimeError on an upstream ``error`` event. Pure function over an
+    iterable of lines so it can be tested without a network.
+    """
+    blocks: dict[int, dict] = {}
+    input_tokens = 0
+    output_tokens = 0
+    stop_reason = None
+    event_name = None
+
+    for raw in lines:
+        if raw is None:
+            continue
+        line = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("event:"):
+            event_name = line[6:].strip()
+            continue
+        if not line.startswith("data:"):
+            continue
+        try:
+            data = json.loads(line[5:].strip())
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        kind = data.get("type") or event_name
+
+        if kind == "message_start":
+            usage = (data.get("message") or {}).get("usage") or {}
+            input_tokens = int(usage.get("input_tokens", 0) or 0)
+            output_tokens = int(usage.get("output_tokens", 0) or 0)
+        elif kind == "content_block_start":
+            block = data.get("content_block") or {}
+            if block.get("type") == "tool_use":
+                blocks[data.get("index", 0)] = {
+                    "id": block.get("id", ""),
+                    "name": block.get("name", ""),
+                    "json": "",
+                }
+        elif kind == "content_block_delta":
+            delta = data.get("delta") or {}
+            if delta.get("type") == "text_delta":
+                text = delta.get("text", "")
+                if text:
+                    yield {"type": "text", "delta": text}
+            elif delta.get("type") == "input_json_delta":
+                block = blocks.get(data.get("index", 0))
+                if block is not None:
+                    block["json"] += delta.get("partial_json", "")
+        elif kind == "content_block_stop":
+            block = blocks.pop(data.get("index", 0), None)
+            if block is not None:
+                try:
+                    args = json.loads(block["json"]) if block["json"].strip() else {}
+                except ValueError:
+                    args = {}
+                yield {
+                    "type": "tool_use",
+                    "id": block["id"],
+                    "name": block["name"],
+                    "args": args if isinstance(args, dict) else {},
+                }
+        elif kind == "message_delta":
+            stop_reason = (data.get("delta") or {}).get("stop_reason") or stop_reason
+            usage = data.get("usage") or {}
+            output_tokens = int(usage.get("output_tokens", output_tokens) or output_tokens)
+        elif kind == "ping":
+            yield {"type": "ping"}
+        elif kind == "error":
+            err = (data.get("error") or {}).get("type", "unknown")
+            raise RuntimeError(f"Anthropic stream error: {err}")
+        elif kind == "message_stop":
+            break
+
+    yield {
+        "type": "stop",
+        "stop_reason": stop_reason,
+        "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+    }
+
+
+def stream_anthropic_messages(
+    api_key: str,
+    system: str,
+    messages: list,
+    tools: list,
+    model: str | None = None,
+    max_tokens: int = 2048,
+    timeout: tuple = (10, 60),
+):
+    """Stream one Anthropic Messages turn as normalized events.
+
+    ``messages`` use Anthropic's native block format, so assistant ``tool_use``
+    and user ``tool_result`` blocks round-trip correctly across iterations.
+    Closing the generator closes the HTTP connection (this is how a client
+    "stop" aborts the model call).
+    """
+    if not api_key or not api_key.strip():
+        raise ValueError("Anthropic API key is required")
+    body = {
+        "model": model or ANTHROPIC_CHAT_DEFAULT_MODEL,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": messages,
+        "stream": True,
+    }
+    anthropic_tools = to_anthropic_tools(tools)
+    if anthropic_tools:
+        body["tools"] = anthropic_tools
+    try:
+        resp = requests.post(
+            _ANTHROPIC_MESSAGES_URL,
+            headers={
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            },
+            json=body,
+            stream=True,
+            timeout=timeout,
+        )
+    except requests.exceptions.RequestException as exc:
+        logger.error("Anthropic stream request failed: %s", exc)
+        raise RuntimeError("Anthropic request failed") from exc
+    try:
+        if resp.status_code == 401:
+            raise ValueError("Invalid Anthropic API key")
+        if resp.status_code == 429:
+            raise RuntimeError("Anthropic rate limit reached, try again later")
+        if resp.status_code >= 400:
+            logger.error("Anthropic stream returned HTTP %s", resp.status_code)
+            raise RuntimeError(f"Anthropic request failed (HTTP {resp.status_code})")
+        yield from parse_anthropic_stream(resp.iter_lines(decode_unicode=True))
+    except requests.exceptions.RequestException as exc:
+        logger.error("Anthropic stream interrupted: %s", exc)
+        raise RuntimeError("Anthropic stream interrupted") from exc
+    finally:
+        resp.close()

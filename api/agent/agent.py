@@ -83,11 +83,16 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "get_attack_paths",
-            "description": "Attack paths for a completed scan.",
+            "description": (
+                "Attack paths (chains of resources an attacker could follow). "
+                "Defaults to the latest completed scan; pass scan_id only for an older scan."
+            ),
             "parameters": {
                 "type": "object",
-                "properties": {"scan_id": {"type": "string"}},
-                "required": ["scan_id"],
+                "properties": {
+                    "scan_id": {"type": "string", "description": "Optional scan UUID"},
+                    "limit": {"type": "integer", "description": "Max paths to return (default 10, max 25)"},
+                },
             },
         },
     },
@@ -112,6 +117,33 @@ TOOL_SCHEMAS: list[dict] = [
                 "type": "object",
                 "properties": {"finding_id": {"type": "integer"}},
                 "required": ["finding_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_cves",
+            "description": "CVE summary for the latest completed scan: counts by severity and exploitability.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_score",
+            "description": "Overall 0-100 security posture score for the latest completed scan.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_scans",
+            "description": "Recent scans (status, time, finding count, score), newest first. Use to find scan ids.",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "description": "Default 10, max 25"}},
             },
         },
     },
@@ -166,7 +198,19 @@ def _dispatch_tool(
         if tool_name == "get_compliance_posture":
             return _tools.get_compliance_posture(db_conn, args.get("framework", "cis"), subscription_id, tenant_id)
         if tool_name == "get_attack_paths":
-            return _tools.get_attack_paths(read_conn, str(args.get("scan_id", "")), tenant_id)
+            return _tools.find_attack_paths(
+                read_conn,
+                subscription_id,
+                tenant_id,
+                scan_id=str(args.get("scan_id") or ""),
+                limit=args.get("limit", 10),
+            )
+        if tool_name == "get_cves":
+            return _tools.get_cves(db_conn, subscription_id)
+        if tool_name == "get_score":
+            return _tools.get_score(db_conn, subscription_id)
+        if tool_name == "list_scans":
+            return _tools.list_scans(read_conn, subscription_id, limit=args.get("limit", 10))
         if tool_name == "explain_finding":
             finding_id = args.get("finding_id")
             if not isinstance(finding_id, int):

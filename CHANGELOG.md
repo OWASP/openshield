@@ -7,6 +7,10 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Streaming multi-turn agent chat (`POST /api/agent/chat`, Server-Sent Events) with native Claude tool use, per-user conversation history (`GET`/`DELETE /api/agent/conversations`) and a config probe (`GET /api/agent/config`). New agent tools: attack paths (now backed by the real attack-path store and defaulting to the latest scan), CVE summary, score and recent scans. Adds the `agent_conversations` and `agent_messages` tables (Alembic `a1c3e5f7b9d2`).
+
 ## [0.4.0]
 
 ### Added

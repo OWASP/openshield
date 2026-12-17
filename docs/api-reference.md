@@ -690,6 +690,26 @@ Finding fields such as `resource_name` and `description` can contain text writte
 
 ---
 
+## POST /api/agent/chat
+
+Streaming, multi-turn chat with the CSPM agent (Server-Sent Events). The agent can call these read-only tools (and `scan_subscription` for operator/admin roles only): findings, compliance posture, attack paths, CVE summary, score, recent scans, finding explanation and remediation steps. Conversations are stored per user and tenant. The full event schema is in `docs/superpowers/specs/2026-12-17-agent-chat-api-contract.md`.
+
+```json
+{
+  "conversation_id": "optional UUID; omit to start a new conversation",
+  "message": "What is my worst exposure right now?",
+  "account": { "cloud": "azure", "id": "00000000-0000-0000-0000-000000000000" }
+}
+```
+
+- `message` (required): max 4000 characters.
+- `account` (optional): `cloud` must be `azure` for now; `id` falls back to `AZURE_SUBSCRIPTION_ID` and is checked against `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS`.
+- Viewers can chat and delete their own conversations; the agent never changes cloud resources from this endpoint.
+
+Response: `text/event-stream` with events `conversation`, `text`, `tool_start`, `tool_result`, `error`, `done`. Errors before streaming starts are plain JSON (`400`, `401`, `403`, `404`, `429`, `503`). Tool results are summarized for the client, never sent raw.
+
+Related endpoints: `GET /api/agent/conversations`, `GET /api/agent/conversations/{id}`, `DELETE /api/agent/conversations/{id}` (a conversation owned by someone else returns `404`), and `GET /api/agent/config` (`{"configured", "provider", "model", "clouds"}`, never keys).
+
 ## POST /api/agent/query
 
 Natural-language CSPM Q&A. The server runs a native tool-use agent loop (max 8 iterations) that can call six read/write tools (`get_findings`, `get_compliance_posture`, `get_attack_paths`, `explain_finding`, `suggest_remediation`, `scan_subscription`) and returns one grounded answer. Unlike the `/api/ai/*` endpoints, the provider and key are server-side configuration, never request fields.
