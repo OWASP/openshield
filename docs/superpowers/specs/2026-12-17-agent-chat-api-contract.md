@@ -25,7 +25,7 @@ Errors **during** streaming arrive as an `error` event, then the stream closes.
 
 ### Events
 
-SSE frames: `event: <name>` then `data: <one-line JSON>`, blank line between frames. A comment frame `: keepalive` is sent every 15 seconds; clients ignore it.
+SSE frames: `event: <name>` then `data: <one-line JSON>`, blank line between frames. A comment frame `: keepalive` is sent whenever the model provider sends a ping (every few seconds while it works; the `azure_openai` and `openai` backends never ping); clients ignore it.
 
 | event | data | notes |
 |---|---|---|
@@ -34,12 +34,12 @@ SSE frames: `event: <name>` then `data: <one-line JSON>`, blank line between fra
 | `tool_start` | `{"id": "string", "name": "string", "args": {}}` | render a step line, for example "Checking findings..." |
 | `tool_result` | `{"id": "string", "name": "string", "ok": true, "summary": "string", "duration_ms": 123}` | `summary` is short human text (for example "12 findings"), never the raw payload |
 | `approval_required` | `{"id": "string", "kind": "command" or "edit" or "scan", "preview": "string"}` | **reserved, not sent in the MVP.** Clients may ignore it |
-| `error` | `{"code": "string", "message": "string"}` | codes: `provider_error`, `rate_limited`, `tool_error`, `internal` |
-| `done` | `{"message_id": "uuid", "usage": {"input_tokens": 0, "output_tokens": 0}, "tools_used": ["name"], "confidence": "HIGH" or "LOW"}` | last event on success |
+| `error` | `{"code": "string", "message": "string"}` | codes: `provider_error`, `rate_limited`, `refused`, `internal` |
+| `done` | `{"message_id": "uuid or null", "usage": {"input_tokens": 0, "output_tokens": 0}, "tools_used": ["name"], "confidence": "HIGH" or "LOW"}` | last event on success |
 
 Order: `conversation`, then any mix of `text`, `tool_start`, `tool_result`, then `done` (or `error`). A single assistant turn can include several tool calls, and a `tool_start` with a given `id` is always followed by its `tool_result`.
 
-Stopping: the client closes the connection. The server aborts the model call and saves what was produced so far.
+Stopping: the client closes the connection. The server aborts the model call and saves what was produced so far (streaming and abort apply to the `anthropic` backend; `azure_openai` and `openai` deliver one text delta per step).
 
 Clients use `fetch` with a `ReadableStream` reader (not `EventSource`, which cannot POST). The terminal client uses `requests` with `stream=True` and `iter_lines()`.
 

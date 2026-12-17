@@ -240,9 +240,9 @@ def _dispatch_tool(
                 return {"error": "finding_id is required and must be an integer"}
             return _tools.suggest_remediation(read_conn, finding_id, subscription_id, tenant_id)
         return {"error": "unknown_tool"}
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Tool %r raised an exception: %s", tool_name, exc)
-        return {"error": str(exc)}
+    except Exception:  # noqa: BLE001
+        logger.exception("Tool %r raised an exception", tool_name)
+        return {"error": "tool_failed"}
 
 
 def run_agent(
@@ -303,8 +303,8 @@ def run_agent(
                 azure_endpoint=azure_endpoint,
                 azure_deployment=azure_deployment,
             )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Provider tool-completion call failed: %s", exc)
+        except Exception:  # noqa: BLE001
+            logger.exception("Provider tool-completion call failed")
             return _final("The AI provider could not be reached. Please try again.", "LOW")
 
         if not isinstance(step, dict):

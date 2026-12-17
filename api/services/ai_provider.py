@@ -33,6 +33,10 @@ DEFAULT_MODELS = {
 }
 
 
+class ProviderRateLimited(RuntimeError):
+    """The provider answered HTTP 429. Callers should back off, not retry at once."""
+
+
 def get_completion(provider: str, api_key: str, prompt: str, model: str = None) -> str:
     provider = provider.lower().strip()
     if provider not in PROVIDERS:
@@ -69,7 +73,7 @@ def _anthropic(api_key: str, prompt: str, model: str) -> str:
         if resp.status_code == 401:
             raise ValueError("Invalid Anthropic API key")
         if resp.status_code == 429:
-            raise RuntimeError("Anthropic rate limit reached, try again later")
+            raise ProviderRateLimited("Anthropic rate limit reached, try again later")
         resp.raise_for_status()
         return resp.json()["content"][0]["text"]
     except (ValueError, RuntimeError):
@@ -97,7 +101,7 @@ def _groq(api_key: str, prompt: str, model: str) -> str:
         if resp.status_code == 401:
             raise ValueError("Invalid Groq API key")
         if resp.status_code == 429:
-            raise RuntimeError("Groq rate limit reached, try again later")
+            raise ProviderRateLimited("Groq rate limit reached, try again later")
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"]
     except (ValueError, RuntimeError):
@@ -118,7 +122,7 @@ def _gemini(api_key: str, prompt: str, model: str) -> str:
         if resp.status_code == 400 and "API_KEY_INVALID" in resp.text:
             raise ValueError("Invalid Gemini API key")
         if resp.status_code == 429:
-            raise RuntimeError("Gemini rate limit reached, try again later")
+            raise ProviderRateLimited("Gemini rate limit reached, try again later")
         resp.raise_for_status()
         return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
     except (ValueError, RuntimeError):
@@ -215,7 +219,7 @@ def _azure_openai_tools(api_key, system, messages, tools, endpoint, deployment, 
         if resp.status_code == 401:
             raise ValueError("Invalid Azure OpenAI api-key")
         if resp.status_code == 429:
-            raise RuntimeError("Azure OpenAI rate limit reached, try again later")
+            raise ProviderRateLimited("Azure OpenAI rate limit reached, try again later")
         resp.raise_for_status()
         return _normalize_openai_message(resp.json()["choices"][0]["message"])
     except (ValueError, RuntimeError):
@@ -238,7 +242,7 @@ def _openai_tools(api_key, system, messages, tools, model):
         if resp.status_code == 401:
             raise ValueError("Invalid OpenAI API key")
         if resp.status_code == 429:
-            raise RuntimeError("OpenAI rate limit reached, try again later")
+            raise ProviderRateLimited("OpenAI rate limit reached, try again later")
         resp.raise_for_status()
         return _normalize_openai_message(resp.json()["choices"][0]["message"])
     except (ValueError, RuntimeError):
@@ -279,7 +283,7 @@ def _anthropic_tools(api_key, system, messages, tools, model):
         if resp.status_code == 401:
             raise ValueError("Invalid Anthropic API key")
         if resp.status_code == 429:
-            raise RuntimeError("Anthropic rate limit reached, try again later")
+            raise ProviderRateLimited("Anthropic rate limit reached, try again later")
         resp.raise_for_status()
         blocks = resp.json().get("content", [])
         for block in blocks:
@@ -333,6 +337,8 @@ def parse_anthropic_stream(lines):
     iterable of lines so it can be tested without a network.
     """
     blocks: dict[int, dict] = {}
+    saw_stop = False
+    bad_lines = 0
     input_tokens = 0
     output_tokens = 0
     stop_reason = None
@@ -353,6 +359,7 @@ def parse_anthropic_stream(lines):
         try:
             data = json.loads(line[5:].strip())
         except ValueError:
+            bad_lines += 1
             continue
         if not isinstance(data, dict):
             continue
@@ -383,15 +390,25 @@ def parse_anthropic_stream(lines):
         elif kind == "content_block_stop":
             block = blocks.pop(data.get("index", 0), None)
             if block is not None:
+                args_error = False
                 try:
                     args = json.loads(block["json"]) if block["json"].strip() else {}
                 except ValueError:
+                    logger.warning(
+                        "Model sent undecodable arguments for tool %r (%d chars)",
+                        block["name"],
+                        len(block["json"]),
+                    )
                     args = {}
+                    args_error = True
+                if not isinstance(args, dict):
+                    args, args_error = {}, True
                 yield {
                     "type": "tool_use",
                     "id": block["id"],
                     "name": block["name"],
-                    "args": args if isinstance(args, dict) else {},
+                    "args": args,
+                    "args_error": args_error,
                 }
         elif kind == "message_delta":
             stop_reason = (data.get("delta") or {}).get("stop_reason") or stop_reason
@@ -403,7 +420,14 @@ def parse_anthropic_stream(lines):
             err = (data.get("error") or {}).get("type", "unknown")
             raise RuntimeError(f"Anthropic stream error: {err}")
         elif kind == "message_stop":
+            saw_stop = True
             break
+
+    if bad_lines:
+        logger.warning("Anthropic stream had %d undecodable data lines", bad_lines)
+    if not saw_stop:
+        # A clean TCP close without message_stop is a cut-off, not a finished reply.
+        raise RuntimeError("Anthropic stream ended before message_stop")
 
     yield {
         "type": "stop",
@@ -459,7 +483,7 @@ def stream_anthropic_messages(
         if resp.status_code == 401:
             raise ValueError("Invalid Anthropic API key")
         if resp.status_code == 429:
-            raise RuntimeError("Anthropic rate limit reached, try again later")
+            raise ProviderRateLimited("Anthropic rate limit reached, try again later")
         if resp.status_code >= 400:
             logger.error("Anthropic stream returned HTTP %s", resp.status_code)
             raise RuntimeError(f"Anthropic request failed (HTTP {resp.status_code})")

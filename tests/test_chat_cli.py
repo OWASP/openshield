@@ -519,3 +519,57 @@ def test_no_token_and_no_login_still_asks_for_a_token(capsys):
     err = capsys.readouterr().err
     assert "OPENSHIELD_TOKEN" in err
     assert "--login" in err
+
+
+class _StubClient:
+    def __init__(self, events):
+        self.events = events
+
+    def send(self, message, conversation_id):
+        return iter(self.events)
+
+
+def test_stream_that_ends_without_done_or_error_is_reported():
+    r = _renderer()
+    Session(_StubClient([("text", {"delta": "half a repl"})]), r).turn("hi")
+    assert "ended unexpectedly" in r.err.getvalue() + r.out.getvalue()
+
+
+def test_a_finished_reply_does_not_get_the_unexpected_end_warning():
+    r = _renderer()
+    events = [("text", {"delta": "ok"}), ("done", {"usage": {}, "tools_used": [], "confidence": "LOW"})]
+    Session(_StubClient(events), r).turn("hi")
+    assert "ended unexpectedly" not in r.err.getvalue() + r.out.getvalue()
+
+
+def test_error_event_with_malformed_data_still_shows_an_error():
+    r = _renderer()
+    Session(_StubClient([("error", None)]), r).turn("hi")
+    text = r.err.getvalue() + r.out.getvalue()
+    assert "error" in text.lower()
+    assert "ended unexpectedly" not in text
+
+
+def test_non_json_200_from_the_wrong_url_is_a_clean_error():
+    class Resp:
+        status_code = 200
+        content = b"<html>app</html>"
+
+        def json(self):
+            raise ValueError("no json")
+
+    class Http:
+        def request(self, *a, **k):
+            return Resp()
+
+    client = ChatClient("http://localhost:1", "t")
+    client.http = Http()
+    with pytest.raises(ChatError, match="did not return JSON"):
+        client.config()
+
+
+def test_footer_prints_only_integer_token_counts():
+    r = _renderer()
+    r.done({"usage": {"input_tokens": "\x1b[31mevil", "output_tokens": 7}, "tools_used": [], "confidence": "LOW"})
+    out = r.out.getvalue()
+    assert "\x1b[31m" not in out and "7 out" in out

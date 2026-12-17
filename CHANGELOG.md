@@ -12,8 +12,22 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Streaming multi-turn agent chat (`POST /api/agent/chat`, Server-Sent Events) with native Claude tool use, per-user conversation history (`GET`/`DELETE /api/agent/conversations`) and a config probe (`GET /api/agent/config`). New agent tools: attack paths (now backed by the real attack-path store and defaulting to the latest scan), CVE summary, score and recent scans. Adds the `agent_conversations` and `agent_messages` tables (Alembic `a1c3e5f7b9d2`).
 - `openshield chat`: an interactive terminal client for the agent chat API (streaming replies, tool steps, `/history`, `/resume`, `--resume`, one-shot `openshield chat "question"`). It reads `OPENSHIELD_TOKEN` and `OPENSHIELD_API_URL`, strips terminal control characters from everything it prints, and refuses to send the token over plain `http://` to a non-local host.
 - `openshield chat --login`: Microsoft Entra device-code sign-in for APIs running in `oidc` mode. The token stays in memory (never written to disk) and is refreshed per request. A static `OPENSHIELD_TOKEN` still takes priority.
-- Knowledge base: removed the four web-application offensive skills (SQL injection, WAF bypass, IDOR, SSRF) that do not belong in a cloud posture tool, and added defensive Azure guidance: MITRE ATT&CK cloud techniques with detection and fixes, attack-path and lateral-movement analysis, and remediation prioritization.
+- Knowledge base: defensive Azure guidance: MITRE ATT&CK cloud techniques with detection and fixes, attack-path and lateral-movement analysis, and remediation prioritization.
 - Agent knowledge search: a `search_knowledge` tool over the rule, compliance and guidance index, so conceptual questions ("how does lateral movement work in Azure") get answers instead of "not in the knowledge base". The chat system prompt now states the authorized, defensive context, lets the model use general security expertise next to tool data, and a model refusal is reported as a clear `refused` error event instead of an empty reply.
+
+### Changed
+
+- Gunicorn now runs 2 workers with 4 threads each (`gthread`) so streaming chat replies do not block other requests. Chat streams are capped at 2 per process (`OPENSHIELD_CHAT_MAX_STREAMS`); extra requests get `429`. Viewers may now chat and delete their own conversations.
+- The legacy `/api/agent/query` loop no longer returns raw exception text to the model.
+
+### Removed
+
+- The four web-application offensive skills (SQL injection, WAF bypass, IDOR, SSRF) from the agent knowledge base. They do not belong in a cloud posture tool.
+
+### Security
+
+- Scanned data can no longer close the `<untrusted-data>` envelope that wraps tool results (`<` and `>` are escaped inside it).
+- A model stream cut off before completion, or stopped at its token limit, is now reported as an error instead of a finished answer, and malformed tool-call arguments are rejected instead of run with defaults.
 
 ## [0.4.0]
 

@@ -3,11 +3,13 @@
 import json
 import logging
 import os
+import threading
 import uuid
 
 from flask import Blueprint, Response, g, jsonify, request, stream_with_context
 
 from api.agent import conversations as convo
+from api.agent import guardrails
 from api.agent.agent import _dispatch_tool, run_agent
 from api.agent.chat import AnthropicBackend, ChatRun, CompatBackend, FakeBackend, fake_dispatch
 from api.models.finding import DatabaseManager
@@ -212,13 +214,36 @@ def _stream_chat(run: ChatRun, conn, conversation_id: str, title, principal: dic
                 yield _sse("done", {"message_id": message_id, **ev["data"]})
                 continue
             yield _sse(name, ev["data"])
+    except Exception:  # noqa: BLE001
+        # A crash mid-stream must still end with a terminal event, not a dead socket.
+        # GeneratorExit (client stop) is a BaseException and is not caught here.
+        logger.exception("Chat stream crashed for conversation %s", conversation_id)
+        yield _sse("error", {"code": "internal", "message": "Something went wrong. Please try again."})
     finally:
-        # Client stop, provider error, or crash: keep whatever text was produced.
-        if not saved and run.text.strip():
-            try:
-                convo.add_message(conn, conversation_id, "assistant", run.text, run.tool_steps, run.usage)
-            except Exception:  # noqa: BLE001
-                logger.exception("Failed to save partial assistant message for %s", conversation_id)
+        try:
+            # Client stop, provider error, or crash: keep whatever text was produced.
+            if not saved and run.text.strip():
+                try:
+                    convo.add_message(conn, conversation_id, "assistant", run.text, run.tool_steps, run.usage)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Failed to save partial assistant message for %s", conversation_id)
+        finally:
+            _STREAM_SLOTS.release()
+
+
+# Each live chat stream pins a request thread and a pooled DB connection for the whole
+# reply. Cap them per process so a few streams can never starve health checks and the
+# rest of the API (gunicorn runs 4 threads per worker).
+_MAX_STREAMS = max(1, int(os.environ.get("OPENSHIELD_CHAT_MAX_STREAMS", "2") or 2))
+_STREAM_SLOTS = threading.BoundedSemaphore(_MAX_STREAMS)
+
+
+def _end_read_transaction(conn) -> None:
+    """Close the snapshot a read tool opened so it is not held open during LLM calls."""
+    try:
+        conn.rollback()
+    except Exception:  # noqa: BLE001
+        logger.warning("Could not end read transaction", exc_info=True)
 
 
 @agent_bp.post("/api/agent/chat")
@@ -276,6 +301,11 @@ def agent_chat():
 
     user_role = g.user.get("role", "viewer")
 
+    if not _STREAM_SLOTS.acquire(blocking=False):
+        resp = jsonify({"error": "too many active chats on this server, try again shortly"})
+        resp.headers["Retry-After"] = "5"
+        return resp, 429
+    # From here the slot is released by _stream_chat, or on any early return below.
     try:
         db = _get_db()
         conn = db._get_conn()
@@ -283,6 +313,7 @@ def agent_chat():
         title = None
         if conversation_id is not None:
             if not convo.conversation_exists(conn, tenant_id, user_id, conversation_id):
+                _STREAM_SLOTS.release()
                 return jsonify({"error": "conversation not found"}), 404
             history = convo.load_history(conn, conversation_id)
         else:
@@ -291,6 +322,7 @@ def agent_chat():
         convo.add_message(conn, conversation_id, "user", message)
     except Exception:
         logger.exception("Failed to prepare chat conversation")
+        _STREAM_SLOTS.release()
         return jsonify({"error": "internal server error"}), 500
 
     if fake:
@@ -300,10 +332,19 @@ def agent_chat():
             return fake_dispatch(name, args)
 
     else:
-        backend = _build_backend(cfg)
+        try:
+            backend = _build_backend(cfg)
+        except Exception:
+            logger.exception("Could not build the chat backend")
+            _STREAM_SLOTS.release()
+            return jsonify({"error": "internal server error"}), 500
 
         def dispatch(name: str, args: dict):
-            return _dispatch_tool(name, args, db, subscription_id, tenant_id, user_role)
+            try:
+                return _dispatch_tool(name, args, db, subscription_id, tenant_id, user_role)
+            finally:
+                if name not in guardrails.WRITE_TOOLS:
+                    _end_read_transaction(conn)
 
     run = ChatRun(backend, dispatch, history, message)
     return Response(
@@ -318,8 +359,9 @@ def agent_chat():
 
 @agent_bp.get("/api/agent/conversations")
 def list_agent_conversations():
-    tenant_id = g.user.get("tenant") or ""
-    user_id = str(g.user.get("sub") or "")
+    principal = getattr(g, "user", None) or {}
+    tenant_id = principal.get("tenant") or ""
+    user_id = str(principal.get("sub") or "")
     if not tenant_id or not user_id:
         return jsonify({"error": "tenant context not available; configure OIDC authentication"}), 403
     try:
@@ -332,8 +374,9 @@ def list_agent_conversations():
 
 @agent_bp.get("/api/agent/conversations/<conversation_id>")
 def get_agent_conversation(conversation_id: str):
-    tenant_id = g.user.get("tenant") or ""
-    user_id = str(g.user.get("sub") or "")
+    principal = getattr(g, "user", None) or {}
+    tenant_id = principal.get("tenant") or ""
+    user_id = str(principal.get("sub") or "")
     if not tenant_id or not user_id:
         return jsonify({"error": "tenant context not available; configure OIDC authentication"}), 403
     cid = _valid_uuid(conversation_id)
@@ -352,8 +395,9 @@ def get_agent_conversation(conversation_id: str):
 
 @agent_bp.delete("/api/agent/conversations/<conversation_id>")
 def delete_agent_conversation(conversation_id: str):
-    tenant_id = g.user.get("tenant") or ""
-    user_id = str(g.user.get("sub") or "")
+    principal = getattr(g, "user", None) or {}
+    tenant_id = principal.get("tenant") or ""
+    user_id = str(principal.get("sub") or "")
     if not tenant_id or not user_id:
         return jsonify({"error": "tenant context not available; configure OIDC authentication"}), 403
     cid = _valid_uuid(conversation_id)

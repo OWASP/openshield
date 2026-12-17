@@ -99,9 +99,9 @@ Ctrl+C while a reply is streaming to stop it, and Ctrl+D to quit.
 
 Safety notes: the client strips terminal control characters from everything it prints
 (scan data such as resource names is attacker influenced), and it refuses to send your
-token over plain `http://` to any host except localhost unless you set
+token over plain `http://` to any host except loopback (`localhost`, `127.0.0.1`, `::1`) unless you set
 `OPENSHIELD_ALLOW_INSECURE=1`. The agent reads data and explains fixes. It does not change
-your cloud resources from chat.
+your cloud resources from chat; the only action it can take is queuing a scan, and only if your role is `operator` or `admin`.
 
 ## Troubleshooting
 

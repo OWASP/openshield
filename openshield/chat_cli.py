@@ -1,8 +1,8 @@
 """Interactive terminal chat for the OpenShield agent API (``openshield chat``).
 
 A thin client over ``POST /api/agent/chat`` (Server-Sent Events). It needs only
-``requests``. See docs/superpowers/specs/2026-12-17-agent-chat-api-contract.md
-for the wire format.
+``requests`` (plus ``azure-identity``, already a dependency, for ``--login``).
+See docs/superpowers/specs/2026-12-17-agent-chat-api-contract.md for the wire format.
 
 Security notes:
 - Everything printed that came from the server or the model is stripped of
@@ -114,6 +114,11 @@ def _can_encode(stream, chars: str) -> bool:
 # --------------------------------------------------------------------------- #
 
 
+def _count(value) -> int:
+    """Token counts come from the server: print only real integers."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 class ChatClient:
     def __init__(
         self,
@@ -139,7 +144,12 @@ class ChatClient:
         except requests.exceptions.RequestException as exc:
             raise ChatError(f"Cannot reach the OpenShield API at {self.url} ({type(exc).__name__}).") from exc
         self._raise_for_status(resp)
-        return resp.json() if resp.content else None
+        if not resp.content:
+            return None
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise ChatError(f"{self.url} did not return JSON. Is this the OpenShield API URL?") from exc
 
     @staticmethod
     def _raise_for_status(resp: requests.Response) -> None:
@@ -300,7 +310,7 @@ class Renderer:
         tools = ", ".join(sanitize(t) for t in data.get("tools_used") or []) or "none"
         self._write(
             f"{self._dim}[{sanitize(data.get('confidence', ''))} confidence | tools: {tools} | "
-            f"{usage.get('input_tokens', 0)} in / {usage.get('output_tokens', 0)} out tokens]{self._reset}\n"
+            f"{_count(usage.get('input_tokens'))} in / {_count(usage.get('output_tokens'))} out tokens]{self._reset}\n"
         )
 
     def info(self, message: str) -> None:
@@ -330,9 +340,14 @@ class Session:
     def turn(self, message: str) -> None:
         """Send one message and render the streamed reply. Ctrl+C stops the reply only."""
         stream = self.client.send(message, self.conversation_id)
+        got_terminal = False
         try:
             for event, data in stream:
+                if event in ("error", "done"):
+                    got_terminal = True
                 if not isinstance(data, dict):
+                    if event == "error":
+                        self.r.error({"code": "client", "message": "The server reported an error."})
                     continue
                 if event == "conversation":
                     self.conversation_id = data.get("conversation_id") or self.conversation_id
@@ -346,6 +361,8 @@ class Session:
                     self.r.error(data)
                 elif event == "done":
                     self.r.done(data)
+            if not got_terminal:
+                self.r.error({"code": "client", "message": "The reply ended unexpectedly. Try again."})
         except KeyboardInterrupt:
             stream.close()
             self.r.info("(stopped)")

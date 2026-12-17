@@ -410,6 +410,10 @@ def get_score(db_manager, subscription_id: str) -> dict:
         return db_manager.get_score(subscription_id=subscription_id)
     except Exception:
         logger.exception("get_score failed for subscription_id=%s", subscription_id)
+        try:
+            db_manager.conn.rollback()
+        except Exception:  # noqa: BLE001
+            logger.warning("rollback after get_score failure also failed", exc_info=True)
         return {"error": "db_error"}
 
 
@@ -419,6 +423,10 @@ def get_cves(db_manager, subscription_id: str) -> dict:
         return db_manager.get_cve_summary(subscription_id=subscription_id)
     except Exception:
         logger.exception("get_cves failed for subscription_id=%s", subscription_id)
+        try:
+            db_manager.conn.rollback()
+        except Exception:  # noqa: BLE001
+            logger.warning("rollback after get_cves failure also failed", exc_info=True)
         return {"error": "db_error"}
 
 

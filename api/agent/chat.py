@@ -25,6 +25,7 @@ from api.agent import guardrails
 from api.agent.agent import TOOL_SCHEMAS, _is_error_result
 from api.services import ai_provider
 from api.services.ai_guard import clean_text
+from api.services.ai_provider import ProviderRateLimited
 
 logger = logging.getLogger(__name__)
 
@@ -288,9 +289,11 @@ class ChatRun:
 
         for _ in range(MAX_ITERATIONS):
             if time.monotonic() - started > WALL_CLOCK_SECONDS:
+                logger.warning("Chat run hit the wall-clock limit (%ds)", WALL_CLOCK_SECONDS)
                 yield self._error("provider_error", "The request took too long and was stopped.")
                 return
             if self.usage["output_tokens"] >= MAX_TOTAL_OUTPUT_TOKENS:
+                logger.warning("Chat run hit the output token cap (%d)", self.usage["output_tokens"])
                 yield self._error("provider_error", "The response hit its length limit and was stopped.")
                 return
 
@@ -315,7 +318,8 @@ class ChatRun:
                         self.usage["output_tokens"] += int(usage.get("output_tokens", 0) or 0)
             except (ValueError, RuntimeError) as exc:
                 logger.warning("Provider stream failed (%s): %s", getattr(self.backend, "name", "?"), exc)
-                code = "rate_limited" if "rate limit" in str(exc).lower() else "provider_error"
+                limited = isinstance(exc, ProviderRateLimited) or "rate limit" in str(exc).lower()
+                code = "rate_limited" if limited else "provider_error"
                 yield self._error(code, "The AI provider request failed. Please try again.")
                 return
             except Exception:  # noqa: BLE001
@@ -325,6 +329,11 @@ class ChatRun:
 
             if stop_reason == "refusal":
                 yield self._error("refused", REFUSAL_MESSAGE)
+                return
+
+            if stop_reason == "max_tokens" and not tool_calls:
+                logger.warning("Provider stopped at max_tokens; reply is truncated")
+                yield self._error("provider_error", "The reply was cut off at its length limit. Ask me to continue.")
                 return
 
             if not tool_calls:
@@ -344,8 +353,10 @@ class ChatRun:
                 }
                 key = json.dumps({"n": name, "a": args}, sort_keys=True, default=str)
                 t0 = time.monotonic()
-                if key in seen_calls:
-                    result: Any = {"error": "already_called: use the earlier result"}
+                if call.get("args_error"):
+                    result: Any = {"error": "invalid_arguments"}
+                elif key in seen_calls:
+                    result = {"error": "already_called: use the earlier result"}
                 else:
                     seen_calls.add(key)
                     try:
@@ -367,6 +378,7 @@ class ChatRun:
                 results.append({"id": call_id, "content": _result_text(name, result), "is_error": not ok})
             self.messages.append(self.backend.tool_results_message(results))
 
+        logger.warning("Chat run exhausted %d iterations", MAX_ITERATIONS)
         yield self._error("provider_error", "I could not finish within the allowed number of steps.")
 
     def _done_payload(self) -> dict:
