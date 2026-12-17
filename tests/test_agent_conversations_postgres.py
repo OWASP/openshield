@@ -4,12 +4,16 @@ Skipped when DATABASE_URL is not set. Creates the two tables from the
 migration's own DDL if they are missing, and cleans up what it creates.
 """
 
+import importlib.util
 import os
 import uuid
+from pathlib import Path
 
 import pytest
 
 from api.agent import conversations as convo
+
+_MIGRATION = Path(__file__).resolve().parent.parent / "alembic" / "versions" / "a1c3e5f7b9d2_agent_conversations.py"
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("DATABASE_URL"),
@@ -21,7 +25,10 @@ pytestmark = pytest.mark.skipif(
 def conn():
     import psycopg2
 
-    from alembic.versions import a1c3e5f7b9d2_agent_conversations as mig
+    # Load the migration by path: "alembic" resolves to the installed library.
+    spec = importlib.util.spec_from_file_location("agent_conversations_migration", _MIGRATION)
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
 
     connection = psycopg2.connect(os.environ["DATABASE_URL"])
     with connection.cursor() as cur:

@@ -276,17 +276,17 @@ def test_multiple_tool_calls_in_one_step_use_native_blocks_and_ground_the_answer
 
 
 def test_tool_result_events_carry_a_summary_never_the_raw_payload():
-    secret = "SUPER-SECRET-RESOURCE-NAME"
+    marker = "SUPER-SECRET-RESOURCE-NAME"
     backend = ScriptedBackend(
         [
             [{"type": "tool_use", "id": "a", "name": "get_findings", "args": {}}, STOP],
             [{"type": "text", "delta": "done"}, STOP],
         ]
     )
-    _, events = _run(backend, lambda n, a: [{"resource_name": secret}])
+    _, events = _run(backend, lambda n, a: [{"resource_name": marker}])
     result = next(e for e in events if e["event"] == "tool_result")
     assert result["data"]["summary"] == "1 finding"
-    assert secret not in json.dumps([e["data"] for e in events])
+    assert marker not in json.dumps([e["data"] for e in events])
 
 
 def test_injection_in_tool_output_stays_inside_the_untrusted_envelope():
