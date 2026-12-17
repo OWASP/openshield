@@ -3,7 +3,7 @@
 Two call styles are supported:
 
 - ``get_completion`` — a single prompt in, a single string out. Backends:
-  Anthropic, Groq, Gemini. Used by the legacy non-tool AI routes.
+  Anthropic, OpenAI, xAI, Groq, Gemini. Used by the legacy non-tool AI routes.
 - ``get_tool_completion`` — native tool-use (function calling), used by the
   CSPM agent loop. Backends: Azure OpenAI (default, in-tenant), OpenAI and
   Anthropic (bring-your-own key). Returns a normalized dict that is exactly
@@ -40,6 +40,8 @@ _OPENAI_COMPATIBLE = {
     "openai": ("https://api.openai.com/v1/chat/completions", "OpenAI"),
     "xai": ("https://api.x.ai/v1/chat/completions", "xAI"),
 }
+
+_OUTPUT_LIMIT_KEY = {"OpenAI": "max_completion_tokens"}
 
 
 def get_completion(provider: str, api_key: str, prompt: str, model: str = None) -> str:
@@ -101,7 +103,9 @@ def _openai_compatible(url: str, name: str, api_key: str, prompt: str, model: st
             json={
                 "model": model,
                 "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 1024,
+                # OpenAI's newer models reject "max_tokens" and require
+                # "max_completion_tokens"; Groq and xAI still use "max_tokens".
+                _OUTPUT_LIMIT_KEY.get(name, "max_tokens"): 1024,
             },
             timeout=30,
         )
