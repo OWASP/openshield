@@ -166,18 +166,21 @@ def test_call_tool_tenant_id_comes_from_env(monkeypatch):
     assert captured_tenant.get("value") == "expected-tenant"
 
 
-def test_get_findings_severity_schema_includes_info():
-    """get_findings schema must include all canonical severities including INFO."""
+def test_get_findings_severity_schema_matches_contract():
+    """get_findings schema must match canonical severities in openshield.severity.LEVELS."""
+    from openshield.severity import LEVELS
+
     tool = next(t for t in TOOLS if t["name"] == "get_findings")
     severities = tool["inputSchema"]["properties"]["severity"]["enum"]
-    assert severities == ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+    assert severities == [level.id for level in LEVELS]
+    assert "INFO" in severities
 
 
 def test_get_compliance_posture_framework_schema_matches_backend():
-    """get_compliance_posture enum must match _VALID_FRAMEWORKS and exclude mcsb."""
-    from api.agent.tools import _VALID_FRAMEWORKS
+    """get_compliance_posture enum must match VALID_FRAMEWORKS and exclude mcsb."""
+    from api.agent.tools import VALID_FRAMEWORKS
 
     tool = next(t for t in TOOLS if t["name"] == "get_compliance_posture")
     frameworks = tool["inputSchema"]["properties"]["framework"]["enum"]
-    assert frameworks == sorted(_VALID_FRAMEWORKS)
+    assert frameworks == sorted(VALID_FRAMEWORKS)
     assert "mcsb" not in frameworks

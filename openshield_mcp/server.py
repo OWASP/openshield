@@ -27,14 +27,15 @@ import logging
 import os
 
 from api.agent.guardrails import can_call
-from api.agent.tools import _VALID_FRAMEWORKS
+from api.agent.tools import VALID_FRAMEWORKS
+from openshield.severity import LEVELS
 
 logger = logging.getLogger(__name__)
 
-# Derived from api.agent.tools._VALID_FRAMEWORKS (which reads FRAMEWORK_FILE_MAP)
-# so the MCP tool schema cannot drift out of sync with backend validation.
-_SUPPORTED_FRAMEWORKS: list[str] = sorted(_VALID_FRAMEWORKS)
-_VALID_SEVERITIES: list[str] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+# Derived from canonical backend sources (api.agent.tools.VALID_FRAMEWORKS and
+# openshield.severity.LEVELS) so the MCP tool schemas stay in sync.
+_SUPPORTED_FRAMEWORKS: list[str] = sorted(VALID_FRAMEWORKS)
+_VALID_SEVERITIES: list[str] = [level.id for level in LEVELS]
 
 # ---------------------------------------------------------------------------
 # Tool definitions (plain dicts — loaded at import time, no mcp dependency).
