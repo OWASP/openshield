@@ -52,6 +52,36 @@ Failed rules: none
 
 `status: incomplete` and `failed_rule_ids` identify a known rule failure. A rule may produce findings and still be incomplete. A missing packaged rule is reported by comparing the installed modules with `scanner/rules/manifest.txt`.
 
+## Chat with the agent
+
+`openshield chat` is a terminal client for the OpenShield agent API. It does not scan
+locally. It sends your questions to a running OpenShield API, which uses its own database,
+tools and AI provider, and streams the answer back.
+
+```sh
+export OPENSHIELD_API_URL=https://your-openshield-api.example.com
+export OPENSHIELD_TOKEN=<your API token>
+
+openshield chat                          # interactive session
+openshield chat "what is my worst exposure?"   # one question, then exit
+openshield chat --resume                 # continue your latest conversation
+```
+
+Inside a session: `/new`, `/history`, `/resume <n>`, `/config`, `/help`, `/exit`. Press
+Ctrl+C while a reply is streaming to stop it, and Ctrl+D to quit.
+
+| Setting | Source |
+|---|---|
+| API URL | `--url`, then `OPENSHIELD_API_URL`, then `http://localhost:5000` |
+| Token | `OPENSHIELD_TOKEN` (preferred, since `--token` shows up in process lists) |
+| Azure subscription | `--subscription`, then `AZURE_SUBSCRIPTION_ID`, then the server default |
+
+Safety notes: the client strips terminal control characters from everything it prints
+(scan data such as resource names is attacker influenced), and it refuses to send your
+token over plain `http://` to any host except localhost unless you set
+`OPENSHIELD_ALLOW_INSECURE=1`. The agent reads data and explains fixes. It does not change
+your cloud resources from chat.
+
 ## Troubleshooting
 
 - `authentication_failed`: renew the credential used by `DefaultAzureCredential`. For an Azure CLI login, run `az login`, then verify ARM token acquisition with `az account get-access-token --resource https://management.azure.com/ --subscription <id> --query expiresOn -o tsv`. This displays only the expiry. Never paste the token into an issue or PR.

@@ -420,3 +420,37 @@ def get_cves(db_manager, subscription_id: str) -> dict:
     except Exception:
         logger.exception("get_cves failed for subscription_id=%s", subscription_id)
         return {"error": "db_error"}
+
+
+_KNOWLEDGE_RESULTS = 5
+_KNOWLEDGE_CHARS = 700
+
+
+def search_knowledge(query: str, limit: int = _KNOWLEDGE_RESULTS) -> list | dict:
+    """Search OpenShield's security knowledge base (rules, compliance controls, guidance).
+
+    Use for conceptual questions ("what is lateral movement in Azure", "what
+    does CIS say about storage") and for rule and control lookups. Returns
+    short passages with their source. Read-only; the knowledge base is built at
+    image build time (``python -m ai.embed``).
+    """
+    from ai.retriever import VectorStoreNotBuilt, retrieve  # noqa: PLC0415
+
+    query = (query or "").strip()
+    if not query:
+        return {"error": "query is required"}
+    try:
+        limit = max(1, min(int(limit), _KNOWLEDGE_RESULTS))
+    except (TypeError, ValueError):
+        limit = _KNOWLEDGE_RESULTS
+    try:
+        chunks = retrieve(query[:500], n_results=limit)
+    except VectorStoreNotBuilt:
+        return {"error": "knowledge_base_not_built"}
+    except Exception:
+        logger.exception("search_knowledge failed")
+        return {"error": "knowledge_search_failed"}
+    return [
+        {"source": c["source"], "type": c["source_meta"].get("type", ""), "text": c["text"][:_KNOWLEDGE_CHARS]}
+        for c in chunks[:limit]
+    ]

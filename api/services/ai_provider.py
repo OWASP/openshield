@@ -463,7 +463,10 @@ def stream_anthropic_messages(
         if resp.status_code >= 400:
             logger.error("Anthropic stream returned HTTP %s", resp.status_code)
             raise RuntimeError(f"Anthropic request failed (HTTP {resp.status_code})")
-        yield from parse_anthropic_stream(resp.iter_lines(decode_unicode=True))
+        # Raw bytes, decoded as UTF-8 by the parser. Do not use decode_unicode=True:
+        # requests assumes ISO-8859-1 for text/event-stream with no charset, which
+        # garbles every non-ASCII character in the model's reply.
+        yield from parse_anthropic_stream(resp.iter_lines())
     except requests.exceptions.RequestException as exc:
         logger.error("Anthropic stream interrupted: %s", exc)
         raise RuntimeError("Anthropic stream interrupted") from exc

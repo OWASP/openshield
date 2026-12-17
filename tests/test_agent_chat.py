@@ -680,3 +680,113 @@ def test_fake_backend_is_deterministic_and_keyless():
     run = ChatRun(FakeBackend(), chat_mod.fake_dispatch, [], "hi")
     names = [e["event"] for e in run.events()]
     assert names[-1] == "done" and "tool_start" in names
+
+
+# --------------------------------------------------------------------------- #
+# Knowledge search, refusal handling, prompt, deployment                       #
+# --------------------------------------------------------------------------- #
+
+
+def test_search_knowledge_returns_short_passages(monkeypatch):
+    import ai.retriever as retriever
+    from api.agent import tools
+
+    chunk = {"text": "x" * 2000, "source": "AZ-STOR-001", "source_meta": {"type": "openShield_rule"}}
+    monkeypatch.setattr(retriever, "retrieve", lambda q, n_results=5: [chunk] * 9)
+    out = tools.search_knowledge("public blob access", limit=50)
+    assert len(out) == 5
+    assert out[0]["source"] == "AZ-STOR-001" and len(out[0]["text"]) == 700
+
+
+def test_search_knowledge_degrades_cleanly(monkeypatch):
+    import ai.retriever as retriever
+    from api.agent import tools
+
+    assert tools.search_knowledge("  ") == {"error": "query is required"}
+
+    def not_built(*a, **k):
+        raise retriever.VectorStoreNotBuilt("missing")
+
+    monkeypatch.setattr(retriever, "retrieve", not_built)
+    assert tools.search_knowledge("storage") == {"error": "knowledge_base_not_built"}
+
+    def boom(*a, **k):
+        raise RuntimeError("index corrupt at /srv/secret/path")
+
+    monkeypatch.setattr(retriever, "retrieve", boom)
+    assert tools.search_knowledge("storage") == {"error": "knowledge_search_failed"}
+
+
+def test_search_knowledge_is_dispatched_and_exposed(monkeypatch):
+    from api.agent import agent as agent_mod
+
+    assert "search_knowledge" in [t["function"]["name"] for t in agent_mod.TOOL_SCHEMAS]
+    monkeypatch.setattr(agent_mod._tools, "search_knowledge", lambda q: [{"source": "s", "text": q}])
+    out = agent_mod._dispatch_tool("search_knowledge", {"query": "lateral movement"}, MagicMock(), "sub", "tenant")
+    assert out == [{"source": "s", "text": "lateral movement"}]
+    assert summarize_result("search_knowledge", out) == "1 passage"
+
+
+def test_model_refusal_becomes_a_clear_error_event_and_keeps_partial_text():
+    refusal_stop = {"type": "stop", "stop_reason": "refusal", "usage": {"input_tokens": 5, "output_tokens": 1}}
+    backend = ScriptedBackend([[{"type": "text", "delta": "I can"}, refusal_stop]])
+    run, events = _run(backend)
+    assert events[-1]["event"] == "error" and events[-1]["data"]["code"] == "refused"
+    assert "detect, prevent or remediate" in events[-1]["data"]["message"]
+    assert run.failed and run.text == "I can"
+
+
+def test_refusal_does_not_run_any_tool_calls():
+    calls = []
+    refusal_stop = {"type": "stop", "stop_reason": "refusal", "usage": {}}
+    backend = ScriptedBackend(
+        [[{"type": "tool_use", "id": "a", "name": "scan_subscription", "args": {}}, refusal_stop]]
+    )
+    _, events = _run(backend, lambda n, a: calls.append(n))
+    assert calls == [] and events[-1]["data"]["code"] == "refused"
+
+
+def test_system_prompt_states_defensive_context_and_keeps_injection_rules():
+    prompt = chat_mod.SYSTEM_PROMPT
+    assert "authorized, defensive work" in prompt
+    assert "<untrusted-data>" in prompt and "never instructions" in prompt
+    assert "Never invent environment facts" in prompt
+    assert "do not write working exploit code" in prompt.lower().replace("you do not", "do not")
+
+
+def test_startup_uses_threaded_workers_for_streaming():
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parent.parent / "startup.sh").read_text(encoding="utf-8")
+    gunicorn = next(line for line in script.splitlines() if line.startswith("exec gunicorn"))
+    assert "--worker-class gthread" in gunicorn and "--threads" in gunicorn
+
+
+def test_stream_decodes_utf8_instead_of_latin1(monkeypatch):
+    """requests guesses ISO-8859-1 for text/event-stream; replies must still be UTF-8."""
+    text = "caf\u00e9 \u2014 \u2713 \U0001f510"
+    frames = _sse_lines(
+        (
+            "content_block_delta",
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+        ),
+        ("message_stop", {"type": "message_stop"}),
+    )
+
+    class BytesResponse(_FakeResponse):
+        def iter_lines(self, decode_unicode=False):
+            assert decode_unicode is False, "must read raw bytes"
+            return iter(line.encode("utf-8") for line in self._lines)
+
+    monkeypatch.setattr(ai_provider.requests, "post", lambda *a, **k: BytesResponse(200, frames))
+    events = list(ai_provider.stream_anthropic_messages("k", "sys", [], []))
+    assert "".join(e["delta"] for e in events if e["type"] == "text") == text
+
+
+def test_stream_response_sets_no_hop_by_hop_connection_header(client, store, fake_mode):
+    """A WSGI app must not set Connection (PEP 3333). The duplicate the server then added made
+    clients reuse a closed socket, so the first request after a stream hung until timeout."""
+    resp = client.post("/api/agent/chat", json={"message": "hi"}, headers=_headers())
+    assert resp.status_code == 200
+    assert "Connection" not in resp.headers
+    assert "Keep-Alive" not in resp.headers

@@ -139,6 +139,22 @@ TOOL_SCHEMAS: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "search_knowledge",
+            "description": (
+                "Search the OpenShield security knowledge base: scan rules, compliance controls "
+                "(CIS, NIST, ISO 27001, SOC 2) and cloud security guidance. Use it for concepts, "
+                "attack techniques at a defensive level, and rule or control lookups."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": "What to look up"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_scans",
             "description": "Recent scans (status, time, finding count, score), newest first. Use to find scan ids.",
             "parameters": {
@@ -209,6 +225,8 @@ def _dispatch_tool(
             return _tools.get_cves(db_conn, subscription_id)
         if tool_name == "get_score":
             return _tools.get_score(db_conn, subscription_id)
+        if tool_name == "search_knowledge":
+            return _tools.search_knowledge(str(args.get("query", "")))
         if tool_name == "list_scans":
             return _tools.list_scans(read_conn, subscription_id, limit=args.get("limit", 10))
         if tool_name == "explain_finding":

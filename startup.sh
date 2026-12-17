@@ -19,4 +19,8 @@ echo "Startup complete. Starting Gunicorn web server..."
 # process; the standalone worker recovers stale scans on its own. Do not
 # reintroduce a background worker subshell here.
 
-exec gunicorn --bind=0.0.0.0:$PORT --timeout 120 --workers 2 api.app:application
+# gthread, not sync: a streaming chat reply holds its connection open for the
+# whole answer, and a sync worker serves one request at a time (and can be
+# killed by --timeout mid-stream). 2 workers x 4 threads stays within the
+# default DB pool (DB_POOL_MAX_CONN=10).
+exec gunicorn --bind=0.0.0.0:$PORT --timeout 120 --worker-class gthread --workers 2 --threads 4 api.app:application

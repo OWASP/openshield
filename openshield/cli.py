@@ -1,4 +1,4 @@
-"""Command line entry point for the standalone Azure scanner."""
+"""Command line entry point: Azure scanner and the agent chat client."""
 
 import argparse
 import json
@@ -52,7 +52,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Azure subscription UUID (defaults to AZURE_SUBSCRIPTION_ID)",
     )
     scan.add_argument("--format", choices=("text", "json"), default="text")
+    chat = commands.add_parser("chat", help="Chat with the OpenShield CSPM agent through your OpenShield API")
+    from openshield.chat_cli import add_arguments as add_chat_arguments
+
+    add_chat_arguments(chat)
     args = parser.parse_args(argv)
+
+    if args.command == "chat":
+        from openshield.chat_cli import run as run_chat
+
+        return run_chat(args)
 
     if not args.subscription_id or not _SUBSCRIPTION_RE.fullmatch(args.subscription_id):
         return _failure(

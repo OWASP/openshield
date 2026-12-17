@@ -309,7 +309,10 @@ def agent_chat():
     return Response(
         stream_with_context(_stream_chat(run, conn, conversation_id, title, g.user, tenant_id)),
         mimetype="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        # No "Connection" header: it is hop-by-hop and forbidden for a WSGI app to set
+        # (PEP 3333). The server adds its own, and a duplicate made clients reuse a socket
+        # the server had already closed, hanging the next request for the read timeout.
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )
 
 

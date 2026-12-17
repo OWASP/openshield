@@ -10,6 +10,8 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Streaming multi-turn agent chat (`POST /api/agent/chat`, Server-Sent Events) with native Claude tool use, per-user conversation history (`GET`/`DELETE /api/agent/conversations`) and a config probe (`GET /api/agent/config`). New agent tools: attack paths (now backed by the real attack-path store and defaulting to the latest scan), CVE summary, score and recent scans. Adds the `agent_conversations` and `agent_messages` tables (Alembic `a1c3e5f7b9d2`).
+- `openshield chat`: an interactive terminal client for the agent chat API (streaming replies, tool steps, `/history`, `/resume`, `--resume`, one-shot `openshield chat "question"`). It reads `OPENSHIELD_TOKEN` and `OPENSHIELD_API_URL`, strips terminal control characters from everything it prints, and refuses to send the token over plain `http://` to a non-local host.
+- Agent knowledge search: a `search_knowledge` tool over the rule, compliance and guidance index, so conceptual questions ("how does lateral movement work in Azure") get answers instead of "not in the knowledge base". The chat system prompt now states the authorized, defensive context, lets the model use general security expertise next to tool data, and a model refusal is reported as a clear `refused` error event instead of an empty reply.
 
 ## [0.4.0]
 
