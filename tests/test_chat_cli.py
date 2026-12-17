@@ -419,3 +419,103 @@ def test_main_routes_the_chat_subcommand(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc:
         cli.main(["chat", "--help"])
     assert exc.value.code == 0
+
+
+# --------------------------------------------------------------------------- #
+# Device-code sign-in                                                          #
+# --------------------------------------------------------------------------- #
+
+
+class _FakeCredential:
+    instances: list = []
+
+    def __init__(self, client_id, tenant_id, prompt_callback):
+        self.client_id, self.tenant_id, self.prompt_callback = client_id, tenant_id, prompt_callback
+        self.scopes = []
+        self.fail = None
+        _FakeCredential.instances.append(self)
+
+    def get_token(self, scope):
+        if self.fail:
+            raise self.fail
+        self.scopes.append(scope)
+        if len(self.scopes) == 1:
+            self.prompt_callback("https://microsoft.com/devicelogin\x1b[2J", "ABCD\x1b]0;x\x07EFGH", None)
+        return SimpleNamespace(token=f"entra-token-{len(self.scopes)}")
+
+
+@pytest.fixture
+def fake_entra(monkeypatch):
+    import azure.identity
+
+    _FakeCredential.instances = []
+    monkeypatch.setattr(azure.identity, "DeviceCodeCredential", _FakeCredential)
+    return _FakeCredential
+
+
+def test_login_uses_a_fresh_entra_token_on_every_request(server, fake_entra, monkeypatch, capsys):
+    monkeypatch.setenv("OPENSHIELD_OIDC_CLIENT_ID", "client-123")
+    monkeypatch.setenv("OPENSHIELD_OIDC_TENANT", "tenant-456")
+    session_args = _args(url=server.url, login=True)
+    provider = chat_cli.resolve_token(session_args)
+    client = ChatClient(server.url, provider)
+    client.config()
+    list(client.send("hi", None))
+    cred = fake_entra.instances[0]
+    assert (cred.client_id, cred.tenant_id) == ("client-123", "tenant-456")
+    assert cred.scopes == ["api://client-123/.default"] * 2  # asked again for the second request
+    assert server.state["auth"][0] == "Bearer entra-token-1"
+    assert server.state["requests"][0]["auth"] == "Bearer entra-token-2"
+
+
+def test_sign_in_prompt_is_sanitized_and_goes_to_stderr(server, fake_entra, monkeypatch, capsys):
+    monkeypatch.setenv("OPENSHIELD_OIDC_CLIENT_ID", "client-123")
+    chat_cli.resolve_token(_args(login=True))()
+    captured = capsys.readouterr()
+    assert "devicelogin" in captured.err and "ABCDEFGH" in captured.err.replace("]0;x", "")
+    assert "\x1b" not in captured.err and "\x07" not in captured.err
+    assert captured.out == ""
+
+
+def test_custom_scope_and_default_tenant(fake_entra, monkeypatch):
+    monkeypatch.setenv("OPENSHIELD_OIDC_CLIENT_ID", "c")
+    monkeypatch.setenv("OPENSHIELD_OIDC_SCOPE", "api://custom/openshield.access")
+    chat_cli.resolve_token(_args(login=True))()
+    cred = fake_entra.instances[0]
+    assert cred.tenant_id == "organizations" and cred.scopes == ["api://custom/openshield.access"]
+
+
+def test_static_token_wins_over_sign_in(fake_entra, monkeypatch):
+    monkeypatch.setenv("OPENSHIELD_OIDC_CLIENT_ID", "c")
+    assert chat_cli.resolve_token(_args(token="static")) == "static"
+    monkeypatch.setenv("OPENSHIELD_TOKEN", "from-env")
+    assert chat_cli.resolve_token(_args()) == "from-env"
+    assert fake_entra.instances == []
+
+
+def test_login_without_client_id_explains_what_to_set(capsys):
+    assert chat_cli.run(_args(login=True, url="http://127.0.0.1:9")) == 2
+    err = capsys.readouterr().err
+    assert "OPENSHIELD_OIDC_CLIENT_ID" in err and "Traceback" not in err
+
+
+def test_failed_sign_in_hides_provider_error_text(server, fake_entra, monkeypatch, capsys):
+    monkeypatch.setenv("OPENSHIELD_OIDC_CLIENT_ID", "c")
+    original_init = _FakeCredential.__init__
+
+    def failing(self, *a, **k):
+        original_init(self, *a, **k)
+        self.fail = RuntimeError("AADSTS50020 user 'bob@corp.example' tenant 11111111-secret")
+
+    monkeypatch.setattr(_FakeCredential, "__init__", failing)
+    assert chat_cli.run(_args(url=server.url, login=True)) == 2
+    err = capsys.readouterr().err
+    assert "Sign-in failed (RuntimeError)" in err
+    assert "bob@corp.example" not in err and "AADSTS" not in err
+
+
+def test_no_token_and_no_login_still_asks_for_a_token(capsys):
+    assert chat_cli.run(_args(url="http://127.0.0.1:9")) == 2
+    err = capsys.readouterr().err
+    assert "OPENSHIELD_TOKEN" in err
+    assert "--login" in err

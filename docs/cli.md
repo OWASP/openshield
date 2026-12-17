@@ -67,6 +67,27 @@ openshield chat "what is my worst exposure?"   # one question, then exit
 openshield chat --resume                 # continue your latest conversation
 ```
 
+### Signing in without a pasted token
+
+If the API runs in `oidc` mode (see [authentication](security/authentication.md)), people can
+sign in with their Microsoft Entra account instead of handling a token:
+
+```sh
+export OPENSHIELD_OIDC_CLIENT_ID=<app registration client id>
+export OPENSHIELD_OIDC_TENANT=<tenant id>        # optional, defaults to "organizations"
+openshield chat --login
+```
+
+The CLI prints a short code and a Microsoft URL, you approve the sign-in in a browser, and the
+chat starts. The token is held in memory and refreshed silently while the session runs. It is
+never written to disk, so you sign in again for each new session. `OPENSHIELD_OIDC_SCOPE`
+overrides the default scope `api://<client id>/.default`.
+
+One-time setup by an admin: register an Entra app for OpenShield, expose an API scope, enable
+"Allow public client flows" (device code), assign the OpenShield roles (`viewer`, `operator`,
+`admin`) as app roles, and point the API at it with `OPENSHIELD_AUTH_MODE=oidc`, `OIDC_ISSUER`,
+`OIDC_AUDIENCE` and `OIDC_JWKS_URL`. A static `OPENSHIELD_TOKEN` always takes priority when set.
+
 Inside a session: `/new`, `/history`, `/resume <n>`, `/config`, `/help`, `/exit`. Press
 Ctrl+C while a reply is streaming to stop it, and Ctrl+D to quit.
 

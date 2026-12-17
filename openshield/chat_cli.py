@@ -115,16 +115,27 @@ def _can_encode(stream, chars: str) -> bool:
 
 
 class ChatClient:
-    def __init__(self, url: str, token: str, subscription: str | None = None, session: requests.Session | None = None):
+    def __init__(
+        self,
+        url: str,
+        token: str | Callable[[], str],
+        subscription: str | None = None,
+        session: requests.Session | None = None,
+    ):
         self.url = url
         self.subscription = subscription
         self.http = session or requests.Session()
-        self.http.headers.update({"Authorization": f"Bearer {token}"})
+        # A callable is asked for a fresh token on every request, so a long session
+        # keeps working after the identity provider's token lifetime passes.
+        self._token = token if callable(token) else (lambda: token)
+
+    def _auth(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._token()}"}
 
     # -- plain JSON endpoints ------------------------------------------------
     def _json(self, method: str, path: str, **kwargs):
         try:
-            resp = self.http.request(method, f"{self.url}{path}", timeout=(10, 30), **kwargs)
+            resp = self.http.request(method, f"{self.url}{path}", timeout=(10, 30), headers=self._auth(), **kwargs)
         except requests.exceptions.RequestException as exc:
             raise ChatError(f"Cannot reach the OpenShield API at {self.url} ({type(exc).__name__}).") from exc
         self._raise_for_status(resp)
@@ -177,7 +188,7 @@ class ChatClient:
                 json=body,
                 stream=True,
                 timeout=(10, 300),
-                headers={"Accept": "text/event-stream"},
+                headers={"Accept": "text/event-stream", **self._auth()},
             )
         except requests.exceptions.RequestException as exc:
             raise ChatError(f"Cannot reach the OpenShield API at {self.url} ({type(exc).__name__}).") from exc
@@ -188,6 +199,51 @@ class ChatClient:
             raise ChatError(f"The connection dropped mid-reply ({type(exc).__name__}).") from exc
         finally:
             resp.close()
+
+
+# --------------------------------------------------------------------------- #
+# Sign-in (OIDC device code)                                                   #
+# --------------------------------------------------------------------------- #
+
+
+def device_code_token_provider(client_id: str, tenant: str, scope: str) -> Callable[[], str]:
+    """Return a callable that yields a valid access token via Entra device-code sign-in.
+
+    The token and refresh state live in memory only and are never written to disk, so you
+    sign in once per session. azure-identity refreshes silently while the session runs.
+    """
+    from azure.identity import DeviceCodeCredential  # noqa: PLC0415
+
+    def prompt(verification_uri, user_code, expires_on):
+        print(
+            f"To sign in, open {sanitize(verification_uri)} and enter the code {sanitize(user_code)}.",
+            file=sys.stderr,
+        )
+
+    credential = DeviceCodeCredential(client_id=client_id, tenant_id=tenant, prompt_callback=prompt)
+
+    def provider() -> str:
+        try:
+            return credential.get_token(scope).token
+        except Exception as exc:  # azure-identity error text can include tenant details
+            raise ChatError(f"Sign-in failed ({type(exc).__name__}). Run again to retry.") from exc
+
+    return provider
+
+
+def resolve_token(args: argparse.Namespace) -> str | Callable[[], str] | None:
+    """Static token first (``--token`` or ``OPENSHIELD_TOKEN``), then device-code sign-in."""
+    static = args.token or os.environ.get("OPENSHIELD_TOKEN")
+    if static:
+        return static
+    client_id = os.environ.get("OPENSHIELD_OIDC_CLIENT_ID", "").strip()
+    if not (getattr(args, "login", False) or client_id):
+        return None
+    if not client_id:
+        raise ChatError("Set OPENSHIELD_OIDC_CLIENT_ID (the Entra app registration for OpenShield) to use --login.")
+    tenant = os.environ.get("OPENSHIELD_OIDC_TENANT", "organizations").strip() or "organizations"
+    scope = os.environ.get("OPENSHIELD_OIDC_SCOPE", "").strip() or f"api://{client_id}/.default"
+    return device_code_token_provider(client_id, tenant, scope)
 
 
 # --------------------------------------------------------------------------- #
@@ -395,6 +451,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="Continue the latest (or given) conversation",
     )
     parser.add_argument(
+        "--login", action="store_true", help="Sign in with Microsoft Entra (device code) instead of using a token"
+    )
+    parser.add_argument(
         "--token",
         default=None,
         help="Bearer token. Prefer the OPENSHIELD_TOKEN environment variable: arguments show up in process lists",
@@ -403,11 +462,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace, read_line: Callable[[str], str] = input) -> int:
     renderer = Renderer()
-    token = args.token or os.environ.get("OPENSHIELD_TOKEN")
-    if not token:
-        renderer.warn("OpenShield chat: set OPENSHIELD_TOKEN to your API token (or pass --token).")
-        return 2
     try:
+        token = resolve_token(args)
+        if not token:
+            renderer.warn("OpenShield chat: set OPENSHIELD_TOKEN to your API token, or sign in with --login.")
+            return 2
         url = check_url(args.url or os.environ.get("OPENSHIELD_API_URL") or DEFAULT_URL)
         client = ChatClient(url, token, args.subscription or os.environ.get("AZURE_SUBSCRIPTION_ID"))
         cfg = client.config()
