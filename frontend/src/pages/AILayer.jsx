@@ -10,6 +10,8 @@ import SeverityBadge from '../components/shared/SeverityBadge';
 
 const PROVIDERS = [
   { value: 'anthropic', label: 'Anthropic (Claude)' },
+  { value: 'openai',    label: 'OpenAI (ChatGPT)' },
+  { value: 'xai',       label: 'xAI (Grok)' },
   { value: 'groq',      label: 'Groq (Llama)' },
   { value: 'gemini',    label: 'Google Gemini' },
 ];
