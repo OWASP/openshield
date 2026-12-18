@@ -7,6 +7,27 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Migrate the Function App, Private Endpoint and Backup rules `AZ-FUNC-001`
+  to `AZ-FUNC-005`, `AZ-PE-001` to `AZ-PE-006`, and `AZ-BAK-001`, `AZ-BAK-002`,
+  `AZ-BAK-004` and `AZ-BAK-006` to the `evaluate()` coverage contract for
+  issue #379. Each rule now reports PASS, FAIL, UNKNOWN, ERROR or
+  NOT_APPLICABLE for every inspected resource, records the inspected values
+  as evidence, reports a failed posture inventory as
+  `ERROR / INVENTORY_UNAVAILABLE`, an empty inventory (or, for the Private
+  Endpoint rules, a posture with no records for that service) as
+  `NOT_APPLICABLE / NO_RESOURCES_FOUND`, and a missing or unrecognized
+  inspected value as `UNKNOWN / MISSING_PROPERTIES` instead of silently
+  skipping the resource. Findings are unchanged, except that a resource
+  returned without an ID is now `UNKNOWN / MISSING_PROPERTIES` instead of a
+  finding with an empty `resource_id`, and a non-numeric soft-delete
+  retention in `AZ-BAK-001` is UNKNOWN instead of an error. `AZ-PE-006`
+  reports an approved connection as PASS when the posture includes one; the
+  current collector only returns pending, rejected and disconnected
+  connections, so a subscription with only approved connections reports
+  NOT_APPLICABLE rather than PASS.
+
 ## [0.4.0]
 
 ### Added
