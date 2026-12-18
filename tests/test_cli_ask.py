@@ -151,13 +151,13 @@ class TestAskCommand:
         ):
             exit_code, stdout, stderr = _run_cli(
                 "ask",
-                "What is my MCSB compliance score?",
+                "What is my CIS compliance score?",
                 "--subscription",
                 "sub-001",
                 "--framework",
-                "mcsb",
+                "cis",
             )
 
         assert exit_code == 0
         body = mock_post.call_args[1]["json"]
-        assert body.get("framework") == "mcsb"
+        assert body.get("framework") == "cis"
