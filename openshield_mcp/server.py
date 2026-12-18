@@ -27,8 +27,16 @@ import logging
 import os
 
 from api.agent.guardrails import can_call
+from api.models.finding import FRAMEWORK_FILE_MAP
+from openshield.severity import LEVELS
 
 logger = logging.getLogger(__name__)
+
+# Derived from canonical backend sources (api.models.finding.FRAMEWORK_FILE_MAP
+# and openshield.severity.LEVELS) so the MCP tool schemas stay in sync and fail
+# loudly at import if the canonical model contract cannot be loaded.
+_SUPPORTED_FRAMEWORKS: list[str] = sorted(FRAMEWORK_FILE_MAP.keys())
+_VALID_SEVERITIES: list[str] = [level.id for level in LEVELS]
 
 # ---------------------------------------------------------------------------
 # Tool definitions (plain dicts — loaded at import time, no mcp dependency).
@@ -58,7 +66,7 @@ _TOOL_SPECS: list[dict] = [
                 "subscription_id": {"type": "string"},
                 "severity": {
                     "type": "string",
-                    "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW"],
+                    "enum": _VALID_SEVERITIES,
                     "description": "Optional severity filter",
                 },
                 "state": {
@@ -72,13 +80,13 @@ _TOOL_SPECS: list[dict] = [
     },
     {
         "name": "get_compliance_posture",
-        "description": ("Return compliance score and gaps for a framework (mcsb, cis, iso27001)."),
+        "description": (f"Return compliance score and gaps for a framework ({', '.join(_SUPPORTED_FRAMEWORKS)})."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "framework": {
                     "type": "string",
-                    "enum": ["mcsb", "cis", "iso27001"],
+                    "enum": _SUPPORTED_FRAMEWORKS,
                 },
                 "subscription_id": {"type": "string"},
             },

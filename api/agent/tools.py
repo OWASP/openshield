@@ -25,7 +25,11 @@ def _get_valid_frameworks() -> frozenset:
         from api.models.finding import FRAMEWORK_FILE_MAP  # noqa: PLC0415
 
         return frozenset(FRAMEWORK_FILE_MAP.keys())
-    except (ImportError, AttributeError):
+    except (ImportError, AttributeError) as exc:
+        logger.warning(
+            "Failed to load FRAMEWORK_FILE_MAP (%s); falling back to minimal framework set",
+            exc,
+        )
         return frozenset({"cis", "iso27001"})
 
 
