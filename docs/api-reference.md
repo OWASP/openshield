@@ -21,7 +21,7 @@ Every accepted token resolves to one of `viewer`, `operator`, or `admin`:
 - In `oidc` mode a valid identity with no mapped OpenShield app role is rejected with `403`, and a self-asserted `role` claim is ignored. HS256 and unsigned tokens are refused, so a token minted with `JWT_SECRET` can never pass as an IdP token. If the JWKS endpoint cannot be reached the API fails closed with `503`.
 - `OPENSHIELD_AUTH_MODE=oidc` with a missing `OIDC_ISSUER`, `OIDC_AUDIENCE` or `OIDC_JWKS_URL`, a non-HTTPS JWKS URL, or a symmetric algorithm stops the API at startup.
 
-`viewer` is read-only: any non-`GET`/`HEAD` request (scan trigger, AI endpoints) from a `viewer` token is rejected with `403`, regardless of demo mode. Only `operator` and `admin` may perform a write. This is enforced in `api/app.py`'s middleware, not per-route, so it applies uniformly to every current and future write endpoint.
+`viewer` is read-only: any non-`GET`/`HEAD` request (scan trigger, AI endpoints) from a `viewer` token is rejected with `403`, regardless of demo mode. The exceptions are `POST /api/agent/query`, `POST /api/agent/chat` and `DELETE /api/agent/conversations/{id}` (a viewer can only delete their own conversations). Only `operator` and `admin` may perform a write. This is enforced in `api/app.py`'s middleware, not per-route, so it applies uniformly to every current and future write endpoint.
 
 The dashboard never embeds a token (see [authentication and containment](security/authentication.md)). `scripts/generate_demo_jwt.py` mints a short-lived `viewer` token for local API calls in `shared_secret` mode only.
 
@@ -690,9 +690,29 @@ Finding fields such as `resource_name` and `description` can contain text writte
 
 ---
 
+## POST /api/agent/chat
+
+Streaming, multi-turn chat with the CSPM agent (Server-Sent Events). The agent can call these read-only tools (and `scan_subscription` for operator/admin roles only): findings, compliance posture, attack paths, CVE summary, score, recent scans, knowledge-base search, finding explanation and remediation steps. Conversations are stored per user and tenant. The full event schema is in `docs/superpowers/specs/2026-12-17-agent-chat-api-contract.md`.
+
+```json
+{
+  "conversation_id": "optional UUID; omit to start a new conversation",
+  "message": "What is my worst exposure right now?",
+  "account": { "cloud": "azure", "id": "00000000-0000-0000-0000-000000000000" }
+}
+```
+
+- `message` (required): max 4000 characters.
+- `account` (optional): `cloud` must be `azure` for now; `id` falls back to `AZURE_SUBSCRIPTION_ID` and is checked against `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS`.
+- Viewers can chat and delete their own conversations; the agent never changes cloud resources. The only state change it can make is queuing a scan, and only for `operator` and `admin` roles. At most 2 chat streams run at once per server process; extra requests get `429` with `Retry-After`. A second turn on an active conversation gets `409`; retry after the current reply ends.
+
+Response: `text/event-stream` with events `conversation`, `text`, `tool_start`, `tool_result`, `error`, `done`. Errors before streaming starts are plain JSON (`400`, `401`, `403`, `404`, `409`, `429`, `503`). Tool results are summarized for the client, never sent raw.
+
+Related endpoints: `GET /api/agent/conversations`, `GET /api/agent/conversations/{id}`, `DELETE /api/agent/conversations/{id}` (a conversation owned by someone else returns `404`), and `GET /api/agent/config` (`{"configured", "provider", "model", "clouds"}`, never keys).
+
 ## POST /api/agent/query
 
-Natural-language CSPM Q&A. The server runs a native tool-use agent loop (max 8 iterations) that can call six read/write tools (`get_findings`, `get_compliance_posture`, `get_attack_paths`, `explain_finding`, `suggest_remediation`, `scan_subscription`) and returns one grounded answer. Unlike the `/api/ai/*` endpoints, the provider and key are server-side configuration, never request fields.
+Natural-language CSPM Q&A. The server runs a native tool-use agent loop (max 8 iterations) that can call ten tools (the read-only `get_findings`, `get_compliance_posture`, `get_attack_paths`, `get_cves`, `get_score`, `search_knowledge`, `list_scans`, `explain_finding` and `suggest_remediation`, plus `scan_subscription` for `operator` and `admin` only) and returns one grounded answer. Unlike the `/api/ai/*` endpoints, the provider and key are server-side configuration, never request fields.
 
 Request body:
 

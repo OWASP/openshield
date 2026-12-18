@@ -159,6 +159,7 @@ openshield --version
 
 The dashboard, API, AI agent, and MCP server use separate repository deployments.
 See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
+The `openshield chat` command (a terminal client for the agent API, documented in the same guide) ships with the next package release.
 
 ## Live Demo
 

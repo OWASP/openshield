@@ -49,7 +49,10 @@ _KNOWN_ROLES = KNOWN_ROLES
 _WRITE_ROLES = WRITE_ROLES
 
 # POST paths that read-only roles (viewer) may also call
-_READ_ACCESSIBLE_POSTS = frozenset({"/api/agent/query"})
+_READ_ACCESSIBLE_POSTS = frozenset({"/api/agent/query", "/api/agent/chat"})
+# Chat is read-only for the cloud (the agent cannot change anything), so viewers
+# may also delete their own conversations. Ownership is enforced in the route.
+_CONVERSATION_PREFIX = "/api/agent/conversations/"
 
 # Generous enough for legitimate manual or automated readiness checks from
 # one source, but bounded well under the default pool size
@@ -248,6 +251,7 @@ def create_app() -> Flask:
             request.method not in ("GET", "HEAD")
             and role not in _WRITE_ROLES
             and request.path not in _READ_ACCESSIBLE_POSTS
+            and not (request.method == "DELETE" and request.path.startswith(_CONVERSATION_PREFIX))
         ):
             return jsonify(
                 {

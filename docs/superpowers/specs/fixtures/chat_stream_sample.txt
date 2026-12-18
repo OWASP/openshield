@@ -1,0 +1,29 @@
+event: conversation
+data: {"conversation_id": "7d3f2a64-1b0e-4c58-9a21-5f6c0e8b1a11", "title": null}
+
+event: text
+data: {"delta": "Let me check your open findings. "}
+
+event: tool_start
+data: {"id": "tu_1", "name": "get_findings", "args": {"severity": "CRITICAL"}}
+
+: keepalive
+
+event: tool_result
+data: {"id": "tu_1", "name": "get_findings", "ok": true, "summary": "3 critical findings", "duration_ms": 142}
+
+event: tool_start
+data: {"id": "tu_2", "name": "get_attack_paths", "args": {}}
+
+event: tool_result
+data: {"id": "tu_2", "name": "get_attack_paths", "ok": true, "summary": "1 attack path", "duration_ms": 88}
+
+event: text
+data: {"delta": "You have **3 critical findings**. "}
+
+event: text
+data: {"delta": "The worst is a public storage account that leads to your production VM."}
+
+event: done
+data: {"message_id": "b1c2d3e4-0000-4000-8000-000000000001", "usage": {"input_tokens": 1840, "output_tokens": 96}, "tools_used": ["get_findings", "get_attack_paths"], "confidence": "HIGH"}
+

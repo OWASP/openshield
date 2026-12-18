@@ -287,3 +287,178 @@ def suggest_remediation(db_conn, finding_id: int, subscription_id: str, tenant_i
         "steps": detail["remediation"],
         "resource_id": detail["resource_id"],
     }
+
+
+_MAX_PATHS = 25
+_MAX_SCANS = 25
+
+
+def find_attack_paths(db_conn, subscription_id: str, tenant_id: str, scan_id: str = "", limit: int = 10) -> dict:
+    """Return pre-computed attack paths for a scan (defaults to the latest completed scan).
+
+    Reads the ``attack_paths`` table with the same tenant and subscription
+    isolation as ``GET /api/v1/attack-paths``: a path is dropped if any hop
+    belongs to another tenant or subscription. Unlike the legacy
+    ``get_attack_paths`` stub, a missing scan or an empty result is reported
+    explicitly so it is never mistaken for an all-clear.
+    """
+    try:
+        limit = max(1, min(int(limit), _MAX_PATHS))
+    except (TypeError, ValueError):
+        limit = 10
+    try:
+        with db_conn.cursor() as cur:
+            if scan_id:
+                try:
+                    scan_id = str(uuid.UUID(str(scan_id)))
+                except ValueError:
+                    return {"error": "scan_id must be a UUID"}
+                cur.execute(
+                    "SELECT scan_id::text FROM scans WHERE scan_id = %s AND subscription_id = %s"
+                    " AND status = 'completed'",
+                    (scan_id, subscription_id),
+                )
+            else:
+                cur.execute(
+                    "SELECT scan_id::text FROM scans WHERE subscription_id = %s AND status = 'completed'"
+                    " ORDER BY started_at DESC LIMIT 1",
+                    (subscription_id,),
+                )
+            row = cur.fetchone()
+            if row is None:
+                return {"status": "no_completed_scan", "message": "No completed scan found. Run a scan first."}
+            resolved_scan = row[0]
+            cur.execute(
+                """
+                SELECT ap.path_id::text, ap.path_length, ap.min_confidence, ap.relationship_types,
+                       src.resource_type, src.name, tgt.resource_type, tgt.name
+                FROM attack_paths ap
+                JOIN graph_nodes src ON src.node_id = ap.source_node_id
+                JOIN graph_nodes tgt ON tgt.node_id = ap.target_node_id
+                WHERE ap.scan_id = %s::uuid
+                  AND ap.tenant_id = %s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM graph_nodes hop
+                      WHERE hop.node_id = ANY(ap.path_node_ids)
+                        AND (hop.tenant_id <> %s OR hop.subscription_id <> %s)
+                  )
+                ORDER BY ap.path_length ASC, ap.min_confidence DESC
+                LIMIT %s
+                """,
+                (resolved_scan, tenant_id, tenant_id, subscription_id, limit),
+            )
+            rows = cur.fetchall()
+    except Exception:
+        try:
+            db_conn.rollback()
+        except Exception:  # noqa: BLE001
+            logger.debug("rollback after failed query also failed", exc_info=True)
+        logger.exception("find_attack_paths failed for subscription_id=%s", subscription_id)
+        return {"error": "db_error"}
+
+    paths = [
+        {
+            "path_id": r[0],
+            "length": r[1],
+            "min_confidence": r[2],
+            "relationships": list(r[3] or []),
+            "source": {"type": r[4], "name": r[5]},
+            "target": {"type": r[6], "name": r[7]},
+        }
+        for r in rows
+    ]
+    return {"scan_id": resolved_scan, "count": len(paths), "paths": paths}
+
+
+def list_scans(db_conn, subscription_id: str, limit: int = 10) -> list | dict:
+    """Return recent scans for the subscription, newest first."""
+    try:
+        limit = max(1, min(int(limit), _MAX_SCANS))
+    except (TypeError, ValueError):
+        limit = 10
+    try:
+        with db_conn.cursor() as cur:
+            cur.execute(
+                "SELECT scan_id::text, status, started_at, completed_at, total_findings, score"
+                " FROM scans WHERE subscription_id = %s ORDER BY started_at DESC LIMIT %s",
+                (subscription_id, limit),
+            )
+            rows = cur.fetchall()
+    except Exception:
+        try:
+            db_conn.rollback()
+        except Exception:  # noqa: BLE001
+            logger.debug("rollback after failed query also failed", exc_info=True)
+        logger.exception("list_scans failed for subscription_id=%s", subscription_id)
+        return {"error": "db_error"}
+    return [
+        {
+            "scan_id": r[0],
+            "status": r[1],
+            "started_at": r[2].isoformat() if hasattr(r[2], "isoformat") else r[2],
+            "completed_at": r[3].isoformat() if hasattr(r[3], "isoformat") else r[3],
+            "total_findings": r[4],
+            "score": r[5],
+        }
+        for r in rows
+    ]
+
+
+def get_score(db_manager, subscription_id: str) -> dict:
+    """Return the 0-100 posture score for the subscription's latest completed scan."""
+    try:
+        return db_manager.get_score(subscription_id=subscription_id)
+    except Exception:
+        logger.exception("get_score failed for subscription_id=%s", subscription_id)
+        try:
+            db_manager.conn.rollback()
+        except Exception:  # noqa: BLE001
+            logger.warning("rollback after get_score failure also failed", exc_info=True)
+        return {"error": "db_error"}
+
+
+def get_cves(db_manager, subscription_id: str) -> dict:
+    """Return the CVE summary (counts, exploitability) for the latest completed scan."""
+    try:
+        return db_manager.get_cve_summary(subscription_id=subscription_id)
+    except Exception:
+        logger.exception("get_cves failed for subscription_id=%s", subscription_id)
+        try:
+            db_manager.conn.rollback()
+        except Exception:  # noqa: BLE001
+            logger.warning("rollback after get_cves failure also failed", exc_info=True)
+        return {"error": "db_error"}
+
+
+_KNOWLEDGE_RESULTS = 5
+_KNOWLEDGE_CHARS = 700
+
+
+def search_knowledge(query: str, limit: int = _KNOWLEDGE_RESULTS) -> list | dict:
+    """Search OpenShield's security knowledge base (rules, compliance controls, guidance).
+
+    Use for conceptual questions ("what is lateral movement in Azure", "what
+    does CIS say about storage") and for rule and control lookups. Returns
+    short passages with their source. Read-only; the knowledge base is built at
+    image build time (``python -m ai.embed``).
+    """
+    from ai.retriever import VectorStoreNotBuilt, retrieve  # noqa: PLC0415
+
+    query = (query or "").strip()
+    if not query:
+        return {"error": "query is required"}
+    try:
+        limit = max(1, min(int(limit), _KNOWLEDGE_RESULTS))
+    except (TypeError, ValueError):
+        limit = _KNOWLEDGE_RESULTS
+    try:
+        chunks = retrieve(query[:500], n_results=limit)
+    except VectorStoreNotBuilt:
+        return {"error": "knowledge_base_not_built"}
+    except Exception:
+        logger.exception("search_knowledge failed")
+        return {"error": "knowledge_search_failed"}
+    return [
+        {"source": c["source"], "type": c["source_meta"].get("type", ""), "text": c["text"][:_KNOWLEDGE_CHARS]}
+        for c in chunks[:limit]
+    ]
