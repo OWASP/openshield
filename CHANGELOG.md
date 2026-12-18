@@ -7,6 +7,19 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Migrate the Cosmos DB, Redis Cache and data link rules `AZ-COSMOS-001`,
+  `AZ-COSMOS-002`, `AZ-CACHE-001`, `AZ-DL-001` and `AZ-DL-002` to the
+  `evaluate()` coverage contract for issue #378. Each rule now reports PASS,
+  FAIL, UNKNOWN, ERROR or NOT_APPLICABLE for every inspected resource, records
+  the inspected values as evidence, reports a failed inventory as
+  `ERROR / INVENTORY_UNAVAILABLE`, a missing client inventory method as
+  `NOT_APPLICABLE / INTEGRATION_NOT_CONFIGURED`, and an untagged resource as
+  `NOT_APPLICABLE / POLICY_NOT_REQUIRED`. Findings are unchanged, except that
+  a resource returned without an ID is now `UNKNOWN / MISSING_PROPERTIES`
+  instead of a finding with an empty `resource_id`.
+
 ## [0.4.0]
 
 ### Added
