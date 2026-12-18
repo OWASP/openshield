@@ -153,6 +153,68 @@ def _storage_client(include_fail: bool) -> MockAzureClient:
     return client
 
 
+def _cosmos_cache_client(include_fail: bool) -> MockAzureClient:
+    """Compliant Cosmos account and cache, plus non-compliant ones on request."""
+
+    def cosmos(name: str, **props: Any) -> Any:
+        return make_resource(
+            id=f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.DocumentDB/databaseAccounts/{name}",
+            name=name,
+            tags={
+                "oshield:cosmos-local-auth-disabled": "true",
+                "oshield:cosmos-public-access-disabled": "true",
+            },
+            **props,
+        )
+
+    def cache(name: str, **props: Any) -> Any:
+        return make_resource(
+            id=f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.Cache/Redis/{name}",
+            name=name,
+            tags={"oshield:cache-private-tls-required": "true"},
+            **props,
+        )
+
+    accounts = [cosmos("good", disable_local_auth=True, public_network_access="Disabled")]
+    caches = [cache("good", public_network_access="Disabled", minimum_tls_version="1.2")]
+    if include_fail:
+        accounts.append(cosmos("bad", disable_local_auth=False, public_network_access="Enabled"))
+        caches.append(cache("bad", public_network_access="Enabled", minimum_tls_version="1.0"))
+    client = MockAzureClient()
+    client.get_cosmos_accounts = lambda: accounts
+    client.get_managed_caches = lambda: caches
+    return client
+
+
+def _data_link_client(include_fail: bool) -> MockAzureClient:
+    """One enabled MACsec XPN link, plus a non-compliant port on request.
+
+    AZ-DL-001 fails on a link with no MACsec; AZ-DL-002 fails on a high-speed
+    non-XPN cipher. The failing scenario carries both so each rule sees a FAIL.
+    """
+
+    def port(name: str, cipher: Any) -> Any:
+        config = None if cipher is None else make_resource(cipher=cipher)
+        link = make_resource(
+            id=f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.Network/expressRoutePorts/{name}/links/link1",
+            name="link1",
+            admin_state="Enabled",
+            mac_sec_config=config,
+        )
+        return make_resource(
+            id=f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.Network/expressRoutePorts/{name}",
+            name=name,
+            bandwidth_in_gbps=100,
+            links=[link],
+        )
+
+    ports = [port("erd-good", "GcmAesXpn256")]
+    if include_fail:
+        ports.append(port("erd-no-macsec", None))
+        ports.append(port("erd-non-xpn", "GcmAes256"))
+    return MockAzureClient().set_express_route_ports(ports)
+
+
 # ── Governance fixtures: a crafted snapshot + the shared policy below ───────
 
 _GOV_POLICY = {
@@ -492,6 +554,21 @@ _SUPPLY_CHAIN_FIXTURES: Dict[str, ContractFixture] = {
 }
 
 
+_DATA_SERVICE_FIXTURES: Dict[str, ContractFixture] = {
+    rule_id: ContractFixture(
+        passing=lambda: _cosmos_cache_client(include_fail=False),
+        failing=lambda: _cosmos_cache_client(include_fail=True),
+    )
+    for rule_id in ("AZ-COSMOS-001", "AZ-COSMOS-002", "AZ-CACHE-001")
+} | {
+    rule_id: ContractFixture(
+        passing=lambda: _data_link_client(include_fail=False),
+        failing=lambda: _data_link_client(include_fail=True),
+    )
+    for rule_id in ("AZ-DL-001", "AZ-DL-002")
+}
+
+
 FIXTURES: Dict[str, ContractFixture] = {
     "AZ-DB-008": ContractFixture(
         passing=lambda: _db_008_fixture("1.2"),
@@ -643,6 +720,7 @@ FIXTURES: Dict[str, ContractFixture] = {
     ),
     **_SECOPS_FIXTURES,
     **_SUPPLY_CHAIN_FIXTURES,
+    **_DATA_SERVICE_FIXTURES,
     **{
         f"AZ-STOR-{n:03d}": ContractFixture(
             passing=lambda: _storage_client(include_fail=False),
