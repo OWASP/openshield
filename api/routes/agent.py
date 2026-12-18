@@ -6,12 +6,13 @@ import os
 from flask import Blueprint, g, jsonify, request
 
 from api.agent.agent import run_agent
-from api.models.finding import DatabaseManager
+from api.models.finding import FRAMEWORK_FILE_MAP, DatabaseManager
 from api.rate_limit import rate_limit
 from api.routes.scans import _subscription_is_authorized
 
 agent_bp = Blueprint("agent", __name__)
 logger = logging.getLogger(__name__)
+_VALID_FRAMEWORKS = frozenset(FRAMEWORK_FILE_MAP.keys())
 
 
 def _get_db() -> DatabaseManager:
@@ -71,8 +72,7 @@ def agent_query():
         return jsonify({"error": "subscription_id is not authorized for this deployment"}), 403
 
     # Optional compliance-framework hint inserted into the agent prompt.
-    # Validated against an allowlist to prevent prompt injection via this field.
-    _VALID_FRAMEWORKS = {"mcsb", "cis", "iso27001"}
+    # Validated against canonical FRAMEWORK_FILE_MAP allowlist to prevent prompt injection via this field.
     framework = body.get("framework")
     agent_question = question
     if isinstance(framework, str) and framework.strip().lower() in _VALID_FRAMEWORKS:
