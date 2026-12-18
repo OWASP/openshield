@@ -3,7 +3,7 @@
 
 Usage:
     openshield ask "What are my critical findings?" --subscription sub-001
-    openshield ask "What is my MCSB compliance score?" -s sub-001 --framework mcsb
+    openshield ask "What is my CIS compliance score?" -s sub-001 --framework cis
 """
 
 from __future__ import annotations

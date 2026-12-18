@@ -2,6 +2,9 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from api.models.finding import FRAMEWORK_FILE_MAP
 from api.services.model_pool import NoModel
 
 
@@ -74,17 +77,63 @@ class TestAgentQueryRoute:
             resp = self._post(
                 client,
                 auth_headers,
-                {"question": "Am I compliant?", "subscription_id": "sub-001", "framework": "mcsb"},
+                {"question": "Am I compliant?", "subscription_id": "sub-001", "framework": "cis"},
             )
         assert resp.status_code == 200
         assert "Am I compliant?" in captured["question"]
-        assert "mcsb" in captured["question"]
+        assert "cis" in captured["question"]
         assert captured["agent_id"] == "main", "without a name, the rules of the main agent apply"
+
+    @pytest.mark.parametrize("framework", sorted(FRAMEWORK_FILE_MAP.keys()))
+    def test_all_canonical_frameworks_accepted(self, client, auth_headers, framework):
+        captured = {}
+
+        def _capture(_store, _db, question, **kwargs):
+            captured.update(kwargs, question=question)
+            return _GOOD_RESULT
+
+        with (
+            patch("api.routes.agent.ask", side_effect=_capture),
+            patch("api.routes.agent._get_db", return_value=_mock_db()),
+        ):
+            resp = self._post(
+                client,
+                auth_headers,
+                {
+                    "question": "Am I compliant?",
+                    "subscription_id": "sub-001",
+                    "framework": f"  {framework.upper()}  ",
+                },
+            )
+        assert resp.status_code == 200
+        assert framework in captured["question"]
+
+    def test_stale_mcsb_framework_returns_400(self, client, auth_headers):
+        resp = self._post(
+            client,
+            auth_headers,
+            {"question": "Am I compliant?", "subscription_id": "sub-001", "framework": "mcsb"},
+        )
+        assert resp.status_code == 400
+        error = resp.get_json()["error"]
+        assert error.startswith("framework must be one of:")
+        assert "mcsb" not in error
+        for canonical in sorted(FRAMEWORK_FILE_MAP.keys()):
+            assert canonical in error
+
+    def test_unknown_framework_returns_400(self, client, auth_headers):
+        resp = self._post(
+            client,
+            auth_headers,
+            {"question": "Am I compliant?", "subscription_id": "sub-001", "framework": "unknown_fw"},
+        )
+        assert resp.status_code == 400
+        assert resp.get_json()["error"].startswith("framework must be one of:")
 
     # 2. Missing question field returns 400
     def test_missing_question_returns_400(self, client, auth_headers):
         with patch.dict("os.environ", {"AI_API_KEY": "test-key"}):
-            resp = client.post("/api/agent/query", json={"framework": "mcsb"}, headers=auth_headers)
+            resp = client.post("/api/agent/query", json={"framework": "cis"}, headers=auth_headers)
         assert resp.status_code == 400
         assert resp.get_json()["error"] == "question is required"
 
