@@ -1,6 +1,7 @@
 """AZ-FUNC-002: Function App allows legacy TLS."""
 
-from scanner.rules._enterprise_resilience_common import FRAMEWORKS, scan_functions
+from scanner.evaluation import fail_findings
+from scanner.rules._enterprise_resilience_common import FRAMEWORKS, evaluate_functions
 
 RULE_ID = "AZ-FUNC-002"
 RULE_NAME = "Function App Minimum TLS Below 1.2"
@@ -13,4 +14,10 @@ PLAYBOOK = "playbooks/cli/fix_az_func_002.sh"
 
 
 def scan(azure_client, subscription_id):
-    return scan_functions(azure_client, globals(), "min_tls_version", lambda v: str(v) in {"1.0", "1.1"})
+    return fail_findings(evaluate(azure_client, subscription_id))
+
+
+def evaluate(azure_client, subscription_id):
+    return evaluate_functions(
+        azure_client, globals(), subscription_id, "min_tls_version", lambda v: str(v) in {"1.0", "1.1"}
+    )

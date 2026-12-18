@@ -1,4 +1,5 @@
-from scanner.rules._enterprise_resilience_common import FRAMEWORKS, scan_backup
+from scanner.evaluation import fail_findings
+from scanner.rules._enterprise_resilience_common import FRAMEWORKS, evaluate_backup
 
 RULE_ID = "AZ-BAK-002"
 RULE_NAME = "Backup Vault Immutability Disabled"
@@ -16,4 +17,8 @@ def _unsafe(v):
 
 
 def scan(azure_client, subscription_id):
-    return scan_backup(azure_client, globals(), _unsafe, ["immutability_state"])
+    return fail_findings(evaluate(azure_client, subscription_id))
+
+
+def evaluate(azure_client, subscription_id):
+    return evaluate_backup(azure_client, globals(), subscription_id, _unsafe, ["immutability_state"])

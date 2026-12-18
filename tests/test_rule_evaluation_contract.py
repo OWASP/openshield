@@ -153,6 +153,63 @@ def _storage_client(include_fail: bool) -> MockAzureClient:
     return client
 
 
+def _enterprise_resilience_client(include_fail: bool) -> MockAzureClient:
+    """Posture inventories passing every AZ-FUNC/AZ-PE/AZ-BAK rule, plus a
+    resource failing each of them when ``include_fail`` is set."""
+
+    def app(name: str, ok: bool) -> Dict[str, Any]:
+        return {
+            "id": f"{_SCOPE}/resourceGroups/rg/providers/Microsoft.Web/sites/{name}",
+            "name": name,
+            "https_only": ok,
+            "min_tls_version": "1.2" if ok else "1.0",
+            "ftps_state": "Disabled" if ok else "FtpsOnly",
+            "remote_debugging_enabled": not ok,
+            "identity_type": "SystemAssigned" if ok else "None",
+        }
+
+    def record(service: str, ok: bool) -> Dict[str, Any]:
+        return {
+            "id": f"{_SCOPE}/{service}/{'good' if ok else 'bad'}",
+            "name": "good" if ok else "bad",
+            "service": service,
+            "public_network_access": "Disabled" if ok else "Enabled",
+            "required_groups": ["target"],
+            "approved_groups": ["target"] if ok else [],
+        }
+
+    def vault(name: str, ok: bool) -> Dict[str, Any]:
+        return {
+            "id": f"{_SCOPE}/providers/Microsoft.RecoveryServices/vaults/{name}",
+            "name": name,
+            "soft_delete_state": "AlwaysON" if ok else "Disabled",
+            "soft_delete_retention_days": 35 if ok else 14,
+            "immutability_state": "Locked" if ok else "Disabled",
+            "multi_user_authorization": "Enabled" if ok else "Disabled",
+            "resource_guard_operations": ["Microsoft.RecoveryServices/vaults/backupconfig/write"] if ok else [],
+            "monitoring_alerts_for_job_failures": "Enabled" if ok else "Disabled",
+        }
+
+    apps = [app("fn-good", True)]
+    posture = [record(service, True) for service in ("storage", "sql", "postgresql", "web", "recovery")]
+    posture.append(
+        {"id": f"{_SCOPE}/privateEndpoints/good", "name": "good", "service": "connection", "status": "Approved"}
+    )
+    vaults = [vault("vault-good", True)]
+    if include_fail:
+        apps.append(app("fn-bad", False))
+        posture.extend(record(service, False) for service in ("storage", "sql", "postgresql", "web", "recovery"))
+        posture.append(
+            {"id": f"{_SCOPE}/privateEndpoints/bad", "name": "bad", "service": "connection", "status": "Rejected"}
+        )
+        vaults.append(vault("vault-bad", False))
+    client = MockAzureClient()
+    client.get_function_app_security_posture = lambda: apps
+    client.get_private_endpoint_posture = lambda: posture
+    client.get_recovery_vault_security_posture = lambda: vaults
+    return client
+
+
 # ── Governance fixtures: a crafted snapshot + the shared policy below ───────
 
 _GOV_POLICY = {
@@ -491,6 +548,21 @@ _SUPPLY_CHAIN_FIXTURES: Dict[str, ContractFixture] = {
     },
 }
 
+_ENTERPRISE_RESILIENCE_FIXTURES: Dict[str, ContractFixture] = {
+    rule_id: ContractFixture(
+        passing=lambda: _enterprise_resilience_client(include_fail=False),
+        failing=lambda: _enterprise_resilience_client(include_fail=True),
+    )
+    for rule_id in (
+        *(f"AZ-FUNC-{n:03d}" for n in range(1, 6)),
+        *(f"AZ-PE-{n:03d}" for n in range(1, 7)),
+        "AZ-BAK-001",
+        "AZ-BAK-002",
+        "AZ-BAK-004",
+        "AZ-BAK-006",
+    )
+}
+
 
 FIXTURES: Dict[str, ContractFixture] = {
     "AZ-DB-008": ContractFixture(
@@ -643,6 +715,7 @@ FIXTURES: Dict[str, ContractFixture] = {
     ),
     **_SECOPS_FIXTURES,
     **_SUPPLY_CHAIN_FIXTURES,
+    **_ENTERPRISE_RESILIENCE_FIXTURES,
     **{
         f"AZ-STOR-{n:03d}": ContractFixture(
             passing=lambda: _storage_client(include_fail=False),
