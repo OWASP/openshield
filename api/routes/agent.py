@@ -5,8 +5,9 @@ import logging
 import os
 import threading
 import uuid
+from contextlib import closing
 
-from flask import Blueprint, Response, g, jsonify, request, stream_with_context
+from flask import Blueprint, Response, g, jsonify, request
 
 from api.agent import conversations as convo
 from api.agent import guardrails
@@ -129,8 +130,8 @@ def _fake_mode() -> bool:
     """Scripted chat for client development. Never honoured in production."""
     if os.environ.get("OPENSHIELD_CHAT_FAKE") != "1":
         return False
-    if os.environ.get("OPENSHIELD_ENV", "").lower() == "production":
-        logger.error("OPENSHIELD_CHAT_FAKE is ignored when OPENSHIELD_ENV=production")
+    if os.environ.get("OPENSHIELD_ENV", "").strip().lower() != "development":
+        logger.error("OPENSHIELD_CHAT_FAKE requires OPENSHIELD_ENV=development")
         return False
     return True
 
@@ -188,47 +189,73 @@ def _stream_chat(run: ChatRun, conn, conversation_id: str, title, principal: dic
     saved = False
     try:
         yield _sse("conversation", {"conversation_id": conversation_id, "title": title})
-        for ev in run.events():
-            name = ev["event"]
-            if name == "keepalive":
-                yield ": keepalive\n\n"
-                continue
-            if name == "done":
-                message_id = None
-                try:
-                    message_id = convo.add_message(
-                        conn, conversation_id, "assistant", run.text, run.tool_steps, run.usage
+        with closing(run.events()) as events:
+            for ev in events:
+                name = ev["event"]
+                if name == "keepalive":
+                    yield ": keepalive\n\n"
+                    continue
+                if name == "done":
+                    try:
+                        message_id = convo.add_message(
+                            conn, conversation_id, "assistant", run.text, run.tool_steps, run.usage
+                        )
+                        saved = True
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Failed to save assistant message for %s", conversation_id)
+                        yield _sse("error", {"code": "internal", "message": "The reply could not be saved."})
+                        return
+                    audit_logger.info(
+                        "agent_chat user=%s tenant=%s conversation=%s tools=%s tokens_in=%s tokens_out=%s",
+                        principal.get("sub"),
+                        tenant_id,
+                        conversation_id,
+                        ",".join(run.tools_used),
+                        run.usage["input_tokens"],
+                        run.usage["output_tokens"],
                     )
-                    saved = True
-                except Exception:  # noqa: BLE001
-                    logger.exception("Failed to save assistant message for %s", conversation_id)
-                audit_logger.info(
-                    "agent_chat user=%s tenant=%s conversation=%s tools=%s tokens_in=%s tokens_out=%s",
-                    principal.get("sub"),
-                    tenant_id,
-                    conversation_id,
-                    ",".join(run.tools_used),
-                    run.usage["input_tokens"],
-                    run.usage["output_tokens"],
-                )
-                yield _sse("done", {"message_id": message_id, **ev["data"]})
-                continue
-            yield _sse(name, ev["data"])
+                    yield _sse("done", {"message_id": message_id, **ev["data"]})
+                    continue
+                yield _sse(name, ev["data"])
     except Exception:  # noqa: BLE001
         # A crash mid-stream must still end with a terminal event, not a dead socket.
         # GeneratorExit (client stop) is a BaseException and is not caught here.
         logger.exception("Chat stream crashed for conversation %s", conversation_id)
         yield _sse("error", {"code": "internal", "message": "Something went wrong. Please try again."})
     finally:
+        # Keep useful partial text when the provider stops or the client disconnects.
+        if not saved and not run.finished and run.text.strip():
+            try:
+                convo.add_message(conn, conversation_id, "assistant", run.text, run.tool_steps, run.usage)
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to save partial assistant message for %s", conversation_id)
+
+
+def _release_chat(db, conn, locked_id):
+    try:
+        if locked_id is not None:
+            try:
+                convo.release_turn(conn, locked_id)
+            except Exception:
+                logger.exception("Could not release the conversation lock")
+                # Discard the session so PostgreSQL releases any remaining lock.
+                db._return_connection(close=True, conn=conn)
+    finally:
         try:
-            # Client stop, provider error, or crash: keep whatever text was produced.
-            if not saved and run.text.strip():
-                try:
-                    convo.add_message(conn, conversation_id, "assistant", run.text, run.tool_steps, run.usage)
-                except Exception:  # noqa: BLE001
-                    logger.exception("Failed to save partial assistant message for %s", conversation_id)
+            if db is not None:
+                db.close()
         finally:
             _STREAM_SLOTS.release()
+
+
+def _chat_response_body(events, db, conn, locked_id):
+    try:
+        # Prime the iterable before returning it. Even a close before the first
+        # SSE event now runs cleanup, without relying on the Flask context.
+        yield None
+        yield from events
+    finally:
+        _release_chat(db, conn, locked_id)
 
 
 # Each live chat stream pins a request thread and a pooled DB connection for the whole
@@ -305,56 +332,62 @@ def agent_chat():
         resp = jsonify({"error": "too many active chats on this server, try again shortly"})
         resp.headers["Retry-After"] = "5"
         return resp, 429
-    # From here the slot is released by _stream_chat, or on any early return below.
+    db = conn = locked_id = None
+    handed_off = False
     try:
+        backend = FakeBackend() if fake else _build_backend(cfg)
         db = _get_db()
+        # The response iterable owns this database manager through completion.
+        g.pop("db", None)
         conn = db._get_conn()
         history: list = []
         title = None
         if conversation_id is not None:
             if not convo.conversation_exists(conn, tenant_id, user_id, conversation_id):
-                _STREAM_SLOTS.release()
                 return jsonify({"error": "conversation not found"}), 404
-            history = convo.load_history(conn, conversation_id)
         else:
             title = clean_text(message, convo.TITLE_MAX)
             conversation_id = convo.create_conversation(conn, tenant_id, user_id, title)
-        convo.add_message(conn, conversation_id, "user", message)
-    except Exception:
-        logger.exception("Failed to prepare chat conversation")
-        _STREAM_SLOTS.release()
-        return jsonify({"error": "internal server error"}), 500
 
-    if fake:
-        backend = FakeBackend()
-
-        def dispatch(name: str, args: dict):
-            return fake_dispatch(name, args)
-
-    else:
         try:
-            backend = _build_backend(cfg)
+            acquired = convo.try_acquire_turn(conn, conversation_id)
         except Exception:
-            logger.exception("Could not build the chat backend")
-            _STREAM_SLOTS.release()
-            return jsonify({"error": "internal server error"}), 500
+            # A failed lock query can leave its acquisition status uncertain.
+            db._return_connection(close=True, conn=conn)
+            raise
+        if not acquired:
+            return jsonify({"error": "this conversation already has an active reply"}), 409
+        locked_id = conversation_id
+        if title is None:
+            history = convo.load_history(conn, conversation_id)
+        convo.add_message(conn, conversation_id, "user", message)
 
         def dispatch(name: str, args: dict):
+            if fake:
+                return fake_dispatch(name, args)
             try:
                 return _dispatch_tool(name, args, db, subscription_id, tenant_id, user_role)
             finally:
                 if name not in guardrails.WRITE_TOOLS:
                     _end_read_transaction(conn)
 
-    run = ChatRun(backend, dispatch, history, message)
-    return Response(
-        stream_with_context(_stream_chat(run, conn, conversation_id, title, g.user, tenant_id)),
-        mimetype="text/event-stream",
-        # No "Connection" header: it is hop-by-hop and forbidden for a WSGI app to set
-        # (PEP 3333). The server adds its own, and a duplicate made clients reuse a socket
-        # the server had already closed, hanging the next request for the read timeout.
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
-    )
+        run = ChatRun(backend, dispatch, history, message)
+        events = _stream_chat(run, conn, conversation_id, title, g.user, tenant_id)
+        body = _chat_response_body(events, db, conn, locked_id)
+        response = Response(
+            body,
+            mimetype="text/event-stream",
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+        )
+        next(body)
+        handed_off = True
+        return response
+    except Exception:
+        logger.exception("Failed to prepare chat conversation")
+        return jsonify({"error": "internal server error"}), 500
+    finally:
+        if not handed_off:
+            _release_chat(db, conn, locked_id)
 
 
 @agent_bp.get("/api/agent/conversations")

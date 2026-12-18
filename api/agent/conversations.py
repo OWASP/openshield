@@ -1,8 +1,7 @@
 """Conversation storage for the agent chat.
 
-Every function takes a psycopg2 connection and scopes by ``(tenant_id,
-user_id)``: a conversation that belongs to someone else is indistinguishable
-from one that does not exist, so ids never leak across users or tenants.
+Owner-facing queries scope by tenant and user. Turn and message helpers take
+an internal conversation ID that the caller must authorize first.
 """
 
 from __future__ import annotations
@@ -53,6 +52,22 @@ def conversation_exists(conn, tenant_id: str, user_id: str, conversation_id: str
             (conversation_id, tenant_id, user_id),
         )
         return cur.fetchone() is not None
+
+
+def try_acquire_turn(conn, conversation_id: str) -> bool:
+    """Serialize turns across workers on the request's checked-out session."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 441))", (conversation_id,))
+        return cur.fetchone()[0]
+
+
+def release_turn(conn, conversation_id: str) -> None:
+    # A failed read or write may have left the transaction aborted.
+    conn.rollback()
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 441))", (conversation_id,))
+        if not cur.fetchone()[0]:
+            raise RuntimeError("Conversation lock was lost")
 
 
 def add_message(

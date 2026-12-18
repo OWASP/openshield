@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from contextlib import closing
 from typing import Any, Callable, Iterator
 
 from api.agent import guardrails
@@ -92,7 +93,7 @@ class AnthropicBackend:
         self.api_key = api_key
         self.model = model
 
-    def stream(self, system: str, messages: list, tools: list) -> Iterator[dict]:
+    def stream(self, system: str, messages: list, tools: list, *, deadline: float | None = None) -> Iterator[dict]:
         return ai_provider.stream_anthropic_messages(
             self.api_key,
             system,
@@ -100,6 +101,7 @@ class AnthropicBackend:
             tools,
             self.model,
             max_tokens=MAX_OUTPUT_TOKENS_PER_STEP,
+            deadline=deadline,
         )
 
     def assistant_message(self, text: str, tool_calls: list[dict]) -> dict:
@@ -141,9 +143,13 @@ class CompatBackend:
         self.model = model
         self.extra = extra
 
-    def stream(self, system: str, messages: list, tools: list) -> Iterator[dict]:
+    def stream(self, system: str, messages: list, tools: list, *, deadline: float | None = None) -> Iterator[dict]:
+        remaining = 30 if deadline is None else deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Provider deadline elapsed")
         step = ai_provider.get_tool_completion(
-            self.provider, self.api_key, system, messages, tools, self.model, **self.extra
+            self.provider, self.api_key, system, messages, tools, self.model,
+            timeout=min(30, remaining), **self.extra,
         )
         if not isinstance(step, dict):
             raise RuntimeError("Provider returned an unusable response")
@@ -177,7 +183,7 @@ class FakeBackend:
     def __init__(self) -> None:
         self.calls = 0
 
-    def stream(self, system: str, messages: list, tools: list) -> Iterator[dict]:
+    def stream(self, system: str, messages: list, tools: list, *, deadline: float | None = None) -> Iterator[dict]:
         self.calls += 1
         if self.calls == 1:
             yield {"type": "text", "delta": "Let me check your open findings. "}
@@ -284,13 +290,14 @@ class ChatRun:
         return {"event": "error", "data": {"code": code, "message": message}}
 
     def events(self) -> Iterator[dict]:
-        started = time.monotonic()
+        deadline = time.monotonic() + WALL_CLOCK_SECONDS
+        timeout_message = "The request took too long and was stopped."
         seen_calls: set[str] = set()
 
         for _ in range(MAX_ITERATIONS):
-            if time.monotonic() - started > WALL_CLOCK_SECONDS:
+            if time.monotonic() >= deadline:
                 logger.warning("Chat run hit the wall-clock limit (%ds)", WALL_CLOCK_SECONDS)
-                yield self._error("provider_error", "The request took too long and was stopped.")
+                yield self._error("provider_error", timeout_message)
                 return
             if self.usage["output_tokens"] >= MAX_TOTAL_OUTPUT_TOKENS:
                 logger.warning("Chat run hit the output token cap (%d)", self.usage["output_tokens"])
@@ -301,21 +308,28 @@ class ChatRun:
             tool_calls: list[dict] = []
             stop_reason = None
             try:
-                for ev in self.backend.stream(self.system, self.messages, self.tools):
-                    kind = ev.get("type")
-                    if kind == "text":
-                        step_text.append(ev["delta"])
-                        self.text_parts.append(ev["delta"])
-                        yield {"event": "text", "data": {"delta": ev["delta"]}}
-                    elif kind == "tool_use":
-                        tool_calls.append(ev)
-                    elif kind == "ping":
-                        yield {"event": "keepalive", "data": None}
-                    elif kind == "stop":
-                        stop_reason = ev.get("stop_reason")
-                        usage = ev.get("usage") or {}
-                        self.usage["input_tokens"] += int(usage.get("input_tokens", 0) or 0)
-                        self.usage["output_tokens"] += int(usage.get("output_tokens", 0) or 0)
+                with closing(self.backend.stream(self.system, self.messages, self.tools, deadline=deadline)) as stream:
+                    for ev in stream:
+                        if time.monotonic() >= deadline:
+                            yield self._error("provider_error", timeout_message)
+                            return
+                        kind = ev.get("type")
+                        if kind == "text":
+                            step_text.append(ev["delta"])
+                            self.text_parts.append(ev["delta"])
+                            yield {"event": "text", "data": {"delta": ev["delta"]}}
+                        elif kind == "tool_use":
+                            tool_calls.append(ev)
+                        elif kind == "ping":
+                            yield {"event": "keepalive", "data": None}
+                        elif kind == "stop":
+                            stop_reason = ev.get("stop_reason")
+                            usage = ev.get("usage") or {}
+                            self.usage["input_tokens"] += int(usage.get("input_tokens", 0) or 0)
+                            self.usage["output_tokens"] += int(usage.get("output_tokens", 0) or 0)
+            except TimeoutError:
+                yield self._error("provider_error", timeout_message)
+                return
             except (ValueError, RuntimeError) as exc:
                 logger.warning("Provider stream failed (%s): %s", getattr(self.backend, "name", "?"), exc)
                 limited = isinstance(exc, ProviderRateLimited) or "rate limit" in str(exc).lower()
@@ -325,6 +339,10 @@ class ChatRun:
             except Exception:  # noqa: BLE001
                 logger.exception("Unexpected provider failure")
                 yield self._error("internal", "Something went wrong. Please try again.")
+                return
+
+            if time.monotonic() >= deadline:
+                yield self._error("provider_error", timeout_message)
                 return
 
             if stop_reason == "refusal":
@@ -351,6 +369,9 @@ class ChatRun:
                     "event": "tool_start",
                     "data": {"id": call_id, "name": name, "args": {k: _short(v) for k, v in args.items()}},
                 }
+                if time.monotonic() >= deadline:
+                    yield self._error("provider_error", timeout_message)
+                    return
                 key = json.dumps({"n": name, "a": args}, sort_keys=True, default=str)
                 t0 = time.monotonic()
                 if call.get("args_error"):

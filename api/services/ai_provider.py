@@ -12,6 +12,7 @@ Two call styles are supported:
 
 import json
 import logging
+import time
 
 import requests
 
@@ -148,6 +149,7 @@ def get_tool_completion(
     azure_endpoint: str = None,
     azure_deployment: str = None,
     api_version: str = "2024-10-21",
+    timeout: float = 30,
 ) -> dict:
     """Run one native tool-use turn and return a normalized result.
 
@@ -168,10 +170,12 @@ def get_tool_completion(
 
     with LLM_PROVIDER_LATENCY_SECONDS.labels(provider=provider).time():
         if provider == "azure_openai":
-            return _azure_openai_tools(api_key, system, messages, tools, azure_endpoint, azure_deployment, api_version)
+            return _azure_openai_tools(
+                api_key, system, messages, tools, azure_endpoint, azure_deployment, api_version, timeout
+            )
         if provider == "openai":
-            return _openai_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["openai"])
-        return _anthropic_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["anthropic"])
+            return _openai_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["openai"], timeout)
+        return _anthropic_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["anthropic"], timeout)
 
 
 def _normalize_openai_message(message: dict) -> dict:
@@ -197,7 +201,7 @@ def _openai_style_payload(system: str, messages: list, tools: list) -> dict:
     return payload
 
 
-def _azure_openai_tools(api_key, system, messages, tools, endpoint, deployment, api_version):
+def _azure_openai_tools(api_key, system, messages, tools, endpoint, deployment, api_version, timeout):
     if not endpoint or not deployment:
         raise ValueError("azure_openai requires azure_endpoint and azure_deployment")
     url = f"{endpoint.rstrip('/')}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
@@ -214,7 +218,7 @@ def _azure_openai_tools(api_key, system, messages, tools, endpoint, deployment, 
             url,
             headers={**auth_headers, "content-type": "application/json"},
             json=_openai_style_payload(system, messages, tools),
-            timeout=30,
+            timeout=timeout,
         )
         if resp.status_code == 401:
             raise ValueError("Invalid Azure OpenAI api-key")
@@ -229,7 +233,7 @@ def _azure_openai_tools(api_key, system, messages, tools, endpoint, deployment, 
         raise RuntimeError(f"Azure OpenAI request failed: {exc}") from exc
 
 
-def _openai_tools(api_key, system, messages, tools, model):
+def _openai_tools(api_key, system, messages, tools, model, timeout):
     payload = _openai_style_payload(system, messages, tools)
     payload["model"] = model
     try:
@@ -237,7 +241,7 @@ def _openai_tools(api_key, system, messages, tools, model):
             "https://api.openai.com/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
             json=payload,
-            timeout=30,
+            timeout=timeout,
         )
         if resp.status_code == 401:
             raise ValueError("Invalid OpenAI API key")
@@ -252,7 +256,7 @@ def _openai_tools(api_key, system, messages, tools, model):
         raise RuntimeError(f"OpenAI request failed: {exc}") from exc
 
 
-def _anthropic_tools(api_key, system, messages, tools, model):
+def _anthropic_tools(api_key, system, messages, tools, model, timeout):
     anthropic_tools = [
         {
             "name": t["function"]["name"],
@@ -278,7 +282,7 @@ def _anthropic_tools(api_key, system, messages, tools, model):
                 "content-type": "application/json",
             },
             json=body,
-            timeout=30,
+            timeout=timeout,
         )
         if resp.status_code == 401:
             raise ValueError("Invalid Anthropic API key")
@@ -444,6 +448,8 @@ def stream_anthropic_messages(
     model: str | None = None,
     max_tokens: int = 2048,
     timeout: tuple = (10, 60),
+    *,
+    deadline: float | None = None,
 ):
     """Stream one Anthropic Messages turn as normalized events.
 
@@ -464,6 +470,11 @@ def stream_anthropic_messages(
     anthropic_tools = to_anthropic_tools(tools)
     if anthropic_tools:
         body["tools"] = anthropic_tools
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Anthropic stream deadline elapsed")
+        timeout = tuple(min(seconds, remaining) for seconds in timeout)
     try:
         resp = requests.post(
             _ANTHROPIC_MESSAGES_URL,
@@ -490,7 +501,15 @@ def stream_anthropic_messages(
         # Raw bytes, decoded as UTF-8 by the parser. Do not use decode_unicode=True:
         # requests assumes ISO-8859-1 for text/event-stream with no charset, which
         # garbles every non-ASCII character in the model's reply.
-        yield from parse_anthropic_stream(resp.iter_lines())
+        lines = resp.iter_lines()
+
+        def bounded_lines():
+            for line in lines:
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError("Anthropic stream deadline elapsed")
+                yield line
+
+        yield from parse_anthropic_stream(bounded_lines())
     except requests.exceptions.RequestException as exc:
         logger.error("Anthropic stream interrupted: %s", exc)
         raise RuntimeError("Anthropic stream interrupted") from exc

@@ -704,9 +704,9 @@ Streaming, multi-turn chat with the CSPM agent (Server-Sent Events). The agent c
 
 - `message` (required): max 4000 characters.
 - `account` (optional): `cloud` must be `azure` for now; `id` falls back to `AZURE_SUBSCRIPTION_ID` and is checked against `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS`.
-- Viewers can chat and delete their own conversations; the agent never changes cloud resources. The only state change it can make is queuing a scan, and only for `operator` and `admin` roles. At most 2 chat streams run at once per server process; extra requests get `429` with `Retry-After`.
+- Viewers can chat and delete their own conversations; the agent never changes cloud resources. The only state change it can make is queuing a scan, and only for `operator` and `admin` roles. At most 2 chat streams run at once per server process; extra requests get `429` with `Retry-After`. A second turn on an active conversation gets `409`; retry after the current reply ends.
 
-Response: `text/event-stream` with events `conversation`, `text`, `tool_start`, `tool_result`, `error`, `done`. Errors before streaming starts are plain JSON (`400`, `401`, `403`, `404`, `429`, `503`). Tool results are summarized for the client, never sent raw.
+Response: `text/event-stream` with events `conversation`, `text`, `tool_start`, `tool_result`, `error`, `done`. Errors before streaming starts are plain JSON (`400`, `401`, `403`, `404`, `409`, `429`, `503`). Tool results are summarized for the client, never sent raw.
 
 Related endpoints: `GET /api/agent/conversations`, `GET /api/agent/conversations/{id}`, `DELETE /api/agent/conversations/{id}` (a conversation owned by someone else returns `404`), and `GET /api/agent/config` (`{"configured", "provider", "model", "clouds"}`, never keys).
 

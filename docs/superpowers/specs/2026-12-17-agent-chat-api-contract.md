@@ -19,7 +19,7 @@ Request body:
 ```
 `account` is optional; the server falls back to its configured default. MVP supports `cloud: "azure"` only. Always send the object form so AWS and GCP can be added later without a contract change.
 
-Errors that happen **before** streaming starts are plain JSON with a normal status code: 400 invalid body, 401 not authenticated, 403 account not allowed or no tenant, 429 rate limited (with `Retry-After`), 503 AI provider not configured. Body: `{"error": "message"}`.
+Errors that happen **before** streaming starts are plain JSON with a normal status code: 400 invalid body, 401 not authenticated, 403 account not allowed or no tenant, 409 conversation already has an active reply, 429 rate limited (with `Retry-After`), 503 AI provider not configured. Body: `{"error": "message"}`.
 
 Errors **during** streaming arrive as an `error` event, then the stream closes.
 
@@ -68,7 +68,7 @@ Clients use `fetch` with a `ReadableStream` reader (not `EventSource`, which can
 
 ## 4. Fake mode for client development
 
-When the server runs with `OPENSHIELD_CHAT_FAKE=1`, `POST /api/agent/chat` replays a scripted conversation (text deltas, two tool calls, done) with no AI key and no real data. Conversations endpoints work against the real database. Codex develops and demos against this. Until the backend lands, clients can also use the fixture `docs/superpowers/specs/fixtures/chat_stream_sample.txt` (raw SSE, in the main checkout at `C:\Users\tamim\Documents\openshield`) for unit tests.
+When the server runs with both `OPENSHIELD_CHAT_FAKE=1` and `OPENSHIELD_ENV=development`, `POST /api/agent/chat` replays a scripted conversation (text deltas, two tool calls, done) with no AI key and no real data. Conversations endpoints work against the real database. Codex develops and demos against this. Until the backend lands, clients can also use the fixture `docs/superpowers/specs/fixtures/chat_stream_sample.txt` (raw SSE, in the main checkout at `C:\Users\tamim\Documents\openshield`) for unit tests.
 
 ## 5. Ownership (to avoid merge conflicts)
 

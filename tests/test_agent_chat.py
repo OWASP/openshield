@@ -227,7 +227,7 @@ class ScriptedBackend:
         self.seen_messages = []
         self.native = AnthropicBackend("k", None)
 
-    def stream(self, system, messages, tools):
+    def stream(self, system, messages, tools, *, deadline=None):
         self.seen_messages.append(json.loads(json.dumps(messages)))
         step = self.steps.pop(0)
         if isinstance(step, Exception):
@@ -486,6 +486,8 @@ def store(monkeypatch):
     ):
         monkeypatch.setattr(route.convo, name, getattr(s, name))
     db = MagicMock()
+    monkeypatch.setattr(route.convo, "try_acquire_turn", lambda conn, cid: True)
+    monkeypatch.setattr(route.convo, "release_turn", lambda conn, cid: None)
     monkeypatch.setattr(route, "_get_db", lambda: db)
     return s
 
@@ -518,7 +520,7 @@ def _parse_sse(raw: str):
 @pytest.fixture
 def fake_mode(monkeypatch):
     monkeypatch.setenv("OPENSHIELD_CHAT_FAKE", "1")
-    monkeypatch.delenv("OPENSHIELD_ENV", raising=False)
+    monkeypatch.setenv("OPENSHIELD_ENV", "development")
     monkeypatch.setattr(time, "sleep", lambda s: None)
 
 
@@ -839,7 +841,7 @@ class _OneShot:
     def __init__(self, events):
         self.events = events
 
-    def stream(self, system, messages, tools):
+    def stream(self, system, messages, tools, *, deadline=None):
         yield from self.events
 
     def assistant_message(self, text, tool_calls):
@@ -879,7 +881,7 @@ def test_max_tokens_reply_is_reported_as_cut_off_not_done():
 
 def test_typed_rate_limit_maps_to_rate_limited_code():
     class Limited(_OneShot):
-        def stream(self, system, messages, tools):
+        def stream(self, system, messages, tools, *, deadline=None):
             raise ai_provider.ProviderRateLimited("slow down")
             yield  # pragma: no cover
 
@@ -1044,3 +1046,84 @@ def test_read_tools_end_their_transaction_but_the_scan_tool_does_not(client, sto
         headers=_headers(),
     ).get_data()
     assert ended == [1]
+
+
+def test_chat_releases_slot_when_response_closes_before_first_event(client, store, fake_mode, monkeypatch):
+    import threading
+
+    import api.routes.agent as route
+
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(route, "_STREAM_SLOTS", slots)
+    released = []
+    monkeypatch.setattr(route.convo, "release_turn", lambda conn, cid: released.append(cid))
+
+    with client.application.test_request_context("/api/agent/chat", json={"message": "hi"}):
+        from flask import g
+
+        g.user = {"sub": "alice", "tenant": "tenant", "role": "viewer"}
+        response = route.agent_chat()
+        assert response.status_code == 200
+        assert not slots.acquire(blocking=False)
+        response.close()
+
+    assert released == list(store.convs)
+    assert slots.acquire(blocking=False)
+    slots.release()
+
+
+def test_unconfigured_environment_does_not_allow_fake_mode(monkeypatch):
+    import api.routes.agent as route
+
+    monkeypatch.setenv("OPENSHIELD_CHAT_FAKE", "1")
+    monkeypatch.delenv("OPENSHIELD_ENV", raising=False)
+    assert not route._fake_mode()
+    monkeypatch.setenv("OPENSHIELD_ENV", "produciton")
+    assert not route._fake_mode()
+
+
+def test_chat_returns_conflict_without_saving_overlapping_turn(client, store, fake_mode, monkeypatch):
+    import api.routes.agent as route
+
+    first = client.post("/api/agent/chat", json={"message": "first"}, headers=_headers())
+    cid = _parse_sse(first.get_data(as_text=True))[0][1]["conversation_id"]
+    monkeypatch.setattr(route.convo, "try_acquire_turn", lambda conn, cid: False)
+
+    busy = client.post("/api/agent/chat", json={"message": "second", "conversation_id": cid}, headers=_headers())
+
+    assert busy.status_code == 409
+    assert len(store.msgs[cid]) == 2
+
+
+def test_chat_reports_assistant_persistence_failure(client, store, fake_mode, monkeypatch):
+    import api.routes.agent as route
+
+    def add_message(conn, cid, role, *args):
+        if role == "assistant":
+            raise RuntimeError("database unavailable")
+        return store.add_message(conn, cid, role, *args)
+
+    monkeypatch.setattr(route.convo, "add_message", add_message)
+    response = client.post("/api/agent/chat", json={"message": "hi"}, headers=_headers())
+    events = _parse_sse(response.get_data(as_text=True))
+    assert events[-1] == ("error", {"code": "internal", "message": "The reply could not be saved."})
+    assert all(event != "done" for event, _ in events)
+
+
+def test_late_provider_event_is_rejected_and_stream_is_closed(monkeypatch):
+    now = [0]
+    closed = []
+
+    def late_stream(*args, **kwargs):
+        try:
+            now[0] = chat_mod.WALL_CLOCK_SECONDS + 1
+            yield {"type": "text", "delta": "late"}
+        finally:
+            closed.append(True)
+
+    backend = ScriptedBackend([])
+    monkeypatch.setattr(backend, "stream", late_stream)
+    monkeypatch.setattr(chat_mod.time, "monotonic", lambda: now[0])
+    _, events = _run(backend)
+    assert [event["event"] for event in events] == ["error"]
+    assert closed == [True]

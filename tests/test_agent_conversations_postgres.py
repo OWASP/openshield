@@ -112,3 +112,19 @@ def test_history_skips_empty_turns_and_starts_with_user(conn, tenant):
         assert history[0]["role"] == "user"
     finally:
         _cleanup(conn, tenant)
+
+
+def test_turn_lock_survives_commit_and_excludes_other_sessions(conn):
+    import psycopg2
+
+    cid = str(uuid.uuid4())
+    other = psycopg2.connect(os.environ["DATABASE_URL"])
+    try:
+        assert convo.try_acquire_turn(conn, cid)
+        conn.commit()
+        assert not convo.try_acquire_turn(other, cid)
+        convo.release_turn(conn, cid)
+        assert convo.try_acquire_turn(other, cid)
+        convo.release_turn(other, cid)
+    finally:
+        other.close()
