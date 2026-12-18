@@ -27,14 +27,15 @@ import logging
 import os
 
 from api.agent.guardrails import can_call
-from api.agent.tools import VALID_FRAMEWORKS
+from api.models.finding import FRAMEWORK_FILE_MAP
 from openshield.severity import LEVELS
 
 logger = logging.getLogger(__name__)
 
-# Derived from canonical backend sources (api.agent.tools.VALID_FRAMEWORKS and
-# openshield.severity.LEVELS) so the MCP tool schemas stay in sync.
-_SUPPORTED_FRAMEWORKS: list[str] = sorted(VALID_FRAMEWORKS)
+# Derived from canonical backend sources (api.models.finding.FRAMEWORK_FILE_MAP
+# and openshield.severity.LEVELS) so the MCP tool schemas stay in sync and fail
+# loudly at import if the canonical model contract cannot be loaded.
+_SUPPORTED_FRAMEWORKS: list[str] = sorted(FRAMEWORK_FILE_MAP.keys())
 _VALID_SEVERITIES: list[str] = [level.id for level in LEVELS]
 
 # ---------------------------------------------------------------------------

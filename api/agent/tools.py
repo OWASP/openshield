@@ -33,8 +33,7 @@ def _get_valid_frameworks() -> frozenset:
         return frozenset({"cis", "iso27001"})
 
 
-VALID_FRAMEWORKS = _get_valid_frameworks()
-_VALID_FRAMEWORKS = VALID_FRAMEWORKS
+_VALID_FRAMEWORKS = _get_valid_frameworks()
 
 # Same env knob the REST scan route honours (api/routes/scans.py). Read here
 # directly so this module stays importable without Flask.
@@ -191,8 +190,8 @@ def get_compliance_posture(db_manager, framework: str, subscription_id: str, ten
     A read FAILURE returns {"framework": ..., "error": "db_error"} instead of a
     zeroed score so callers can distinguish "db down" from "posture is clean".
     """
-    if framework.lower() not in VALID_FRAMEWORKS:
-        raise ValueError(f"Unknown compliance framework: {framework!r}. Valid options: {sorted(VALID_FRAMEWORKS)}")
+    if framework.lower() not in _VALID_FRAMEWORKS:
+        raise ValueError(f"Unknown compliance framework: {framework!r}. Valid options: {sorted(_VALID_FRAMEWORKS)}")
 
     get_score = getattr(db_manager, "get_compliance_score", None)
     if get_score is None:

@@ -177,10 +177,11 @@ def test_get_findings_severity_schema_matches_contract():
 
 
 def test_get_compliance_posture_framework_schema_matches_backend():
-    """get_compliance_posture enum must match VALID_FRAMEWORKS and exclude mcsb."""
-    from api.agent.tools import VALID_FRAMEWORKS
+    """get_compliance_posture enum must match the full canonical FRAMEWORK_FILE_MAP."""
+    from api.models.finding import FRAMEWORK_FILE_MAP
 
     tool = next(t for t in TOOLS if t["name"] == "get_compliance_posture")
     frameworks = tool["inputSchema"]["properties"]["framework"]["enum"]
-    assert frameworks == sorted(VALID_FRAMEWORKS)
+    assert frameworks == sorted(FRAMEWORK_FILE_MAP.keys())
+    assert set(frameworks) == {"cis", "nist", "iso27001", "soc2", "ncsc_pqc", "enisa_pqc"}
     assert "mcsb" not in frameworks
