@@ -148,8 +148,14 @@ class CompatBackend:
         if remaining <= 0:
             raise TimeoutError("Provider deadline elapsed")
         step = ai_provider.get_tool_completion(
-            self.provider, self.api_key, system, messages, tools, self.model,
-            timeout=min(30, remaining), **self.extra,
+            self.provider,
+            self.api_key,
+            system,
+            messages,
+            tools,
+            self.model,
+            timeout=min(30, remaining),
+            **self.extra,
         )
         if not isinstance(step, dict):
             raise RuntimeError("Provider returned an unusable response")
