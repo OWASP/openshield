@@ -6,7 +6,6 @@ transient failures within the deployment's overall timeout budget.
 """
 
 import argparse
-import http.client
 import io
 import json
 import os
@@ -17,6 +16,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import NoReturn
+
+import requests
 
 API_ROOT = "https://api.render.com/v1"
 LIVE_STATUS = "live"
@@ -71,21 +72,27 @@ def _open(request: urllib.request.Request) -> str:
     parsed = urllib.parse.urlsplit(request.full_url)
     if parsed.scheme != "https" or parsed.hostname != "api.render.com" or parsed.port not in (None, 443):
         _fail("refusing request to an untrusted Render API endpoint")
-    # Connect to the fixed host directly. urllib's URL opener can follow a
-    # redirect to a different host while carrying the Authorization header.
-    connection = http.client.HTTPSConnection("api.render.com", 443, timeout=30)
-    path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+    # Refuse redirects so the bearer token cannot be sent to another host.
     try:
-        connection.request(request.get_method(), path, body=request.data, headers=dict(request.header_items()))
-        response = connection.getresponse()
-        body = response.read()
-        if not 200 <= response.status < 300:
+        response = requests.request(
+            request.get_method(),
+            request.full_url,
+            data=request.data,
+            headers=dict(request.header_items()),
+            timeout=30,
+            allow_redirects=False,
+        )
+        if not 200 <= response.status_code < 300:
             raise urllib.error.HTTPError(
-                request.full_url, response.status, response.reason, response.headers, io.BytesIO(body)
+                request.full_url,
+                response.status_code,
+                response.reason,
+                response.headers,
+                io.BytesIO(response.content),
             )
-        return body.decode("utf-8")
-    finally:
-        connection.close()
+        return response.text
+    except requests.RequestException as exc:
+        raise urllib.error.URLError(exc) from exc
 
 
 def _request(

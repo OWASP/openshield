@@ -31,65 +31,42 @@ def test_open_rejects_untrusted_endpoint():
         render_deploy._open(request)
 
 
-def test_open_uses_fixed_render_host_and_does_not_follow_redirects(monkeypatch):
+def test_open_refuses_redirects_with_bearer_token(monkeypatch):
     calls = []
 
-    class Response:
-        status = 302
-        reason = "Found"
-        headers = {"Location": "https://example.com/steal"}
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        return type(
+            "Response",
+            (),
+            {
+                "status_code": 302,
+                "reason": "Found",
+                "headers": {"Location": "https://example.com/steal"},
+                "content": b"redirect refused",
+            },
+        )()
 
-        def read(self):
-            return b"redirect refused"
-
-    class Connection:
-        def __init__(self, host, port, timeout):
-            calls.append((host, port, timeout))
-
-        def request(self, method, path, body, headers):
-            calls.append((method, path, body, headers))
-
-        def getresponse(self):
-            return Response()
-
-        def close(self):
-            calls.append("closed")
-
-    monkeypatch.setattr(render_deploy.http.client, "HTTPSConnection", Connection)
+    monkeypatch.setattr(render_deploy.requests, "request", fake_request)
     request = render_deploy.urllib.request.Request("https://api.render.com/v1/services/srv/deploys")
     request.add_header("Authorization", "Bearer secret")
     with pytest.raises(urllib.error.HTTPError) as exc:
         render_deploy._open(request)
     assert exc.value.code == 302
-    assert calls == [
-        ("api.render.com", 443, 30),
-        ("GET", "/v1/services/srv/deploys", None, {"Authorization": "Bearer secret"}),
-        "closed",
-    ]
+    assert len(calls) == 1
+    assert calls[0][0:2] == ("GET", "https://api.render.com/v1/services/srv/deploys")
+    assert calls[0][2]["headers"]["Authorization"] == "Bearer secret"
+    assert calls[0][2]["allow_redirects"] is False
 
 
 def test_open_returns_success_body(monkeypatch):
-    class Response:
-        status = 200
+    def fake_request(method, url, **kwargs):
+        assert (method, url, kwargs["data"]) == ("POST", "https://api.render.com/v1/services/srv/deploys", b"{}")
+        assert kwargs["headers"]["Authorization"] == "Bearer secret"
+        assert kwargs["allow_redirects"] is False
+        return type("Response", (), {"status_code": 200, "text": '{"id":"dep-api"}'})()
 
-        def read(self):
-            return b'{"id":"dep-api"}'
-
-    class Connection:
-        def __init__(self, host, port, timeout):
-            assert (host, port, timeout) == ("api.render.com", 443, 30)
-
-        def request(self, method, path, body, headers):
-            assert (method, path, body) == ("POST", "/v1/services/srv/deploys", b"{}")
-            assert headers["Authorization"] == "Bearer secret"
-
-        def getresponse(self):
-            return Response()
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(render_deploy.http.client, "HTTPSConnection", Connection)
+    monkeypatch.setattr(render_deploy.requests, "request", fake_request)
     request = render_deploy.urllib.request.Request(
         "https://api.render.com/v1/services/srv/deploys", data=b"{}", method="POST"
     )
