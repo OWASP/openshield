@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from typing import NoReturn
 
-import requests
+import urllib3
 
 API_ROOT = "https://api.render.com/v1"
 LIVE_STATUS = "live"
@@ -72,27 +72,32 @@ def _open(request: urllib.request.Request) -> str:
     parsed = urllib.parse.urlsplit(request.full_url)
     if parsed.scheme != "https" or parsed.hostname != "api.render.com" or parsed.port not in (None, 443):
         _fail("refusing request to an untrusted Render API endpoint")
-    # Prepare only the validated Render URL and refuse redirects so the bearer
-    # token cannot be forwarded to another host.
+    # The pool has a fixed host. Only the path is variable, and redirects are
+    # disabled so the bearer token cannot be forwarded to another host.
+    path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+    pool = urllib3.HTTPSConnectionPool("api.render.com", port=443, timeout=30)
     try:
-        with requests.Session() as session:
-            prepared = session.prepare_request(
-                requests.Request(
-                    request.get_method(), request.full_url, data=request.data, headers=dict(request.header_items())
-                )
-            )
-            response = session.send(prepared, timeout=30, allow_redirects=False)
-        if not 200 <= response.status_code < 300:
+        response = pool.request(
+            request.get_method(),
+            path,
+            body=request.data,
+            headers=dict(request.header_items()),
+            redirect=False,
+            retries=False,
+        )
+        if not 200 <= response.status < 300:
             raise urllib.error.HTTPError(
                 request.full_url,
-                response.status_code,
+                response.status,
                 response.reason,
                 response.headers,
-                io.BytesIO(response.content),
+                io.BytesIO(response.data),
             )
-        return response.text
-    except requests.RequestException as exc:
+        return response.data.decode("utf-8")
+    except urllib3.exceptions.HTTPError as exc:
         raise urllib.error.URLError(exc) from exc
+    finally:
+        pool.close()
 
 
 def _request(
