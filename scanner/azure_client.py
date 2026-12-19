@@ -798,24 +798,34 @@ class AzureClient:
             for app in client.web_apps.list():
                 if "functionapp" not in str(getattr(app, "kind", "")).lower():
                     continue
+                identity = getattr(app, "identity", None)
+                record: Dict[str, Any] = {
+                    "id": app.id,
+                    "name": app.name,
+                    "kind": getattr(app, "kind", None),
+                    "https_only": getattr(app, "https_only", None),
+                    "min_tls_version": None,
+                    "ftps_state": None,
+                    "remote_debugging_enabled": None,
+                    "identity_type": getattr(identity, "type", None) if identity is not None else "None",
+                }
                 try:
                     parsed = self.parse_resource_id(getattr(app, "id", ""))
                     config = client.web_apps.get_configuration(parsed.get("resource_group", ""), app.name)
-                    identity = getattr(app, "identity", None)
-                    result.append(
-                        {
-                            "id": app.id,
-                            "name": app.name,
-                            "kind": getattr(app, "kind", None),
-                            "https_only": getattr(app, "https_only", None),
-                            "min_tls_version": getattr(config, "min_tls_version", None),
-                            "ftps_state": getattr(config, "ftps_state", None),
-                            "remote_debugging_enabled": getattr(config, "remote_debugging_enabled", None),
-                            "identity_type": getattr(identity, "type", None) if identity is not None else "None",
-                        }
-                    )
+                    record["min_tls_version"] = getattr(config, "min_tls_version", None)
+                    record["ftps_state"] = getattr(config, "ftps_state", None)
+                    record["remote_debugging_enabled"] = getattr(config, "remote_debugging_enabled", None)
                 except Exception as exc:
-                    logger.warning("get_function_app_security_posture: skipping %s: %s", getattr(app, "name", "?"), exc)
+                    # Keep the listed app: dropping it would report "no
+                    # applicable resources" for a subscription that has one.
+                    # Configuration fields stay None, so their rules report
+                    # UNKNOWN; fields from the app itself are still judged.
+                    logger.warning(
+                        "get_function_app_security_posture: configuration unavailable for %s: %s",
+                        getattr(app, "name", "?"),
+                        exc,
+                    )
+                result.append(record)
             self._function_apps_cache = result
         except Exception as exc:
             logger.error("get_function_app_security_posture failed: %s", exc)

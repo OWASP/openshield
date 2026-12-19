@@ -307,3 +307,19 @@ def test_backup_non_numeric_retention_is_unknown_not_a_crash():
     evaluations = az_bak_001.evaluate(_client(getter, [_vault(soft_delete_retention_days="35")]), SUB)
     assert _statuses(evaluations) == [(EvaluationStatus.UNKNOWN, MISSING_PROPERTIES)]
     assert az_bak_001.scan(_client(getter, [_vault(soft_delete_retention_days="35")]), SUB) == []
+
+
+def test_function_config_unavailable_is_unknown_not_empty_inventory():
+    """A listed app whose configuration fetch failed (config fields None)
+    is UNKNOWN for config rules, distinct from an empty inventory."""
+    getter = "get_function_app_security_posture"
+    listed = _app("cfgdown", min_tls_version=None, ftps_state=None, remote_debugging_enabled=None)
+    for rule in (az_func_002, az_func_003, az_func_004):
+        assert _statuses(rule.evaluate(_client(getter, [listed]), SUB)) == [
+            (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES)
+        ]
+        assert _statuses(rule.evaluate(_client(getter, []), SUB)) == [
+            (EvaluationStatus.NOT_APPLICABLE, NO_RESOURCES_FOUND)
+        ]
+    # https_only comes from the app itself, so it is still judged.
+    assert _statuses(az_func_001.evaluate(_client(getter, [listed]), SUB)) == [(EvaluationStatus.PASS, None)]

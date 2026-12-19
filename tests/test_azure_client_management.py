@@ -282,7 +282,9 @@ def test_private_endpoint_posture_one_web_app_failure_does_not_drop_others(clien
 def test_function_app_security_posture_one_app_failure_does_not_drop_others(client):
     """A single Function App's get_configuration() call failing (e.g. the app
     is stopped) must not discard posture data already collected for other
-    Function Apps in the same subscription."""
+    Function Apps, nor drop the failed app itself: it stays listed with its
+    identity and https_only, configuration fields None (UNKNOWN downstream),
+    so an inventory holding it never reads as empty."""
     with patch("azure.mgmt.web.WebSiteManagementClient") as web_ctor:
         good_app = SimpleNamespace(id="/apps/good", name="good", kind="functionapp", https_only=True, identity=None)
         bad_app = SimpleNamespace(id="/apps/bad", name="bad", kind="functionapp", https_only=True, identity=None)
@@ -298,8 +300,14 @@ def test_function_app_security_posture_one_app_failure_does_not_drop_others(clie
         result = client.get_function_app_security_posture()
 
     assert result is not None
-    names = {app["name"] for app in result}
-    assert names == {"good"}
+    by_name = {app["name"]: app for app in result}
+    assert set(by_name) == {"good", "bad"}
+    assert by_name["good"]["min_tls_version"] == "1.2"
+    assert by_name["bad"]["id"] == "/apps/bad"
+    assert by_name["bad"]["https_only"] is True
+    assert by_name["bad"]["min_tls_version"] is None
+    assert by_name["bad"]["ftps_state"] is None
+    assert by_name["bad"]["remote_debugging_enabled"] is None
 
 
 def test_get_vm_patch_status_returns_summary_and_fails_closed(client):
