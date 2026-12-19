@@ -30,6 +30,7 @@ RESOURCE_TYPE = "Microsoft.Cache/Redis"
 _REQUIREMENT_TAG = "oshield:cache-private-tls-required"
 _DISABLED_VALUES = {"disabled", "false", "none"}
 _WEAK_TLS_VALUES = {"1.0", "1.1", "tls1_0", "tls1_1"}
+_SECURE_TLS_VALUES = {"1.2", "1.3", "tls1_2", "tls1_3"}
 
 
 def _evaluation(resource_id: str, status: str, **kwargs: Any) -> RuleEvaluation:
@@ -105,19 +106,25 @@ def evaluate(azure_client: Any, subscription_id: str) -> List[RuleEvaluation]:
         public_enabled = (
             public is not None and str(getattr(public, "value", public)).strip().lower() not in _DISABLED_VALUES
         )
-        tls_insecure = tls is not None and str(getattr(tls, "value", tls)).strip().lower() in _WEAK_TLS_VALUES
+        tls_value = "" if tls is None else str(getattr(tls, "value", tls)).strip().lower()
+        tls_insecure = tls_value in _WEAK_TLS_VALUES
+        # Blank or unrecognized TLS is no evidence TLS 1.2+ is enforced:
+        # UNKNOWN, never PASS (a confirmed violation still FAILs below).
+        tls_unrecognized = tls_value not in _WEAK_TLS_VALUES and tls_value not in _SECURE_TLS_VALUES
         evidence = {"public_network_access": str(public), "minimum_tls_version": str(tls)}
         if public_enabled or tls_insecure:
             evaluations.append(
                 _evaluation(cache.id, EvaluationStatus.FAIL, evidence=evidence, finding=_finding(cache, public, tls))
             )
-        elif public is None or tls is None:
+        elif public is None or tls_unrecognized:
             evaluations.append(
                 _evaluation(
                     cache.id,
                     EvaluationStatus.UNKNOWN,
                     reason_code=MISSING_PROPERTIES,
-                    reason="Managed cache was returned without public_network_access or minimum_tls_version.",
+                    reason=(
+                        "Managed cache was returned without public_network_access or a recognized minimum_tls_version."
+                    ),
                     evidence=evidence,
                 )
             )

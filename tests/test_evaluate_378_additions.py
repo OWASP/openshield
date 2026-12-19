@@ -113,17 +113,37 @@ def test_cache_001_evaluate_paths():
     passing = _account("good", tags=tag, public_network_access="Disabled", minimum_tls_version="1.2")
     untagged = _account("untagged", public_network_access="Enabled", minimum_tls_version="1.0")
     unknown = _account("unknown", tags=tag, public_network_access="Disabled", minimum_tls_version=None)
+    blank_tls = _account("blank", tags=tag, public_network_access="Disabled", minimum_tls_version="")
+    odd_tls = _account("odd", tags=tag, public_network_access="Disabled", minimum_tls_version="latest")
+    # Public access alone still FAILs when TLS evidence is unrecognized.
+    public_blank_tls = _account("pubblank", tags=tag, public_network_access="Enabled", minimum_tls_version="")
     # A confirmed violation stays FAIL even when the other value is missing.
     fail_despite_gap = _account("gap", tags=tag, public_network_access="Enabled", minimum_tls_version=None)
 
     evaluations = az_cache_001.evaluate(
-        _Client(cache=[public, weak_tls, passing, untagged, unknown, fail_despite_gap]), SUB
+        _Client(
+            cache=[
+                public,
+                weak_tls,
+                passing,
+                untagged,
+                unknown,
+                fail_despite_gap,
+                blank_tls,
+                odd_tls,
+                public_blank_tls,
+            ]
+        ),
+        SUB,
     )
     assert _statuses(evaluations) == [
         (EvaluationStatus.FAIL, None),
         (EvaluationStatus.FAIL, None),
         (EvaluationStatus.PASS, None),
         (EvaluationStatus.NOT_APPLICABLE, POLICY_NOT_REQUIRED),
+        (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES),
+        (EvaluationStatus.FAIL, None),
+        (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES),
         (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES),
         (EvaluationStatus.FAIL, None),
     ]
