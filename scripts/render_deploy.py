@@ -72,16 +72,16 @@ def _open(request: urllib.request.Request) -> str:
     parsed = urllib.parse.urlsplit(request.full_url)
     if parsed.scheme != "https" or parsed.hostname != "api.render.com" or parsed.port not in (None, 443):
         _fail("refusing request to an untrusted Render API endpoint")
-    # Refuse redirects so the bearer token cannot be sent to another host.
+    # Prepare only the validated Render URL and refuse redirects so the bearer
+    # token cannot be forwarded to another host.
     try:
-        response = requests.request(  # nosemgrep
-            request.get_method(),
-            request.full_url,
-            data=request.data,
-            headers=dict(request.header_items()),
-            timeout=30,
-            allow_redirects=False,
-        )
+        with requests.Session() as session:
+            prepared = session.prepare_request(
+                requests.Request(
+                    request.get_method(), request.full_url, data=request.data, headers=dict(request.header_items())
+                )
+            )
+            response = session.send(prepared, timeout=30, allow_redirects=False)
         if not 200 <= response.status_code < 300:
             raise urllib.error.HTTPError(
                 request.full_url,

@@ -31,47 +31,61 @@ def test_open_rejects_untrusted_endpoint():
         render_deploy._open(request)
 
 
+def _fake_render_session(monkeypatch, response, calls):
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def prepare_request(self, request):
+            prepared = render_deploy.requests.Request(
+                request.method, request.url, data=request.data, headers=request.headers
+            ).prepare()
+            calls.append((prepared.method, prepared.url, prepared.body, prepared.headers.get("Authorization")))
+            return prepared
+
+        def send(self, prepared, **kwargs):
+            calls.append(kwargs)
+            return response
+
+    monkeypatch.setattr(render_deploy.requests, "Session", Session)
+
+
 def test_open_refuses_redirects_with_bearer_token(monkeypatch):
     calls = []
-
-    def fake_request(method, url, **kwargs):
-        calls.append((method, url, kwargs))
-        return type(
-            "Response",
-            (),
-            {
-                "status_code": 302,
-                "reason": "Found",
-                "headers": {"Location": "https://example.com/steal"},
-                "content": b"redirect refused",
-            },
-        )()
-
-    monkeypatch.setattr(render_deploy.requests, "request", fake_request)
+    response = type(
+        "Response",
+        (),
+        {
+            "status_code": 302,
+            "reason": "Found",
+            "headers": {"Location": "https://example.com/steal"},
+            "content": b"redirect refused",
+        },
+    )()
+    _fake_render_session(monkeypatch, response, calls)
     request = render_deploy.urllib.request.Request("https://api.render.com/v1/services/srv/deploys")
     request.add_header("Authorization", "Bearer secret")
     with pytest.raises(urllib.error.HTTPError) as exc:
         render_deploy._open(request)
     assert exc.value.code == 302
-    assert len(calls) == 1
-    assert calls[0][0:2] == ("GET", "https://api.render.com/v1/services/srv/deploys")
-    assert calls[0][2]["headers"]["Authorization"] == "Bearer secret"
-    assert calls[0][2]["allow_redirects"] is False
+    assert calls[0] == ("GET", "https://api.render.com/v1/services/srv/deploys", None, "Bearer secret")
+    assert calls[1]["allow_redirects"] is False
 
 
 def test_open_returns_success_body(monkeypatch):
-    def fake_request(method, url, **kwargs):
-        assert (method, url, kwargs["data"]) == ("POST", "https://api.render.com/v1/services/srv/deploys", b"{}")
-        assert kwargs["headers"]["Authorization"] == "Bearer secret"
-        assert kwargs["allow_redirects"] is False
-        return type("Response", (), {"status_code": 200, "text": '{"id":"dep-api"}'})()
-
-    monkeypatch.setattr(render_deploy.requests, "request", fake_request)
+    calls = []
+    response = type("Response", (), {"status_code": 200, "text": '{"id":"dep-api"}'})()
+    _fake_render_session(monkeypatch, response, calls)
     request = render_deploy.urllib.request.Request(
         "https://api.render.com/v1/services/srv/deploys", data=b"{}", method="POST"
     )
     request.add_header("Authorization", "Bearer secret")
     assert render_deploy._open(request) == '{"id":"dep-api"}'
+    assert calls[0] == ("POST", "https://api.render.com/v1/services/srv/deploys", b"{}", "Bearer secret")
+    assert calls[1]["allow_redirects"] is False
 
 
 def sequence(monkeypatch, values):
