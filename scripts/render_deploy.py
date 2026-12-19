@@ -6,6 +6,8 @@ transient failures within the deployment's overall timeout budget.
 """
 
 import argparse
+import http.client
+import io
 import json
 import os
 import socket
@@ -69,12 +71,21 @@ def _open(request: urllib.request.Request) -> str:
     parsed = urllib.parse.urlsplit(request.full_url)
     if parsed.scheme != "https" or parsed.hostname != "api.render.com" or parsed.port not in (None, 443):
         _fail("refusing request to an untrusted Render API endpoint")
-    with (
-        urllib.request.urlopen(  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected  # noqa: E501
-            request, timeout=30
-        ) as response
-    ):
-        return response.read().decode("utf-8")
+    # Connect to the fixed host directly. urllib's URL opener can follow a
+    # redirect to a different host while carrying the Authorization header.
+    connection = http.client.HTTPSConnection("api.render.com", 443, timeout=30)
+    path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+    try:
+        connection.request(request.get_method(), path, body=request.data, headers=dict(request.header_items()))
+        response = connection.getresponse()
+        body = response.read()
+        if not 200 <= response.status < 300:
+            raise urllib.error.HTTPError(
+                request.full_url, response.status, response.reason, response.headers, io.BytesIO(body)
+            )
+        return body.decode("utf-8")
+    finally:
+        connection.close()
 
 
 def _request(

@@ -31,6 +31,72 @@ def test_open_rejects_untrusted_endpoint():
         render_deploy._open(request)
 
 
+def test_open_uses_fixed_render_host_and_does_not_follow_redirects(monkeypatch):
+    calls = []
+
+    class Response:
+        status = 302
+        reason = "Found"
+        headers = {"Location": "https://example.com/steal"}
+
+        def read(self):
+            return b"redirect refused"
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            calls.append((host, port, timeout))
+
+        def request(self, method, path, body, headers):
+            calls.append((method, path, body, headers))
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            calls.append("closed")
+
+    monkeypatch.setattr(render_deploy.http.client, "HTTPSConnection", Connection)
+    request = render_deploy.urllib.request.Request("https://api.render.com/v1/services/srv/deploys")
+    request.add_header("Authorization", "Bearer secret")
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        render_deploy._open(request)
+    assert exc.value.code == 302
+    assert calls == [
+        ("api.render.com", 443, 30),
+        ("GET", "/v1/services/srv/deploys", None, {"Authorization": "Bearer secret"}),
+        "closed",
+    ]
+
+
+def test_open_returns_success_body(monkeypatch):
+    class Response:
+        status = 200
+
+        def read(self):
+            return b'{"id":"dep-api"}'
+
+    class Connection:
+        def __init__(self, host, port, timeout):
+            assert (host, port, timeout) == ("api.render.com", 443, 30)
+
+        def request(self, method, path, body, headers):
+            assert (method, path, body) == ("POST", "/v1/services/srv/deploys", b"{}")
+            assert headers["Authorization"] == "Bearer secret"
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(render_deploy.http.client, "HTTPSConnection", Connection)
+    request = render_deploy.urllib.request.Request(
+        "https://api.render.com/v1/services/srv/deploys", data=b"{}", method="POST"
+    )
+    request.add_header("Authorization", "Bearer secret")
+    assert render_deploy._open(request) == '{"id":"dep-api"}'
+
+
 def sequence(monkeypatch, values):
     calls = []
     iterator = iter(values)
