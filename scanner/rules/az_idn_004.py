@@ -3,6 +3,8 @@
 import logging
 from typing import Any, Dict, List
 
+from scanner.rules._identity_common import graph_collection
+
 RULE_ID = "AZ-IDN-004"
 RULE_NAME = "No Privileged Identity Management for Admin Roles"
 SEVERITY = "HIGH"
@@ -43,36 +45,30 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
 
     try:
-        import requests
-
         # Fetch token once and reuse headers for both API calls
         token = azure_client.credential.get_token("https://graph.microsoft.com/.default")
         headers = {"Authorization": f"Bearer {token.token}"}
 
         # Step 1 — Get all role definitions
-        response = requests.get(
+        role_definitions = graph_collection(
             "https://graph.microsoft.com/v1.0/roleManagement/directory/roleDefinitions",
             headers=headers,
-            timeout=30,
+            required_fields=("id", "displayName"),
         )
-        response.raise_for_status()
-        role_definitions = response.json().get("value", [])
 
         # Step 2 — Get all PIM eligible role assignments
-        response = requests.get(
+        eligible_schedules = graph_collection(
             "https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilitySchedules",
             headers=headers,
-            timeout=30,
+            required_fields=("roleDefinitionId",),
         )
-        response.raise_for_status()
-        eligible_schedules = response.json().get("value", [])
 
     except Exception as exc:
         logger.error("AZ-IDN-004: Failed to fetch data from Graph API: %s", exc)
         logger.warning(
             "AZ-IDN-004: Ensure the service principal has RoleManagement.Read.Directory permission on Microsoft Graph."
         )
-        return findings
+        raise RuntimeError("AZ-IDN-004: Graph inventory unavailable") from exc
 
     # Build set of role definition IDs that have PIM eligible assignments
     pim_protected_role_ids = {schedule.get("roleDefinitionId", "") for schedule in eligible_schedules}
