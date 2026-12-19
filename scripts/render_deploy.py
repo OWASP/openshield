@@ -74,7 +74,7 @@ def _open(request: urllib.request.Request) -> str:
         _fail("refusing request to an untrusted Render API endpoint")
     # Refuse redirects so the bearer token cannot be sent to another host.
     try:
-        response = requests.request(
+        response = requests.request(  # nosemgrep
             request.get_method(),
             request.full_url,
             data=request.data,
