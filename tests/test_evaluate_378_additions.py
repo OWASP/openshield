@@ -220,6 +220,17 @@ def test_dl_002_evaluate_paths():
     assert _statuses(az_dl_002.evaluate(_Client(ports=[_port(_link(), bandwidth=None)]), SUB)) == [
         (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES)
     ]
+    # Missing link inventory on a high-speed port is UNKNOWN, not NA.
+    assert _statuses(az_dl_002.evaluate(_Client(ports=[_port(None)]), SUB)) == [
+        (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES)
+    ]
+    # MACsec configured but cipher blank/missing is UNKNOWN; known non-XPN FAILs above.
+    for blank in ("", "  ", None):
+        link = _link()
+        link.mac_sec_config = SimpleNamespace(cipher=blank)
+        assert _statuses(az_dl_002.evaluate(_Client(ports=[_port(link)]), SUB)) == [
+            (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES)
+        ]
     assert _statuses(az_dl_002.evaluate(_Client(ports=None), SUB)) == [(EvaluationStatus.ERROR, INVENTORY_UNAVAILABLE)]
     assert _statuses(az_dl_002.evaluate(_Client(ports=[]), SUB)) == [
         (EvaluationStatus.NOT_APPLICABLE, NO_RESOURCES_FOUND)

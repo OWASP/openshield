@@ -113,13 +113,33 @@ def evaluate(azure_client: Any, subscription_id: str) -> List[RuleEvaluation]:
             continue
         if bandwidth < 40:
             continue
+        if value(port, "links") is None:
+            evaluations.append(
+                _evaluation(
+                    str(value(port, "id", "")) or subscription_scope_id(subscription_id),
+                    EvaluationStatus.UNKNOWN,
+                    reason_code=MISSING_PROPERTIES,
+                    reason="ExpressRoute Direct port was returned without its link inventory.",
+                )
+            )
+            continue
         for _, link in enabled_links(port):
             if not has_macsec(link):
                 continue
             cipher = cipher_name(link)
             resource_id, _, link_name = resource_identity(port, link)
             evidence = {"bandwidth_in_gbps": bandwidth, "cipher": cipher or "unreported", "link_name": link_name}
-            if "xpn" in cipher.lower():
+            if not cipher.strip() or cipher.strip().lower() == "none":
+                evaluations.append(
+                    _evaluation(
+                        resource_id,
+                        EvaluationStatus.UNKNOWN,
+                        reason_code=MISSING_PROPERTIES,
+                        reason="MACsec is configured but its cipher was not returned.",
+                        evidence=evidence,
+                    )
+                )
+            elif "xpn" in cipher.lower():
                 evaluations.append(_evaluation(resource_id, EvaluationStatus.PASS, evidence=evidence))
             else:
                 evaluations.append(
