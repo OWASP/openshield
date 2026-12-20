@@ -27,6 +27,9 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   current collector only returns pending, rejected and disconnected
   connections, so a subscription with only approved connections reports
   NOT_APPLICABLE rather than PASS.
+### Fixed
+
+- Follow all Microsoft Graph role-definition, role-assignment and PIM eligibility pages in AZ-IDN-004/005. Privileged guests on later pages are detected and later-page PIM eligibility no longer produces false missing-PIM findings. Failed or malformed collection pages now mark the rule failed instead of silently returning no findings; unsafe or repeated continuation links are rejected.
 
 ## [0.4.0]
 

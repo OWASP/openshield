@@ -3,6 +3,8 @@
 import logging
 from typing import Any, Dict, List
 
+from scanner.rules._identity_common import graph_collection
+
 RULE_ID = "AZ-IDN-005"
 RULE_NAME = "Guest User with High Privilege Role in Entra ID"
 SEVERITY = "HIGH"
@@ -45,35 +47,28 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
         token = azure_client.credential.get_token("https://graph.microsoft.com/.default")
         headers = {"Authorization": f"Bearer {token.token}"}
 
-        response = requests.get(
+        roles = graph_collection(
             "https://graph.microsoft.com/v1.0/roleManagement/directory/roleDefinitions",
             headers=headers,
-            timeout=30,
+            required_fields=("id", "displayName"),
         )
-        response.raise_for_status()
-        role_definitions = {
-            r["id"]: r["displayName"]
-            for r in response.json().get("value", [])
-            if r.get("displayName") in HIGH_RISK_ROLES
-        }
+        role_definitions = {r["id"]: r["displayName"] for r in roles if r.get("displayName") in HIGH_RISK_ROLES}
 
         if not role_definitions:
             return findings
 
-        response = requests.get(
+        assignments = graph_collection(
             "https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignments",
             headers=headers,
-            timeout=30,
+            required_fields=("id", "roleDefinitionId", "principalId"),
         )
-        response.raise_for_status()
-        assignments = response.json().get("value", [])
 
     except Exception as exc:
         logger.error("AZ-IDN-005: Failed to fetch data from Graph API: %s", exc)
         logger.warning(
             "AZ-IDN-005: Ensure the service principal has RoleManagement.Read.Directory permission on Microsoft Graph."
         )
-        return findings
+        raise RuntimeError("AZ-IDN-005: Graph inventory unavailable") from exc
 
     for assignment in assignments:
         role_def_id = assignment.get("roleDefinitionId", "")

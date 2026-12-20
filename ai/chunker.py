@@ -33,14 +33,25 @@ def chunk_documents(documents, chunk_size=DEFAULT_CHUNK_SIZE, chunk_overlap=DEFA
 
 
 def _split_text(text, chunk_size, chunk_overlap):
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be greater than 0")
+    if chunk_overlap < 0:
+        raise ValueError("chunk_overlap must be non-negative")
+    if chunk_overlap >= chunk_size:
+        raise ValueError("chunk_overlap must be less than chunk_size")
+
     if len(text) <= chunk_size:
-        return [text]
+        stripped = text.strip()
+        return [stripped] if stripped else []
+
     chunks = []
     start = 0
     while start < len(text):
         end = start + chunk_size
         if end >= len(text):
-            chunks.append(text[start:].strip())
+            chunk = text[start:].strip()
+            if chunk:
+                chunks.append(chunk)
             break
         split_pos = text.rfind("\n", start, end)
         if split_pos == -1 or split_pos <= start + chunk_overlap:

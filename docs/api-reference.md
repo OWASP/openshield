@@ -648,7 +648,7 @@ Not found response:
 
 ## AI endpoints
 
-`POST /api/ai/summary`, `/api/ai/insights`, `/api/ai/prioritise`, `/api/ai/ask` and `/api/ai/threat-simulation` send scan findings to the caller's chosen LLM provider. Every request carries `provider` (`anthropic`, `groq` or `gemini`) and `api_key`; `model` is optional, and `/ask` and `/insights` also accept `question`.
+`POST /api/ai/summary`, `/api/ai/insights`, `/api/ai/prioritise`, `/api/ai/ask` and `/api/ai/threat-simulation` send scan findings to the caller's chosen LLM provider. Every request carries `provider` (`anthropic`, `openai`, `xai`, `groq` or `gemini`) and `api_key`; `model` is optional, and `/ask` and `/insights` also accept `question`. These requests send scan findings to whichever third-party provider the caller selects, so choose one your data policy allows. `xai` and `groq` are available on these routes only; the tool-using agent (`/api/agent/*`) supports `azure_openai`, `openai` and `anthropic`.
 
 ### Evidence
 
