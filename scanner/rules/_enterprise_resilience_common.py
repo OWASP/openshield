@@ -111,7 +111,9 @@ def _verdict(
     return _evaluation(module, item, resource_type, EvaluationStatus.PASS, evidence=evidence)
 
 
-def evaluate_functions(client: Any, module: Any, subscription_id: str, field: str, unsafe: Any) -> List[RuleEvaluation]:
+def evaluate_functions(
+    client: Any, module: Any, subscription_id: str, field: str, unsafe: Any, recognized: Any = None
+) -> List[RuleEvaluation]:
     """Report a status for every Function App, judging one posture field."""
     rule_id = _value(module, "RULE_ID")
     apps = client.get_function_app_security_posture()
@@ -133,6 +135,17 @@ def evaluate_functions(client: Any, module: Any, subscription_id: str, field: st
                     app,
                     FUNCTION_TYPE,
                     f"{field} was not returned for Function App {app.get('name')}.",
+                    evidence,
+                )
+            )
+            continue
+        if recognized is not None and not recognized(value):
+            evaluations.append(
+                _unknown(
+                    module,
+                    app,
+                    FUNCTION_TYPE,
+                    f"{field} value {value!r} is not a recognized value for Function App {app.get('name')}.",
                     evidence,
                 )
             )

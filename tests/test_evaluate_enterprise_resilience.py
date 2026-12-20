@@ -109,6 +109,22 @@ def test_function_inventory_paths(rule, field, good, bad):
     assert rule.scan(_client(getter, []), SUB) == []
 
 
+def test_func_002_tls_recognition_paths():
+    getter = "get_function_app_security_posture"
+    apps = [
+        _app("blank", min_tls_version=""),
+        _app("odd", min_tls_version="latest"),
+        _app("weak", min_tls_version="1.1"),
+        _app("secure", min_tls_version="1.3"),
+    ]
+    assert _statuses(az_func_002.evaluate(_client(getter, apps), SUB)) == [
+        (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES),
+        (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES),
+        (EvaluationStatus.FAIL, None),
+        (EvaluationStatus.PASS, None),
+    ]
+
+
 # ── AZ-PE-001..005 ───────────────────────────────────────────────────────────
 
 

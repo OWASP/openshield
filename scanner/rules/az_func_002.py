@@ -19,5 +19,10 @@ def scan(azure_client, subscription_id):
 
 def evaluate(azure_client, subscription_id):
     return evaluate_functions(
-        azure_client, globals(), subscription_id, "min_tls_version", lambda v: str(v) in {"1.0", "1.1"}
+        azure_client,
+        globals(),
+        subscription_id,
+        "min_tls_version",
+        lambda v: str(v).strip() in {"1.0", "1.1"},
+        recognized=lambda v: str(v).strip() in {"1.0", "1.1", "1.2", "1.3"},
     )
