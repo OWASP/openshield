@@ -224,10 +224,12 @@ def create_app() -> Flask:
             return None
         if request.path in _ALWAYS_PUBLIC:
             return None
-        if public_demo and request.method == "GET":
+        auth = request.headers.get("Authorization", "")
+        # Anonymous demo reads only. A supplied token is always verified, so a
+        # signed-in caller keeps their own scope and sees an expired session.
+        if public_demo and request.method == "GET" and not auth:
             return None
 
-        auth = request.headers.get("Authorization", "")
         if len(auth) > _MAX_AUTHORIZATION_HEADER_LENGTH or not auth.startswith("Bearer "):
             return jsonify(
                 {
@@ -274,6 +276,7 @@ def create_app() -> Flask:
     from api.routes.resources import resources_bp
     from api.routes.scans import scans_bp
     from api.routes.score import score_bp
+    from api.routes.workspace import workspace_bp
 
     app.register_blueprint(agent_bp)
     app.register_blueprint(ai_bp)
@@ -288,6 +291,7 @@ def create_app() -> Flask:
     app.register_blueprint(resources_bp)
     app.register_blueprint(scans_bp)
     app.register_blueprint(score_bp)
+    app.register_blueprint(workspace_bp)
 
     # ------------------------------------------------------------------ #
     # Routes (public)                                                      #

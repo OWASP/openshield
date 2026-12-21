@@ -49,7 +49,7 @@ def test_get_findings_uses_completed_status_not_total_findings():
     with patch.object(db, "_get_conn", return_value=conn):
         db.get_findings()
 
-    executed_sql = conn.cursor.return_value.execute.call_args[0][0]
+    executed_sql = conn.cursor.return_value.execute.call_args_list[0][0][0]
     assert "status = 'completed'" in executed_sql
     assert "total_findings" not in executed_sql
 
@@ -381,7 +381,7 @@ def test_get_score_without_subscription_id_is_unscoped():
 
     call = conn.cursor.return_value.execute.call_args
     assert "subscription_id = %s" not in call[0][0]
-    assert len(call[0]) == 1
+    assert call[0][1] == ()
 
 
 def test_get_score_ignores_a_stray_subscription_id_attribute():
@@ -439,7 +439,7 @@ def test_get_cve_summary_without_subscription_id_is_unscoped():
 
     call = conn.cursor.return_value.execute.call_args
     assert "subscription_id = %s" not in call[0][0]
-    assert len(call[0]) == 1
+    assert call[0][1] == ()
 
 
 def test_get_cve_summary_ignores_a_stray_subscription_id_attribute():

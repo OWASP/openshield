@@ -31,6 +31,20 @@ logger = logging.getLogger(__name__)
 # worker_heartbeats bounded. Must stay far above any heartbeat interval.
 DEFAULT_WORKER_HEARTBEAT_RETENTION_SECONDS = 7 * 24 * 60 * 60
 
+FINDINGS_PAGE_LIMIT = 1000
+
+
+def account_predicate(accounts: Optional[List[str]], scan: str = "") -> tuple[str, tuple]:
+    """Return a SQL condition limiting ``scans`` rows to account references.
+
+    ``None`` means unrestricted. An empty list matches nothing. ``scan`` is the
+    table alias, always a literal from this repository.
+    """
+    if accounts is None:
+        return "", ()
+    column = f"{scan}." if scan else ""
+    return f" AND ({column}provider || ':' || LOWER({column}subscription_id)) = ANY(%s)", (list(accounts),)
+
 
 class LostLease(RuntimeError):
     """Raised when a worker no longer owns the scan it is trying to update."""
@@ -631,7 +645,9 @@ class DatabaseManager:
     # Read                                                                  #
     # ------------------------------------------------------------------ #
 
-    def get_findings(self, filters: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    def get_findings(
+        self, filters: Optional[Dict[str, Any]] = None, accounts: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
         """Return findings, optionally filtered by severity, category, or rule_id."""
         filters = filters or {}
         severity = filters.get("severity")
@@ -641,18 +657,22 @@ class DatabaseManager:
         scan_id = filters.get("scan_id")
 
         sql = """
-            SELECT * FROM findings
-            WHERE (%s IS NULL OR severity = %s)
-              AND (%s IS NULL OR LOWER(category) = LOWER(%s))
-              AND (%s IS NULL OR rule_id = %s)
-              AND scan_id = COALESCE(
-                  %s,
-                  (SELECT scan_id FROM scans WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1)
-              )
-            ORDER BY detected_at DESC
-            LIMIT 1000
+            SELECT f.*, s.provider, s.subscription_id
+            FROM findings f JOIN scans s ON s.scan_id = f.scan_id
+            WHERE (%s IS NULL OR f.severity = %s)
+              AND (%s IS NULL OR LOWER(f.category) = LOWER(%s))
+              AND (%s IS NULL OR f.rule_id = %s)
         """
-        params = (severity, severity, category, category, rule_id, rule_id, scan_id)
+        params: tuple = (severity, severity, category, category, rule_id, rule_id)
+        predicate, scope = account_predicate(accounts, "s")
+        if scan_id:
+            sql += " AND f.scan_id = %s" + predicate
+            params += (scan_id, *scope)
+        else:
+            latest = [str(scan["scan_id"]) for scan in self.get_latest_completed_scans(accounts)]
+            sql += " AND f.scan_id = ANY(%s::uuid[])"
+            params += (latest,)
+        sql += f" ORDER BY f.detected_at DESC LIMIT {FINDINGS_PAGE_LIMIT}"
 
         conn = self._get_conn()
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
@@ -665,25 +685,59 @@ class DatabaseManager:
             cur.execute("SELECT * FROM findings WHERE scan_id = %s ORDER BY id", (scan_id,))
             return [dict(row) for row in cur.fetchall()]
 
-    def get_finding_by_id(self, finding_id: int) -> Optional[Dict[str, Any]]:
-        """Return a single finding by its integer primary key."""
-        conn = self._get_conn()
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT * FROM findings WHERE id = %s", (finding_id,))
-            row = cur.fetchone()
-            return dict(row) if row else None
-
-    def get_latest_completed_scan(self) -> Optional[Dict[str, Any]]:
-        """Return the most recently started completed scan."""
+    def get_finding_by_id(self, finding_id: int, accounts: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+        """Return one finding, or None when it is absent or outside ``accounts``."""
+        predicate, scope = account_predicate(accounts, "s")
         conn = self._get_conn()
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
-                """
+                "SELECT f.*, s.provider, s.subscription_id "
+                "FROM findings f JOIN scans s ON s.scan_id = f.scan_id "
+                "WHERE f.id = %s" + predicate,
+                (finding_id, *scope),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def get_latest_completed_scans(
+        self, accounts: Optional[List[str]] = None, per_account: int = 1
+    ) -> List[Dict[str, Any]]:
+        """Return each account's newest completed scans, newest first.
+
+        A completed scan counts even when it found nothing, so remediated
+        findings leave the current posture instead of lingering from an older scan.
+        """
+        predicate, scope = account_predicate(accounts)
+        with self._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                f"""
+                SELECT scan_id, provider, subscription_id, started_at, completed_at
+                FROM (
+                    SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY provider, LOWER(subscription_id) ORDER BY started_at DESC
+                    ) AS position
+                    FROM scans WHERE status = 'completed'{predicate}
+                ) AS ranked
+                WHERE position <= %s
+                ORDER BY started_at DESC
+                """,  # nosec B608 - predicate is a fixed fragment
+                (*scope, per_account),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+    def get_latest_completed_scan(self, accounts: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+        """Return the most recently started completed scan."""
+        predicate, scope = account_predicate(accounts)
+        conn = self._get_conn()
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                f"""
                 SELECT * FROM scans
-                WHERE status = 'completed'
+                WHERE status = 'completed'{predicate}
                 ORDER BY started_at DESC
                 LIMIT 1
-                """
+                """,  # nosec B608 - predicate is a fixed fragment
+                scope,
             )
             row = cur.fetchone()
             return dict(row) if row else None
@@ -1417,7 +1471,7 @@ class DatabaseManager:
                     WHERE scan_id = (
                         SELECT scan_id
                         FROM scans
-                        WHERE status = 'pending'
+                        WHERE status = 'pending' AND provider = 'azure'
                           AND (%s IS NULL OR scan_id = %s::uuid)
                         ORDER BY started_at ASC
                         FOR UPDATE SKIP LOCKED
@@ -1542,11 +1596,12 @@ class DatabaseManager:
             cur.execute("SELECT * FROM scans WHERE status = 'pending' ORDER BY started_at ASC")
             return [dict(row) for row in cur.fetchall()]
 
-    def get_scan(self, scan_id: str) -> Optional[Dict[str, Any]]:
-        """Return a single scan record by its UUID."""
+    def get_scan(self, scan_id: str, accounts: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+        """Return one scan, or None when it is absent or outside ``accounts``."""
+        predicate, scope = account_predicate(accounts)
         conn = self._get_conn()
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT * FROM scans WHERE scan_id = %s", (scan_id,))
+            cur.execute("SELECT * FROM scans WHERE scan_id = %s" + predicate, (scan_id, *scope))
             row = cur.fetchone()
             return dict(row) if row else None
 
@@ -1560,11 +1615,12 @@ class DatabaseManager:
             )
             return [dict(row) for row in cur.fetchall()]
 
-    def get_scans(self) -> List[Dict[str, Any]]:
-        """Return all scan records ordered by most recent first."""
+    def get_scans(self, accounts: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """Return the 100 most recent scans, newest first."""
+        predicate, scope = account_predicate(accounts)
         conn = self._get_conn()
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT * FROM scans ORDER BY started_at DESC LIMIT 100")
+            cur.execute(f"SELECT * FROM scans WHERE TRUE{predicate} ORDER BY started_at DESC LIMIT 100", scope)  # nosec B608
             return [dict(row) for row in cur.fetchall()]
 
     def record_worker_heartbeat(
@@ -1614,6 +1670,47 @@ class DatabaseManager:
         except Exception:
             self.rollback(conn)
             raise
+
+    def get_account_status(self, accounts: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+        """Return each account's newest scan of any status, and when one last completed."""
+        predicate, scope = account_predicate(accounts)
+        with self._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                f"""
+                SELECT DISTINCT ON (provider, LOWER(subscription_id))
+                    provider, subscription_id, scan_id, status, error_message, started_at,
+                    MAX(completed_at) FILTER (WHERE status = 'completed') OVER (
+                        PARTITION BY provider, LOWER(subscription_id)
+                    ) AS last_completed_at
+                FROM scans WHERE TRUE{predicate}
+                ORDER BY provider, LOWER(subscription_id), started_at DESC
+                """,  # nosec B608 - predicate is a fixed fragment
+                scope,
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+    def get_scan_worker_status(self, stale_seconds: int) -> Dict[str, Any]:
+        """Report scan worker liveness.
+
+        A worker does not poll while it scans, so a live lease also counts.
+        """
+        with self._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT
+                    (SELECT MAX(last_seen_at) FROM worker_heartbeats WHERE worker_type = 'scan') AS last_seen_at,
+                    EXISTS (
+                        SELECT 1 FROM worker_heartbeats WHERE worker_type = 'scan'
+                          AND last_seen_at > CURRENT_TIMESTAMP - (%s * INTERVAL '1 second')
+                    ) AS polling,
+                    EXISTS (
+                        SELECT 1 FROM scans WHERE status = 'running' AND lease_expires_at > CURRENT_TIMESTAMP
+                    ) AS scanning
+                """,
+                (stale_seconds,),
+            )
+            row = cur.fetchone()
+        return {"available": row["polling"] or row["scanning"], "last_seen_at": row["last_seen_at"]}
 
     def get_operational_metrics(self) -> Dict[str, Any]:
         """Return bounded aggregates used by the public Prometheus endpoint."""
@@ -1693,7 +1790,7 @@ class DatabaseManager:
     # Scoring                                                               #
     # ------------------------------------------------------------------ #
 
-    def get_score(self, subscription_id: Optional[str] = None) -> Dict[str, Any]:
+    def get_score(self, subscription_id: Optional[str] = None, accounts: Optional[List[str]] = None) -> Dict[str, Any]:
         """Return a 0-100 security posture score based on the latest scan's findings.
 
         Scoped to the most recent scan so historical findings from older scans
@@ -1733,7 +1830,12 @@ class DatabaseManager:
                     (subscription_id,),
                 )
             else:
-                cur.execute("SELECT scan_id FROM scans WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1")
+                predicate, scope = account_predicate(accounts)
+                cur.execute(
+                    f"SELECT scan_id FROM scans WHERE status = 'completed'{predicate} "  # nosec B608
+                    "ORDER BY started_at DESC LIMIT 1",
+                    scope,
+                )
             latest_scan = cur.fetchone()
 
             if latest_scan is None:
@@ -1751,7 +1853,9 @@ class DatabaseManager:
         score = score_counts({severity: count for severity, count in rows})
         return {"status": "OK", "score": score, "max_score": 100}
 
-    def get_cve_summary(self, subscription_id: Optional[str] = None) -> Dict[str, Any]:
+    def get_cve_summary(
+        self, subscription_id: Optional[str] = None, accounts: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
         """Return high-level summary of CVE findings for the dashboard.
 
         The "latest completed scan" lookup is a separate query from the
@@ -1777,7 +1881,12 @@ class DatabaseManager:
                     (subscription_id,),
                 )
             else:
-                cur.execute("SELECT scan_id FROM scans WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1")
+                predicate, scope = account_predicate(accounts)
+                cur.execute(
+                    f"SELECT scan_id FROM scans WHERE status = 'completed'{predicate} "  # nosec B608
+                    "ORDER BY started_at DESC LIMIT 1",
+                    scope,
+                )
             latest_scan = cur.fetchone()
 
             row = None
@@ -1819,7 +1928,9 @@ class DatabaseManager:
             "critical_cve_count": row[5],
         }
 
-    def get_compliance_score(self, framework: str, subscription_id: Optional[str] = None) -> Dict[str, Any]:
+    def get_compliance_score(
+        self, framework: str, subscription_id: Optional[str] = None, accounts: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
         """Return technical-evidence coverage against a compliance framework mapping pack.
 
         This reports coverage from the most recent completed scan, not a
@@ -1878,9 +1989,11 @@ class DatabaseManager:
                     (subscription_id,),
                 )
             else:
+                predicate, scope = account_predicate(accounts)
                 cur.execute(
                     "SELECT scan_id, compliance_mapping_snapshot FROM scans "
-                    "WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1"
+                    f"WHERE status = 'completed'{predicate} ORDER BY started_at DESC LIMIT 1",  # nosec B608
+                    scope,
                 )
             latest_scan = cur.fetchone()
 

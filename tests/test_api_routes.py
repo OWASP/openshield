@@ -116,7 +116,7 @@ class TestComplianceRoute:
             resp = client.get(f"/api/compliance/{framework}", headers=auth_headers)
         assert resp.status_code == 200
         # The route must forward the validated framework verbatim to the DB layer.
-        db.get_compliance_score.assert_called_once_with(framework, subscription_id=None)
+        db.get_compliance_score.assert_called_once_with(framework, accounts=None)
         data = resp.get_json()
         assert data["framework"] == framework
         for key in ("total_controls", "passed", "failed", "score_percent", "controls"):
@@ -164,18 +164,16 @@ class TestComplianceRoute:
 # ---------------------------------------------------------------------------
 
 
+def _scan_row(**overrides):
+    return {"provider": "azure", "subscription_id": "sub", "completed_at": None, **overrides}
+
+
 class TestDriftRoute:
     """Tests for GET /api/drift."""
 
     def _make_drift_db(self, scans=None):
         db = MagicMock()
-        mock_conn = MagicMock()
-        mock_cursor = MagicMock()
-        mock_cursor.__enter__ = MagicMock(return_value=mock_cursor)
-        mock_cursor.__exit__ = MagicMock(return_value=False)
-        mock_cursor.fetchall.return_value = scans or []
-        mock_conn.cursor.return_value = mock_cursor
-        db._get_conn.return_value = mock_conn
+        db.get_latest_completed_scans.return_value = [_scan_row(**scan) for scan in scans or []]
         return db
 
     def test_drift_returns_200_with_no_scans(self, client, auth_headers):
@@ -246,15 +244,10 @@ class TestDriftRoute:
         ]
         db = MagicMock()
         mock_conn = MagicMock()
-        c1 = MagicMock()
-        c1.__enter__ = MagicMock(return_value=c1)
-        c1.__exit__ = MagicMock(return_value=False)
-        c1.fetchall.return_value = scans
-        c2 = MagicMock()
-        c2.__enter__ = MagicMock(return_value=c2)
-        c2.__exit__ = MagicMock(return_value=False)
-        c2.fetchall.return_value = findings_rows
-        mock_conn.cursor.side_effect = [c1, c2]
+        db.get_latest_completed_scans.return_value = [_scan_row(**scan) for scan in scans]
+        cursor = mock_conn.cursor.return_value.__enter__.return_value
+        account = {"id": 1, "provider": "azure", "subscription_id": "sub"}
+        cursor.fetchall.return_value = [{**account, **row} for row in findings_rows]
         db._get_conn.return_value = mock_conn
 
         with patch("api.routes.drift._get_db", return_value=db):
@@ -285,15 +278,16 @@ class TestResourcesRoute:
     """Tests for GET /api/resources."""
 
     def _make_resources_db(self, fetchone=None, rows=None):
-        """Mock DB where fetchone() is the latest scan and fetchall() returns resources."""
+        """Mock DB where fetchone is the latest scan and fetchall() returns resources."""
         db = MagicMock()
+        db.get_latest_completed_scans.return_value = [_scan_row(**fetchone)] if fetchone else []
+        account = {"provider": "azure", "subscription_id": "s", "finding_count": 1}
+        rows = [{**account, **row} for row in rows or []]
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
         mock_cursor.__enter__ = MagicMock(return_value=mock_cursor)
         mock_cursor.__exit__ = MagicMock(return_value=False)
-        # fetchone returns latest scan — None means no scan found
-        mock_cursor.fetchone.return_value = fetchone
-        mock_cursor.fetchall.return_value = rows or []
+        mock_cursor.fetchall.return_value = rows
         # cursor_factory kwarg is ignored by MagicMock — always returns same cursor
         mock_conn.cursor.return_value = mock_cursor
         db._get_conn.return_value = mock_conn

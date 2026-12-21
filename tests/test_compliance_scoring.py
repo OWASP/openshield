@@ -1172,7 +1172,7 @@ def test_get_compliance_score_without_subscription_id_is_unfiltered(tmp_path, mo
     call_args = conn.cursor.return_value.execute.call_args[0]
     executed_sql = call_args[0]
     assert "subscription_id" not in executed_sql
-    assert len(call_args) == 1  # no params tuple - the query has no placeholders
+    assert call_args[1] == ()  # the query has no placeholders
 
 
 def test_route_passes_subscription_id_query_param_to_get_compliance_score(client, auth_headers):
@@ -1184,7 +1184,7 @@ def test_route_passes_subscription_id_query_param_to_get_compliance_score(client
         )
 
     assert resp.status_code == 200
-    db.get_compliance_score.assert_called_once_with("cis", subscription_id="11111111-1111-1111-1111-111111111111")
+    db.get_compliance_score.assert_called_once_with("cis", accounts=["azure:11111111-1111-1111-1111-111111111111"])
 
 
 def test_route_falls_back_to_env_subscription_id(client, auth_headers, monkeypatch):
@@ -1195,7 +1195,7 @@ def test_route_falls_back_to_env_subscription_id(client, auth_headers, monkeypat
         resp = client.get("/api/compliance/cis", headers=auth_headers)
 
     assert resp.status_code == 200
-    db.get_compliance_score.assert_called_once_with("cis", subscription_id="22222222-2222-2222-2222-222222222222")
+    db.get_compliance_score.assert_called_once_with("cis", accounts=["azure:22222222-2222-2222-2222-222222222222"])
 
 
 def test_get_compliance_score_never_returns_another_subscriptions_scan(tmp_path, monkeypatch):

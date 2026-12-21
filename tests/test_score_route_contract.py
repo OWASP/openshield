@@ -58,7 +58,7 @@ def test_route_passes_subscription_id_through_to_the_model(client, auth_headers,
         resp = client.get(f"/api/score?subscription_id={sub}", headers=auth_headers)
 
     assert resp.status_code == 200
-    db.get_score.assert_called_once_with(subscription_id=sub)
+    db.get_score.assert_called_once_with(accounts=[f"azure:{sub}"])
 
 
 def test_route_falls_back_to_the_configured_default_subscription(client, auth_headers, monkeypatch):
@@ -72,7 +72,7 @@ def test_route_falls_back_to_the_configured_default_subscription(client, auth_he
         resp = client.get("/api/score", headers=auth_headers)
 
     assert resp.status_code == 200
-    db.get_score.assert_called_once_with(subscription_id=sub)
+    db.get_score.assert_called_once_with(accounts=[f"azure:{sub}"])
 
 
 def test_route_rejects_a_malformed_subscription_id(client, auth_headers, monkeypatch):
@@ -98,7 +98,7 @@ def test_cve_summary_route_passes_subscription_id_through_to_the_model(client, a
         resp = client.get(f"/api/score/cve-summary?subscription_id={sub}", headers=auth_headers)
 
     assert resp.status_code == 200
-    db.get_cve_summary.assert_called_once_with(subscription_id=sub)
+    db.get_cve_summary.assert_called_once_with(accounts=[f"azure:{sub}"])
 
 
 def test_cve_summary_route_falls_back_to_the_configured_default_subscription(client, auth_headers, monkeypatch):
@@ -112,7 +112,7 @@ def test_cve_summary_route_falls_back_to_the_configured_default_subscription(cli
         resp = client.get("/api/score/cve-summary", headers=auth_headers)
 
     assert resp.status_code == 200
-    db.get_cve_summary.assert_called_once_with(subscription_id=sub)
+    db.get_cve_summary.assert_called_once_with(accounts=[f"azure:{sub}"])
 
 
 def test_cve_summary_route_rejects_a_malformed_subscription_id(client, auth_headers, monkeypatch):

@@ -146,8 +146,8 @@ def test_scan_id_loads_findings_from_the_database(mock_gc, _ctx, client, auth_he
     with patch("api.routes.ai._get_db", return_value=db):
         resp = _post(client, "/api/ai/summary", _body(scan_id=SCAN_ID), auth_headers)
     assert resp.status_code == 200
-    db.get_scan.assert_called_once_with(SCAN_ID)
-    db.get_findings.assert_called_once_with({"scan_id": SCAN_ID})
+    db.get_scan.assert_called_once_with(SCAN_ID, accounts=None)
+    db.get_findings.assert_called_once_with({"scan_id": SCAN_ID}, accounts=None)
     evidence = resp.get_json()["evidence"]
     assert evidence == {
         "source": "scan",

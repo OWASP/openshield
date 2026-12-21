@@ -5,6 +5,7 @@ import os
 import uuid
 from flask import Blueprint, g, jsonify, request
 
+from api.access import AccountForbidden, allowed_accounts, forbidden_account, is_allowed, requested_accounts
 from api.models.finding import DatabaseManager, ScanQuotaExceeded
 from api.validation import (
     VALIDATION_ERROR_MESSAGE,
@@ -13,11 +14,11 @@ from api.validation import (
     require_json_object,
     uuid_string,
 )
+from openshield.accounts import AZURE
 
 scans_bp = Blueprint("scans", __name__)
 logger = logging.getLogger(__name__)
 
-_AUTHORIZED_SUBSCRIPTIONS_ENV = "OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS"
 _MAX_SCANS_PER_HOUR_ENV = "OPENSHIELD_MAX_SCANS_PER_SUBSCRIPTION_PER_HOUR"
 
 
@@ -35,11 +36,9 @@ def _subscription_is_authorized(subscription_id: str) -> bool:
     Left unset (the default), every subscription_id is accepted - identical
     to today's behavior, so existing single-operator deployments aren't
     broken by this change. api.app's startup check warns loudly when it's
-    left unset.
+    left unset. A token that names its own accounts is limited to those too.
     """
-    raw = os.environ.get(_AUTHORIZED_SUBSCRIPTIONS_ENV, "")
-    allowlist = {value.strip().lower() for value in raw.split(",") if value.strip()}
-    return not allowlist or subscription_id.lower() in allowlist
+    return is_allowed(AZURE, subscription_id)
 
 
 def _get_db() -> DatabaseManager:
@@ -65,11 +64,16 @@ def _configured_hourly_quota() -> int:
 
 @scans_bp.get("/api/scans")
 def list_scans():
-    """Return all historical scan results ordered by most recent first."""
+    """Return the caller's most recent scans, newest first."""
     try:
+        accounts = requested_accounts()
         db = _get_db()
-        result = db.get_scans()
+        result = db.get_scans(accounts=accounts)
         return jsonify(result)
+    except ValidationError:
+        return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
+    except AccountForbidden:
+        return forbidden_account()
     except Exception as exc:
         logger.error("Failed to list scans: %s", exc)
         return jsonify({"error": "Failed to retrieve scans"}), 500
@@ -81,7 +85,7 @@ def get_scan_status(scan_id):
     try:
         scan_id = uuid_string(scan_id, "scan_id")
         db = _get_db()
-        scan = db.get_scan(scan_id)
+        scan = db.get_scan(scan_id, accounts=allowed_accounts())
         if not scan:
             return jsonify({"error": "Scan not found"}), 404
         return jsonify(scan)
@@ -181,7 +185,7 @@ def enrich_scan(scan_id):
         scan_id = uuid_string(scan_id, "scan_id")
         db = _get_db()
 
-        current_scan = db.get_scan(scan_id)
+        current_scan = db.get_scan(scan_id, accounts=allowed_accounts())
 
         if not current_scan:
             return jsonify({"error": "Scan not found"}), 404
