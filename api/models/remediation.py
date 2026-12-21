@@ -47,7 +47,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tup
 
 import psycopg2.extras
 
-from api.models.finding import DatabaseManager
+from api.models.finding import DatabaseManager, account_predicate
 from scanner.evaluation import EvaluationStatus, subscription_scope_id
 
 logger = logging.getLogger(__name__)
@@ -106,6 +106,34 @@ class PlaybookUnavailable(RemediationError):
 
 class PlaybookChanged(RemediationError):
     """The playbook's contents differ from what was approved."""
+
+
+class SelfApproval(RemediationError):
+    """The reviewer submitted this action themselves."""
+
+
+class StaleFinding(RemediationError):
+    """The account's latest completed scan no longer reports the finding."""
+
+
+# True while the newest completed scan of finding ``f``'s account still reports
+# the same rule on the same resource.
+_STILL_REPORTED = """
+    EXISTS (
+        SELECT 1
+        FROM findings current
+        WHERE current.rule_id = f.rule_id
+          AND current.resource_id IS NOT DISTINCT FROM f.resource_id
+          AND current.scan_id = (
+              SELECT latest.scan_id
+              FROM scans latest
+              WHERE latest.status = 'completed' AND latest.provider = s.provider
+                AND LOWER(latest.subscription_id) = LOWER(s.subscription_id)
+              ORDER BY latest.started_at DESC
+              LIMIT 1
+          )
+    )
+"""
 
 
 def _require_actor(actor: str, role: str) -> str:
@@ -244,12 +272,13 @@ class RemediationGate:
     # Steps                                                                 #
     # ------------------------------------------------------------------ #
 
-    def propose(self, finding_id: int, proposed_by: str) -> Tuple[Dict[str, Any], str]:
+    def propose(self, finding_id: int, proposed_by: str, note: str = "") -> Tuple[Dict[str, Any], str]:
         """Record a proposal for a finding's playbook.
 
         Returns ``(action, outcome)`` where outcome is ``created`` or
         ``existing``. A finding has at most one live action, so a retried or
         concurrent proposal converges on the same row instead of duplicating it.
+        ``note`` is the submitter's reason, kept on the row and in the audit log.
         """
         proposed_by = _require_actor(proposed_by, "Proposer")
         conn = self._db._get_conn()
@@ -278,8 +307,8 @@ class RemediationGate:
                     """
                     INSERT INTO remediation_actions
                         (action_id, finding_id, playbook, playbook_sha256, resource_id, subscription_id,
-                         status, proposed_by)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'PROPOSED', %s)
+                         status, proposed_by, request_note)
+                    VALUES (%s, %s, %s, %s, %s, %s, 'PROPOSED', %s, NULLIF(%s, ''))
                     ON CONFLICT (finding_id) WHERE status = ANY(%s) DO NOTHING
                     RETURNING *
                     """,
@@ -291,6 +320,7 @@ class RemediationGate:
                         finding["resource_id"],
                         finding["subscription_id"],
                         proposed_by,
+                        note,
                         open_statuses,
                     ),
                 )
@@ -303,7 +333,7 @@ class RemediationGate:
                         proposed_by,
                         None,
                         PROPOSED,
-                        _action_detail(created),
+                        {**_action_detail(created), "note": note},
                     )
                     conn.commit()
                     return dict(created), "created"
@@ -330,10 +360,86 @@ class RemediationGate:
             actor=approved_by,
             from_statuses=(PROPOSED,),
             to_status=APPROVED,
-            assignments=", approved_by = %s, approved_at = CURRENT_TIMESTAMP",
-            params=(approved_by,),
+            assignments=", approved_by = %s, approved_at = CURRENT_TIMESTAMP, decision = 'approved', "
+            "decided_by = %s, decided_at = CURRENT_TIMESTAMP",
+            params=(approved_by, approved_by),
             detail=_action_detail,
         )
+
+    def is_reported(self, finding_id: int) -> bool:
+        """Whether the account's latest completed scan still reports a finding."""
+        with self._db._get_conn().cursor() as cur:
+            cur.execute(
+                f"SELECT {_STILL_REPORTED} FROM findings f JOIN scans s ON s.scan_id = f.scan_id "  # nosec B608
+                "WHERE f.id = %s",
+                (finding_id,),
+            )
+            row = cur.fetchone()
+        return bool(row and row[0])
+
+    def decide(
+        self, action_id: str, reviewer: str, decision: str, note: str, *, allow_self_approval: bool = False
+    ) -> Tuple[Dict[str, Any], str]:
+        """Record a reviewer's decision on an open proposal.
+
+        Returns ``(action, "recorded" | "existing")``. The status, submitter and
+        freshness conditions are part of the UPDATE, so two reviewers cannot both
+        win and a scan that completes meanwhile cannot be missed. The audit row
+        commits with it. Repeating one's own decision returns the stored one;
+        any other late decision raises :class:`InvalidTransition`.
+
+        This never executes the playbook. An approval is only a record until
+        :meth:`begin_execution`, which no route calls.
+        """
+        reviewer = _require_actor(reviewer, "Reviewer")
+        if decision not in ("approved", "rejected"):
+            raise ValueError("decision must be approved or rejected")
+
+        approving = decision == "approved"
+        extra_where, where_params = "", ()
+        if approving:
+            action = self.get_action(action_id)
+            if action is None:
+                raise RemediationNotFound(f"Remediation action {action_id} not found")
+            if action["status"] == PROPOSED:
+                if playbook_sha256(action["playbook"], self._playbook_root) != action["playbook_sha256"]:
+                    raise PlaybookChanged(f"Playbook {action['playbook']} changed after it was proposed")
+            extra_where = f"""
+                AND (%s OR a.proposed_by <> %s)
+                AND EXISTS (
+                    SELECT 1 FROM findings f JOIN scans s ON s.scan_id = f.scan_id
+                    WHERE f.id = a.finding_id AND {_STILL_REPORTED}
+                )"""
+            where_params = (allow_self_approval, reviewer)
+
+        assignments = ", decision = %s, decided_by = %s, decided_at = CURRENT_TIMESTAMP, decision_note = %s"
+        params: Tuple[Any, ...] = (decision, reviewer, note)
+        if approving:
+            assignments += ", approved_by = %s, approved_at = CURRENT_TIMESTAMP"
+            params += (reviewer,)
+        try:
+            row = self._transition(
+                action_id,
+                event=decision,
+                actor=reviewer,
+                from_statuses=(PROPOSED,),
+                to_status=APPROVED if approving else REJECTED,
+                assignments=assignments,
+                params=params,
+                extra_where=extra_where,
+                where_params=where_params,
+                detail=lambda action: {**_action_detail(action), "note": note},
+            )
+            return row, "recorded"
+        except InvalidTransition as conflict:
+            current = self.get_action(action_id)
+            if current["decision"] == decision and current["decided_by"] == reviewer:
+                return current, "existing"
+            if current["status"] == PROPOSED:
+                if current["proposed_by"] == reviewer and not allow_self_approval:
+                    raise SelfApproval("The submitter cannot approve their own request") from conflict
+                raise StaleFinding("The latest completed scan no longer reports this finding") from conflict
+            raise
 
     def reject(self, action_id: str, rejected_by: str, reason: str = "") -> Dict[str, Any]:
         """Close an action without executing it, or after a failed attempt."""
@@ -344,6 +450,9 @@ class RemediationGate:
             actor=rejected_by,
             from_statuses=_REJECTABLE,
             to_status=REJECTED,
+            assignments=", decision = 'rejected', decided_by = %s, decided_at = CURRENT_TIMESTAMP, "
+            "decision_note = NULLIF(%s, '')",
+            params=(rejected_by, reason),
             detail={"reason": reason},
         )
 
@@ -539,6 +648,68 @@ class RemediationGate:
         except Exception:
             self._db.rollback(conn)
             raise
+
+    def list_reviews(
+        self,
+        accounts: Optional[List[str]],
+        *,
+        action_id: Optional[str] = None,
+        finding_id: Optional[int] = None,
+        status: Optional[str] = None,
+        limit: int = 200,
+    ) -> List[Dict[str, Any]]:
+        """Return reviews with the finding each one concerns, newest first."""
+        predicate, scope = account_predicate(accounts, "s")
+        with self._db._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                f"""
+                SELECT a.*, s.provider, f.scan_id, f.rule_id, f.rule_name, f.severity,
+                       f.resource_name, f.resource_type
+                FROM remediation_actions a
+                JOIN findings f ON f.id = a.finding_id
+                JOIN scans s ON s.scan_id = f.scan_id
+                WHERE (%s IS NULL OR a.action_id = %s::uuid)
+                  AND (%s IS NULL OR a.finding_id = %s)
+                  AND (%s IS NULL OR a.status = %s){predicate}
+                ORDER BY a.created_at DESC
+                LIMIT %s
+                """,  # nosec B608 - predicate is a fixed fragment
+                (action_id, action_id, finding_id, finding_id, status, status, *scope, limit),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+    def list_activity(self, accounts: Optional[List[str]], limit: int = 200) -> List[Dict[str, Any]]:
+        """Return recorded scan and review events, newest first."""
+        predicate, scope = account_predicate(accounts, "s")
+        with self._db._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                f"""
+                SELECT * FROM (
+                    SELECT 'scan-requested-' || s.scan_id AS id, s.started_at AS time, 'Scan' AS type,
+                           'requested' AS event, NULL AS actor, s.provider, s.subscription_id,
+                           s.scan_id::text AS scan_id, NULL::integer AS finding_id, NULL AS action_id
+                    FROM scans s WHERE TRUE{predicate}
+                    UNION ALL
+                    SELECT 'scan-' || s.status || '-' || s.scan_id,
+                           COALESCE(s.completed_at, s.last_heartbeat_at, s.started_at), 'Scan',
+                           s.status, NULL, s.provider, s.subscription_id, s.scan_id::text, NULL, NULL
+                    FROM scans s WHERE s.status IN ('completed', 'failed'){predicate}
+                    UNION ALL
+                    SELECT 'review-' || log.audit_id, log.occurred_at, 'Review',
+                           log.event, log.actor, s.provider, s.subscription_id, s.scan_id::text,
+                           a.finding_id, a.action_id::text
+                    FROM remediation_audit_log log
+                    JOIN remediation_actions a ON a.action_id = log.action_id
+                    JOIN findings f ON f.id = a.finding_id
+                    JOIN scans s ON s.scan_id = f.scan_id
+                    WHERE TRUE{predicate}
+                ) AS events
+                ORDER BY time DESC
+                LIMIT %s
+                """,  # nosec B608 - predicate is a fixed fragment
+                (*scope, *scope, *scope, limit),
+            )
+            return [dict(row) for row in cur.fetchall()]
 
     def get_audit_trail(self, action_id: str) -> List[Dict[str, Any]]:
         """Return every recorded step for an action, oldest first."""
