@@ -157,6 +157,8 @@ function normalizeScore(raw) {
 function normalizeFinding(f) {
   return {
     id:               f.id,
+    scanId:           f.scan_id ?? f.scanId,
+    status:           f.state ?? f.status,
     ruleId:           f.rule_id          || f.ruleId,
     ruleName:         f.rule_name        || f.ruleName,
     severity:         normalizeSeverity(f.severity),

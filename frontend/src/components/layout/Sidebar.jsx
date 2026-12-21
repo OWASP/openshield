@@ -26,7 +26,7 @@ export default function Sidebar({ isOpen, onClose }) {
       {/* ── Desktop sidebar (always visible on lg+) ── */}
       <aside aria-label={t('nav.primary')} className="hidden lg:flex fixed left-0 top-0 h-full w-20 flex-col items-center py-4 bg-bg-primary dark:bg-bg-dark-secondary border-r border-border-light dark:border-border-dark z-50">
         <div className="mb-6">
-          <Logo size={36} />
+          <NavLink to="/dashboard" aria-label="OpenShield console"><Logo size={36} /></NavLink>
         </div>
 
         <nav aria-label={t('nav.primary')} className="flex-1 flex flex-col items-center gap-1 w-full px-2">
@@ -76,7 +76,7 @@ export default function Sidebar({ isOpen, onClose }) {
         {/* Drawer header */}
         <div className="flex items-center justify-between px-4 py-4 border-b border-border-light dark:border-border-dark">
           <div className="flex items-center gap-3">
-            <Logo size={34} showWordmark />
+            <NavLink to="/dashboard" aria-label="OpenShield console"><Logo size={34} showWordmark /></NavLink>
           </div>
           <button
             onClick={onClose}
