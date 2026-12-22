@@ -131,7 +131,7 @@ def get_playbook(finding_id: int):
             logger.warning("Rejected malformed rule_id for playbook lookup: %r", rule_id)
 
         if script_path is not None and script_path.exists():
-            raw = script_path.read_text()
+            raw = script_path.read_text(encoding="utf-8")
             # Strip comment-only lines and blank lines; join multi-line commands
             lines = raw.splitlines()
             cmd_lines = [
