@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { LuAtSign, LuBot, LuMessageSquare, LuPlus, LuSend, LuSquare } from 'react-icons/lu';
 import { apiFetch } from '../utils/api';
-import { useWorkspace, errorText } from './workspace';
+import { errorText } from './live';
+import { useWorkspace } from './workspace';
 import { Badge, Button, Modal, Search, Select } from './ui';
 import { matches } from './catalog';
 
@@ -25,7 +26,9 @@ function sampleReply(question, data) {
 }
 
 export function Chat() {
-  const { data, preview, update, scope } = useWorkspace();
+  const { data, preview, update, scope, assessed } = useWorkspace();
+  // The agent answers for one Azure subscription.
+  const unsupported = !preview && assessed && assessed.provider !== 'Azure';
   const [selected, select] = useState('');
   const [text, setText] = useState('');
   const [filter, setFilter] = useState('');
@@ -60,7 +63,7 @@ export function Chat() {
   async function send(event) {
     event.preventDefault();
     const question = text.trim();
-    if (!question || busy) return;
+    if (!question || busy || unsupported) return;
     const id = thread?.id || crypto.randomUUID();
     const userMessage = { role: 'user', text: question };
     const conversation = {
@@ -81,7 +84,7 @@ export function Chat() {
     try {
       result = preview ? sampleReply(question, data) : await apiFetch('/agent/query', {
         method: 'POST', signal: controller.signal, timeoutMs: 90000,
-        body: JSON.stringify({ question, subscription_id: scope || undefined }),
+        body: JSON.stringify({ question, subscription_id: assessed?.accountId }),
       });
       if (controller.signal.aborted) return;
     } catch (err) {
@@ -129,7 +132,7 @@ export function Chat() {
         {!thread && <div className="os-empty">
           <LuBot size={36} />
           <h2>Start a conversation with {agent}</h2>
-          <p>{preview ? 'Explore sample findings and task summaries.' : 'Ask about your Azure posture. Each question runs independently.'}</p>
+          <p>{preview ? 'Explore sample findings and task summaries.' : 'Ask about ' + (assessed ? 'Azure ' + assessed.name : 'your Azure posture') + '. Each question runs independently.'}</p>
           <Button onClick={() => { setText('Summarise critical findings'); input.current.focus(); }}>Summarise critical findings</Button>
         </div>}
         {thread?.messages.map((message, i) => <div key={i} className={'os-message' + (message.role === 'user' ? ' mine' : '')}>
@@ -140,6 +143,7 @@ export function Chat() {
         {busy && <p role="status">Waiting for an answer…</p>}
       </div>
       {error && <p role="alert" className="tone-error">{error}</p>}
+      {unsupported && <p className="os-info" role="status">Chat covers Azure environments. Choose an Azure environment to ask a question.</p>}
       <form className="os-compose" onSubmit={send}>
         <textarea ref={input} aria-label="Message" placeholder="Type a message, @ to reference records" value={text} maxLength={4000}
           onChange={event => {
@@ -157,7 +161,7 @@ export function Chat() {
           <Button icon={LuAtSign} aria-label="Reference records" onClick={() => setReferences(true)} />
           <small>{preview ? 'Sample summaries' : 'Server model'} · Tab history only</small>
           {busy ? <Button icon={LuSquare} onClick={() => { request.current?.abort(); setError('Stopped waiting for an answer.'); }}>Stop</Button>
-            : <Button icon={LuSend} primary type="submit" disabled={!text.trim()}>Send</Button>}
+            : <Button icon={LuSend} primary type="submit" disabled={!text.trim() || unsupported}>Send</Button>}
         </div>
       </form>
     </div>

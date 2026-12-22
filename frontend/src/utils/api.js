@@ -55,11 +55,13 @@ export class ApiCancellationError extends ApiRequestError {
 }
 
 export class ApiHttpError extends ApiRequestError {
-  constructor(response) {
+  constructor(response, body = null) {
     super(`API ${response.status} ${response.statusText}`, { code: 'HTTP_ERROR' });
     this.name = 'ApiHttpError';
     this.status = response.status;
     this.statusText = response.statusText;
+    // Conflict responses say which rule refused the request.
+    this.reason = body?.code ?? null;
   }
 }
 
@@ -76,8 +78,10 @@ function isOptionalDataError(err) {
     || err instanceof ApiTimeoutError;
 }
 
+// An `account` option ("azure:<id>") limits a read to one cloud account.
 export async function apiFetch(path, options = {}) {
   const {
+    account,
     timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     signal: callerSignal,
     headers,
@@ -112,7 +116,8 @@ export async function apiFetch(path, options = {}) {
 
   try {
     const token = getToken();
-    const res = await fetch(`${API_BASE}/api${path}`, {
+    const query = account ? `${path.includes('?') ? '&' : '?'}account=${encodeURIComponent(account)}` : '';
+    const res = await fetch(`${API_BASE}/api${path}${query}`, {
       ...fetchOptions,
       signal: controller.signal,
       headers: {
@@ -122,7 +127,7 @@ export async function apiFetch(path, options = {}) {
       },
     });
     responseReceived = true;
-    if (!res.ok) throw new ApiHttpError(res);
+    if (!res.ok) throw new ApiHttpError(res, await res.json().catch(() => null));
     return await res.json();
   } catch (err) {
     if (abortSource === 'timeout') throw new ApiTimeoutError(timeoutMs, err);
@@ -157,6 +162,8 @@ function normalizeScore(raw) {
 function normalizeFinding(f) {
   return {
     id:               f.id,
+    provider:         f.provider || 'azure',
+    subscriptionId:   f.subscription_id ?? f.subscriptionId ?? (f.resource_id || f.resourceId)?.split('/')?.[2],
     scanId:           f.scan_id ?? f.scanId,
     status:           f.state ?? f.status,
     ruleId:           f.rule_id          || f.ruleId,
@@ -189,6 +196,7 @@ function normalizeResource(r) {
     type:          r.type,
     category:      r.category,
     resourceGroup: r.resource_group  || r.resourceGroup,
+    provider:      r.provider || 'azure',
     subscription:  r.subscription_id || r.subscription,
     location:      r.location,
     risk:          normalizeRisk(r.risk_level || r.risk),
@@ -261,6 +269,7 @@ function normalizePrioritizationResponse(data) {
 function normalizeDriftEvent(e) {
   return {
     id:            e.id,
+    findingId:     e.finding_id    ?? e.findingId,
     type:          e.type,
     severity:      normalizeSeverity(e.severity),
     ruleId:        e.rule_id       || e.ruleId,
@@ -398,10 +407,13 @@ export const api = {
   },
 
   // ── Findings  GET /api/findings ────────────────────────────────────────────
-  getFindings: async (filters = {}, options = {}) => {
+  getFindings: async (filters = {}, options = {}) => (await api.getFindingsPage(filters, options)).findings,
+
+  // `truncated` is true when the server left out findings beyond its page limit.
+  getFindingsPage: async (filters = {}, options = {}) => {
     const params = new URLSearchParams(Object.entries(filters).filter(([, v]) => v != null && v !== ''));
     const data = await apiFetch(`/findings${params.toString() ? '?' + params : ''}`, options);
-    return (data.findings || data).map(normalizeFinding);
+    return { findings: (data.findings || data).map(normalizeFinding), truncated: Boolean(data.truncated) };
   },
 
   // ── Single finding  GET /api/findings/:id ─────────────────────────────────
@@ -467,6 +479,24 @@ export const api = {
     return buildComplianceFromFrameworks(cis, nist, iso, soc2);
   },
   getFrameworks: async (options = {}) => { const d = await api.getCompliance(options); return d.frameworks; },
+
+  // ── Accounts, worker and stored activity (sign-in required) ────────────────
+  getAccounts: async (options = {}) => apiFetch('/accounts', options),
+  getWorker:   async (options = {}) => apiFetch('/worker', options),
+  getActivity: async (options = {}) => (await apiFetch('/activity', options)).events,
+
+  // ── Finding reviews ────────────────────────────────────────────────────────
+  getReviews: async (filters = {}, options = {}) => {
+    const params = new URLSearchParams(Object.entries(filters).filter(([, v]) => v != null && v !== ''));
+    return apiFetch(`/reviews${params.toString() ? '?' + params : ''}`, options);
+  },
+  getReview: async (id, options = {}) => apiFetch(`/reviews/${encodeURIComponent(id)}`, options),
+  submitReview: async (findingId, note, options = {}) => apiFetch(`/findings/${findingId}/reviews`, {
+    ...options, method: 'POST', body: JSON.stringify(note ? { note } : {}),
+  }),
+  decideReview: async (id, decision, note, options = {}) => apiFetch(`/reviews/${encodeURIComponent(id)}/decision`, {
+    ...options, method: 'POST', body: JSON.stringify({ decision, note }),
+  }),
 
   // ── In-memory bearer token helpers ─────────────────────────────────────────
   setToken,

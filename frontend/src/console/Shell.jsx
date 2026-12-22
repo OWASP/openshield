@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, NavLink, useLocation, useNavigate } from 'react-router';
+import { Link, NavLink, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
   LuChevronsUpDown, LuEllipsisVertical, LuLayers, LuMoon, LuPanelLeft, LuSearch, LuSettings,
   LuSun, LuTarget, LuBug, LuNetwork, LuArrowUpRight, LuCheck, LuLogOut, LuLogIn,
@@ -9,7 +9,7 @@ import logoDark from '../../../docs/assets/openshield-logo-dark.png';
 import logoLight from '../../../docs/assets/openshield-logo-light.png';
 import { useDarkMode } from '../contexts/DarkModeContext';
 import { api } from '../utils/api';
-import { matches, navigation, postureLinks, findingLink, taskLink } from './catalog';
+import { formatDate, matches, navigation, postureLinks, findingLink, taskLink } from './catalog';
 import { useWorkspace } from './workspace';
 import { Button, Field, Modal, Search, Select, Setting, Switch } from './ui';
 
@@ -36,7 +36,7 @@ function Sidebar({ show, close }) {
       <section><h2>Cloud posture{preview && ' · API'}</h2>
         {postureLinks.map(([path, name, Icon]) => preview
           ? <a key={path} href={path} title={'Open ' + name + ' in the API workspace'}><Icon /><span>{name}</span><LuArrowUpRight /></a>
-          : <Link key={path} to={path} onClick={close} title={name}><Icon /><span>{name}</span></Link>)}
+          : <NavLink key={path} to={path} onClick={close} title={name}><Icon /><span>{name}</span></NavLink>)}
       </section>
     </nav>
     <button type="button" className="os-user" onClick={() => show('profile')} aria-label="Workspace menu">
@@ -46,11 +46,11 @@ function Sidebar({ show, close }) {
 }
 
 function Palette({ close }) {
-  const { data } = useWorkspace();
+  const { data, preview } = useWorkspace();
   const [query, setQuery] = useState('');
   const navigate = useNavigate();
   const results = [
-    ...Object.values(navigation).flat(),
+    ...Object.values(navigation).flat(), ...(preview ? [] : postureLinks),
     ...data.tasks.map(task => [taskLink(task.id), task.name, LuTarget]),
     ...data.findings.map(f => [findingLink(f.id), f.ruleName + ' · ' + f.resourceName, LuBug]),
     ...data.assets.map(a => ['/function/assets?q=' + encodeURIComponent(a.name), a.name, LuNetwork]),
@@ -86,28 +86,33 @@ function Palette({ close }) {
 function ScopeMenu({ close }) {
   const { data, scope, setScope } = useWorkspace();
   const [query, setQuery] = useState('');
-  const navigate = useNavigate();
   const options = [{ id: '', name: 'All environments' }, ...data.accounts];
   return <Modal title="Switch environment" close={close}>
     <Search autoFocus placeholder="Search accounts" value={query} onChange={setQuery} />
     <div className="os-choices">
       {options.filter(a => matches(query, a.name, a.id)).map(a => <button type="button" key={a.id}
-        onClick={() => { setScope(a.id); close(); navigate('/dashboard'); }}>
-        <LuLayers />{a.name} {scope === a.id && <LuCheck />}
+        onClick={() => { setScope(a.id); close(); }}>
+        <LuLayers />{a.name} {a.provider && <small>{a.provider}</small>} {scope === a.id && <LuCheck />}
       </button>)}
     </div>
     <Link to="/function/assets" onClick={close} className="os-link">Manage cloud accounts</Link>
   </Modal>;
 }
 
+function signInPath({ pathname, search }) {
+  return pathname === '/login' ? pathname + search : '/login?next=' + encodeURIComponent(pathname + search);
+}
+
 function Profile({ close }) {
-  const { preview, changeSession, status } = useWorkspace();
+  const { data, preview, changeSession, status } = useWorkspace();
+  const location = useLocation();
   return <Modal title="Workspace" close={close}>
+    {data.session && <p>Signed in as {data.session.subject} · {data.session.role}</p>}
     <p>{preview ? 'Sample data. Changes stay in this tab. No cloud requests are sent from the preview.' : api.getApiBase()}</p>
     <div className="os-choices">
       {!preview && (api.getToken()
         ? <button onClick={() => { changeSession(null); close(); }}><LuLogOut />Clear session</button>
-        : <Link to="/login" onClick={close}><LuLogIn />Sign in · {status}</Link>)}
+        : <Link to={signInPath(location)} onClick={close}><LuLogIn />Sign in · {status}</Link>)}
       <Link to="/setup" onClick={close}><LuSettings />Workspace setup</Link>
       <a href={preview ? '/dashboard' : '/preview/dashboard'}><LuArrowUpRight />
         {preview ? 'Open API workspace' : 'Explore sample workspace'}</a>
@@ -131,7 +136,7 @@ export default function Shell({ children }) {
     localStorage.setItem('os.sticky', String(sticky));
   }, [collapsed, layout, sticky]);
   useEffect(() => {
-    const name = Object.values(navigation).flat().find(([path]) => path === location.pathname)?.[1];
+    const name = [...Object.values(navigation).flat(), ...postureLinks].find(([path]) => path === location.pathname)?.[1];
     document.title = name ? name + ' · OpenShield' : 'OpenShield';
     window.scrollTo(0, 0);
   }, [location.pathname]);
@@ -174,8 +179,8 @@ export default function Shell({ children }) {
       </header>
       <main id="console-content" tabIndex={-1}>
         {error && <div className="os-alert os-between" role="alert">
-          <span>{error} {lastUpdate && 'Showing cached data from ' + lastUpdate + '.'}</span>
-          <div className="os-row"><Button onClick={refresh}>Retry</Button><Link to="/login">Sign in</Link>
+          <span>{error} {status === 'Offline' && lastUpdate && 'Showing records from ' + formatDate(lastUpdate) + '.'}</span>
+          <div className="os-row"><Button onClick={refresh}>Retry</Button>{!api.getToken() && <Link to={signInPath(location)}>Sign in</Link>}
             <a href="/preview/dashboard">View sample data</a></div>
         </div>}
         {storageError && <p role="alert">Browser storage is unavailable. Preview changes are in memory only.</p>}
@@ -201,6 +206,9 @@ export default function Shell({ children }) {
 export function Access({ setup = false }) {
   const { preview, changeSession } = useWorkspace();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  // Only a path inside this console is a valid destination.
+  const next = /^\/(?![/\\])/.test(params.get('next')) ? params.get('next') : '/dashboard';
   return <div className="os-access os-card os-stack">
     <Logo showWordmark />
     <h1>{setup ? 'Workspace setup' : 'Sign in'}</h1>
@@ -213,11 +221,11 @@ export function Access({ setup = false }) {
       const token = new FormData(event.currentTarget).get('token').trim();
       if (!token) return;
       changeSession(token);
-      navigate('/dashboard', { replace: true });
+      navigate(next, { replace: true });
     }}>
       <Field name="token" type="password" label="Access token" autoComplete="off" required maxLength={8192}
         hint="Use a token issued by your OpenShield deployment. Refreshing clears it." />
-      <Button type="submit" primary>Open dashboard</Button>
+      <Button type="submit" primary>{next === '/dashboard' ? 'Open dashboard' : 'Sign in and return'}</Button>
     </form>}
     <Link to="/dashboard" className="os-link">Back to dashboard</Link>
   </div>;

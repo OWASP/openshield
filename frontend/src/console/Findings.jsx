@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import {
   LuArrowLeft, LuBug, LuCircleAlert, LuCircleCheck, LuCircleHelp, LuClock,
@@ -8,7 +8,9 @@ import { api } from '../utils/api';
 import { SEVERITY_DEFINITIONS, severityRank } from '../utils/severity';
 import { countBySeverity } from '../utils/monitoring';
 import { exportRows, findingLink, formatDate, groupBy, matches, taskLink, unique } from './catalog';
-import { errorText, liveFinding, useWorkspace } from './workspace';
+import { errorText, liveFinding, liveReview, mergeReviews, withReview } from './live';
+import { LiveReviewButton } from './Reviews';
+import { useWorkspace } from './workspace';
 import { Badge, Button, Card, Copy, Empty, Facts, Modal, PageTitle, Search, Select, Table, Tabs } from './ui';
 
 const icons = [LuShieldAlert, LuTriangleAlert, LuCircleAlert, LuCircleHelp, LuCircleHelp];
@@ -31,13 +33,14 @@ export function FindingTable({ rows, grouped = false }) {
 }
 
 export function Findings() {
-  const { data, preview, lastUpdate } = useWorkspace();
+  const { data, preview, known } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const [exportOpen, setExportOpen] = useState(false);
   const [assetQuery, setAssetQuery] = useState('');
   const [selectedAsset, setSelectedAsset] = useState('');
   const view = params.get('view') || 'All findings';
   const query = params.get('q') || '';
+  const resource = params.get('resource');
   const severity = params.get('severity') || 'All';
   const sort = params.get('sort') || 'By severity';
   const counts = countBySeverity(data.findings);
@@ -58,7 +61,7 @@ export function Findings() {
   ];
   const filtered = data.findings.filter(f =>
     matches(query, f.ruleName, f.ruleId, f.resourceName, f.category, f.description) &&
-    (severity === 'All' || f.severity === severity) &&
+    (severity === 'All' || f.severity === severity) && (!resource || f.resourceId === resource) &&
     filters.every(([key]) => !params.get(key) || params.get(key) === f[key])
   ).sort((a, b) => {
     if (sort === 'By asset') return (a.resourceName || '').localeCompare(b.resourceName || '');
@@ -78,10 +81,12 @@ export function Findings() {
     <PageTitle title="Findings" description="Cloud configuration and compliance findings">
       <Tabs label="Group findings" value={view} options={['All findings', 'By task', 'By asset']} onChange={v => set('view', v)} />
     </PageTitle>
+    {data.truncated && <p className="os-info" role="status">The server returned the first {data.findings.length} findings. Choose an environment to see the rest.</p>}
+    {resource && <p className="os-info os-truncate" role="status" title={resource}>Findings for {resource}</p>}
     <div className="os-finding-counts">{metrics.map(([name, value, Icon, choose]) =>
-      <button key={name} className="os-card" disabled={!preview && !lastUpdate} onClick={choose}>
+      <button key={name} className="os-card" disabled={!known('findings')} onClick={choose}>
         <span className="os-muted">{name}</span>
-        <strong className={'tone-' + name.toLowerCase()}><Icon />{preview || lastUpdate ? value : 'N/A'}</strong>
+        <strong className={'tone-' + name.toLowerCase()}><Icon />{known('findings') ? value : 'N/A'}</strong>
       </button>)}</div>
     <div className="os-row">
       <Search value={query} onChange={value => set('q', value)} placeholder="Search findings" />
@@ -123,9 +128,13 @@ export function Findings() {
 }
 
 export function ReviewButton({ finding }) {
-  const { data, preview, update } = useWorkspace();
+  const { preview } = useWorkspace();
+  return preview ? <SampleReviewButton finding={finding} /> : <LiveReviewButton finding={finding} />;
+}
+
+function SampleReviewButton({ finding }) {
+  const { data, update } = useWorkspace();
   const record = data.approvals.find(a => a.finding === finding.id);
-  if (!preview) return null;
   if (record) return <Link to="/system/intercept/approvals" className="os-link">Review · {record.status}</Link>;
   function submit() {
     const request = {
@@ -141,16 +150,22 @@ export function ReviewButton({ finding }) {
   return <Button primary onClick={submit}>Submit for review</Button>;
 }
 
+export function OtherScope({ show }) {
+  return <Empty><p>This record belongs to another environment.</p><Button onClick={show}>Show all environments</Button></Empty>;
+}
+
 export function FindingDetail() {
   const [params] = useSearchParams();
   const { state } = useLocation();
   const id = params.get('id');
-  const { data, preview, scope, status } = useWorkspace();
+  const { data, preview, scope, setScope, sessionId, update } = useWorkspace();
   const [remote, setRemote] = useState(null);
   const [tab, setTab] = useState('Overview');
   const local = data.findings.find(row => row.id === id);
+  const latest = useRef(update);
+  useEffect(() => { latest.current = update; });
   useEffect(() => {
-    if (preview || status !== 'Connected' || !/^\d+$/.test(id)) return;
+    if (preview || !/^\d+$/.test(id)) return;
     const controller = new AbortController();
     const options = { signal: controller.signal };
     Promise.all([api.getFinding(id, options), api.getPlaybook(id, options)])
@@ -160,12 +175,21 @@ export function FindingDetail() {
       .catch(error => {
         if (!controller.signal.aborted) setRemote({ id, error: errorText(error) });
       });
+    // Reviews need a session. Without one the finding itself may still be readable.
+    if (api.getToken()) {
+      api.getReviews({ finding_id: id }, options).then(({ reviews }) => {
+        if (!controller.signal.aborted) latest.current(mergeReviews(reviews.map(liveReview)));
+      }).catch(() => {});
+    }
     return () => controller.abort();
-  }, [preview, id, status]);
-  const record = remote?.id === id && !remote.error && status === 'Connected' ? remote : local;
-  const from = /^\/function\/(findings|tasks\/detail)(\?|$)/.test(state?.from) ? state.from : '/function/findings';
-  const back = <Link className="os-row os-link" to={from}><LuArrowLeft />{from.startsWith('/function/tasks') ? 'Task' : 'Findings'}</Link>;
-  if (!record || (scope && record.account !== scope)) return <>{back}<Empty>{remote?.error || (status === 'Connecting' ? 'Loading finding…' : 'Finding unavailable in this scope.')}</Empty></>;
+  }, [preview, id, sessionId]);
+  const review = !preview && data.approvals.find(row => row.finding === id);
+  const record = remote?.id === id && !remote.error ? withReview(remote, review) : local;
+  const from = /^\/(function\/(findings|tasks\/detail|assets)|scan|drift|discovery)(\?|$)/.test(state?.from) ? state.from : '/function/findings';
+  const origin = from.startsWith('/function/tasks') ? 'Task' : from.startsWith('/function/findings') ? 'Findings' : 'Back';
+  const back = <Link className="os-row os-link" to={from}><LuArrowLeft />{origin}</Link>;
+  if (!record) return <>{back}<Empty>{(remote?.id === id && remote.error) || (preview || !/^\d+$/.test(id) ? 'Finding unavailable in this scope.' : 'Loading finding…')}</Empty></>;
+  if (scope && record.account !== scope) return <>{back}<OtherScope show={() => setScope('')} /></>;
   const task = data.tasks.find(t => t.id === record.scanId);
   const report = [record.ruleName, record.ruleId, record.resourceName, record.description, record.remediation].filter(Boolean).join('\n\n');
   return <div className="os-page">
@@ -182,13 +206,17 @@ export function FindingDetail() {
       ]} /></Card>
     </>}
     {tab === 'Evidence' && <Card title="Resource evidence" className="os-stack">
-      <Facts items={[['Resource group', record.resourceGroup], ['Type', record.resourceType || record.category], ['Subscription', record.account]]} />
+      <Facts items={[['Resource group', record.resourceGroup], ['Type', record.resourceType || record.category], ['Environment', record.account]]} />
       <pre>{record.resourceId}</pre>
       {record.frameworks && <pre>{JSON.stringify(record.frameworks, null, 2)}</pre>}
     </Card>}
     {tab === 'Remediation' && <Card title="Remediation playbook" className="os-stack">
       <p>{record.remediation || 'No recommendation recorded.'}</p>
       {record.book?.portalSteps.map((step, i) => <p key={i}>{i + 1}. {typeof step === 'string' ? step : JSON.stringify(step)}</p>)}
+      {record.book?.cliCommands.map((command, i) => {
+        const text = typeof command === 'string' ? command : command.command || JSON.stringify(command);
+        return <div className="os-code" key={i}><code>{text}</code><Copy text={text} /></div>;
+      })}
       <ReviewButton finding={record} />
     </Card>}
     {tab === 'Verification' && <Card title="Verification" className="os-stack">

@@ -1,12 +1,22 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { api } from '../utils/api';
 import { emptyWorkspace, tools } from './catalog';
+import { accountsFrom, assessedAccount, errorText, isActive, snapshot, sources, withReview } from './live';
 import { createPreview } from './preview';
 
 export const WorkspaceContext = createContext(null);
 export const useWorkspace = () => useContext(WorkspaceContext);
 
 const sampleKey = 'openshield.console.preview.v1';
+const scopeKey = 'openshield.console.scope';
+
+function savedScope(preview) {
+  try {
+    return (!preview && sessionStorage.getItem(scopeKey)) || '';
+  } catch {
+    return '';
+  }
+}
 
 function initialData(preview) {
   if (!preview) {
@@ -14,7 +24,7 @@ function initialData(preview) {
     // belong only to the interactive sample workspace.
     return {
       ...emptyWorkspace(),
-      agents: [],
+      agents: [], events: [], session: null, worker: null, selfApproval: false, truncated: false,
       tools: tools.slice(0, 6).map(tool => ({
         ...tool, bindings: [], name: tool.id === 'scan' ? 'scan_subscription' : tool.name,
       })),
@@ -29,43 +39,15 @@ function initialData(preview) {
   return createPreview();
 }
 
-export function errorText(error) {
-  switch (error.status) {
-    case 401: return 'Sign in with an OpenShield access token to read this workspace.';
-    case 403: return 'The current account cannot access this operation.';
-    case 429: return 'Request limit reached. Try again later.';
-    case 503: return 'Service unavailable. Check the server configuration.';
-    case 400: return 'Check the subscription and required fields.';
-    default: return error.status ? 'Request failed (HTTP ' + error.status + ').' : 'Unable to reach the OpenShield API.';
-  }
-}
-
-function liveTask(scan) {
-  const id = String(scan.scan_id);
-  const state = scan.status || 'unknown';
+function liveView(data) {
+  const reviews = new Map();
+  for (const review of data.approvals) if (!reviews.has(review.finding)) reviews.set(review.finding, review);
   return {
-    id, name: 'Scan ' + id.slice(0, 8), started: scan.started_at, account: scan.subscription_id,
-    status: state.charAt(0).toUpperCase() + state.slice(1), category: 'Cloud scan',
-    description: 'Azure subscription assessment', goals: [], total: scan.total_findings,
-    completed: scan.completed_at,
+    ...data,
+    accounts: data.session ? data.accounts : accountsFrom(data),
+    findings: data.findings.map(finding => withReview(finding, reviews.get(finding.id))),
+    activity: [...data.events, ...data.activity].sort((a, b) => Date.parse(b.time) - Date.parse(a.time)),
   };
-}
-
-export function liveFinding(row) {
-  return {
-    ...row, id: String(row.id), scanId: row.scanId ? String(row.scanId) : '',
-    account: row.resourceId?.split('/')[2], status: row.status || 'Detected',
-    verification: 'Unverified', report: 'Available',
-  };
-}
-
-function fromApi({ scans }, findings, { resources }) {
-  const tasks = scans.map(liveTask);
-  const assets = resources.map(asset => ({ ...asset, account: asset.subscription }));
-  const records = findings.map(liveFinding);
-  const ids = new Set([...tasks, ...assets, ...records].map(row => row.account).filter(Boolean));
-  const accounts = [...ids].map(id => ({ id, name: id, provider: 'Azure' }));
-  return { tasks, assets, findings: records, accounts };
 }
 
 function scoped(data, account) {
@@ -79,7 +61,9 @@ function scoped(data, account) {
 
 export function useConsoleData(preview) {
   const [data, setData] = useState(() => initialData(preview));
-  const [scope, setScope] = useState('');
+  const [scope, chooseScope] = useState(() => savedScope(preview));
+  const [sessionId, setSessionId] = useState(0);
+  const [updated, setUpdated] = useState({});
   const [refreshId, setRefreshId] = useState(0);
   const [status, setStatus] = useState(preview ? 'Preview' : 'Connecting');
   const [notice, setNotice] = useState('');
@@ -106,54 +90,90 @@ export function useConsoleData(preview) {
     }
   }, [data, preview]);
 
+  const setScope = useCallback(account => {
+    chooseScope(account);
+    if (preview) return;
+    try {
+      sessionStorage.setItem(scopeKey, account);
+    } catch {
+      // The choice still applies until the page reloads.
+    }
+  }, [preview]);
+
   const interval = data.settings.interval;
   useEffect(() => {
     if (preview) return;
     const controller = new AbortController();
-    const options = { signal: controller.signal, timeoutMs: 12000 };
+    const options = { signal: controller.signal, timeoutMs: 12000, account: scope };
     let timer;
-    async function load() {
+    async function request(source) {
       const started = performance.now();
-      const requests = [
-        ['/api/scans', api.getScans(options)],
-        ['/api/findings', api.getFindings({}, options)],
-        ['/api/resources', api.getResources(options)],
-      ];
-      const results = await Promise.allSettled(requests.map(([, request]) => request));
+      const result = await source.read(options).then(value => ({ value }), failure => ({ failure }));
+      return { ...source, ...result, duration: Math.round(performance.now() - started) };
+    }
+    async function load() {
+      const signedIn = Boolean(api.getToken());
+      const results = await Promise.all(sources.map(request));
       if (controller.signal.aborted) return;
       const time = new Date().toISOString();
-      const events = results.map((result, index) => ({
-        id: crypto.randomUUID(), time, method: 'GET', path: requests[index][0],
-        duration: Math.round(performance.now() - started),
-        code: result.status === 'fulfilled' ? 200 : result.reason.status || 'Offline',
-        status: result.status === 'fulfilled' ? 'Success' : 'Failed',
+      const done = results.filter(result => !result.failure);
+      const accounts = done.find(result => result.key === 'accounts')?.value.accounts;
+      if (scope && accounts && !accounts.some(account => account.ref === scope)) {
+        setScope('');
+        setNotice('The saved environment is not available to this account. Showing all environments.');
+        return;
+      }
+      // Anonymous readers of a public demo have no account, worker, review or activity records.
+      const failed = results.filter(result => result.failure && (signedIn || result.core || result.failure.status !== 401));
+      const core = failed.filter(result => result.core);
+      const denied = core.length === sources.filter(source => source.core).length
+        && core.every(result => [401, 403].includes(result.failure.status));
+      const expired = signedIn && failed.some(result => result.failure.status === 401);
+      const blocked = denied || expired;
+      if (expired) api.clearToken();
+
+      const traffic = results.map(({ path, failure, duration }) => ({
+        id: crypto.randomUUID(), time, method: 'GET', path, duration, account: scope,
+        code: failure ? failure.status || 'Offline' : 200, status: failure ? 'Failed' : 'Success',
       }));
-      const failure = results.find(result => result.status === 'rejected');
-      const snapshot = failure ? null : fromApi(...results.map(result => result.value));
-      const unauthorized = [401, 403].includes(failure?.reason.status);
+      const log = (message, level) => ({ id: crypto.randomUUID(), time, type: 'API', level, message, account: scope });
+      const events = failed.length
+        ? failed.map(({ label, failure }) => log(label + ' refresh failed. ' + errorText(failure), 'Error'))
+        : [log('Workspace refreshed', 'Info')];
       setData(previous => {
-        const current = unauthorized ? initialData(false) : previous;
-        const activity = events.map(event => ({
-          ...event, message: event.method + ' ' + event.path + ' · ' + event.code,
-          type: 'API', level: event.status === 'Success' ? 'Info' : 'Error',
-        }));
+        const current = blocked ? initialData(false) : previous;
         return {
-          ...current, ...snapshot,
-          activity: [...activity, ...current.activity].slice(0, 500),
-          traffic: current.settings.capture ? [...events, ...current.traffic].slice(0, 500) : current.traffic,
+          ...current, ...(blocked ? {} : Object.assign({}, ...done.map(({ key, value }) => snapshot(key, value)))),
+          activity: [...events, ...current.activity].slice(0, 500),
+          traffic: current.settings.capture ? [...traffic, ...current.traffic].slice(0, 500) : current.traffic,
         };
       });
-      setStatus(failure ? (unauthorized ? 'Access required' : 'Offline') : 'Connected');
-      setError(failure ? errorText(failure.reason) : '');
-      if (!failure || unauthorized) setLastUpdate(failure ? null : time);
-      if (interval && !unauthorized) timer = setTimeout(load, interval * 1000);
+      setUpdated(previous => blocked ? {} : { ...previous, ...Object.fromEntries(done.map(({ key }) => [key, time])) });
+      if (blocked) setLastUpdate(null);
+      else if (core.length < 3) setLastUpdate(time);
+
+      if (expired) {
+        setStatus('Session expired');
+        setError('Your session expired or its token is no longer valid. Sign in again to continue.');
+      } else if (failed.length) {
+        setStatus(denied ? 'Access required' : core.length === 3 ? 'Offline' : 'Partial data');
+        const names = failed.map(result => result.label).join(', ');
+        setError(denied || core.length === 3 ? errorText(core[0].failure)
+          : names + ' could not be refreshed. ' + errorText(failed[0].failure) + ' Other records are current.');
+      } else {
+        setStatus('Connected');
+        setError('');
+      }
+      const scans = done.find(result => result.key === 'scans');
+      const active = scans && snapshot('scans', scans.value).tasks.some(isActive);
+      if (interval && !blocked) timer = setTimeout(load, (active ? Math.min(interval, 10) : interval) * 1000);
     }
     load();
     return () => {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [preview, interval, refreshId]);
+  }, [preview, interval, refreshId, scope, setScope]);
 
   function refresh() {
     if (preview) {
@@ -167,10 +187,12 @@ export function useConsoleData(preview) {
 
   function changeSession(token) {
     api.setToken(token);
-    setScope('');
+    if (!token) setScope('');
     setData(initialData(false));
+    setUpdated({});
     setLastUpdate(null);
     setError('');
+    setSessionId(value => value + 1);
     refresh();
   }
 
@@ -201,8 +223,10 @@ export function useConsoleData(preview) {
     update(current => ({ ...current, settings: { ...current.settings, ...patch } }), message);
   }
 
+  const view = useMemo(() => scoped(preview ? data : liveView(data), scope), [data, preview, scope]);
   return {
-    data: scoped(data, scope), scope, setScope, preview, status, error, lastUpdate,
+    data: view, known: key => preview || Boolean(updated[key]), sessionId,
+    assessed: preview ? null : assessedAccount(view.accounts, scope), scope, setScope, preview, status, error, lastUpdate,
     notice, notify: setNotice, storageError, changeSession, refresh, update, save, settings,
   };
 }

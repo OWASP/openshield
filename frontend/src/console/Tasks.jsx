@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { LuArchive, LuArrowLeft, LuArrowUpDown, LuPause, LuPencil, LuPin, LuPlay, LuPlus, LuSettings2, LuTags } from 'react-icons/lu';
 import { api } from '../utils/api';
 import { formatDate, matches, taskLink, unique } from './catalog';
-import { errorText, liveFinding, useWorkspace } from './workspace';
+import { pollScan } from '../utils/scanPolling';
+import { errorText, isActive, liveFinding, liveTask } from './live';
+import { useWorkspace } from './workspace';
 import { Badge, Button, Card, Copy, Empty, Facts, Field, FormActions, Modal, PageTitle, Refresh, Search, Select, Table, Tabs } from './ui';
-import { FindingTable, ReviewButton } from './Findings';
+import { FindingTable, OtherScope, ReviewButton } from './Findings';
 
 const templates = {
   'Storage review': ['Storage', 'Review public access and encryption for storage accounts.'],
@@ -20,10 +22,12 @@ export function NewTask({ close }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState(categories[0]);
-  const [account, setAccount] = useState(scope || data.accounts[0]?.id || '');
+  const scannable = data.accounts.filter(a => preview || a.capabilities.includes('scan'));
+  const initial = scannable.find(a => a.id === scope) || scannable[0];
+  const [account, setAccount] = useState((preview ? scope || initial?.id : initial?.accountId) || '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [key] = useState(() => crypto.randomUUID());
+  const requestKey = useRef(null);
   const navigate = useNavigate();
   function applyTemplate(value) {
     setTemplate(value);
@@ -40,12 +44,15 @@ export function NewTask({ close }) {
     if (!preview) {
       setBusy(true);
       try {
-        const result = await api.triggerScan(account.trim(), { headers: { 'Idempotency-Key': key } });
+        // Resending the same account reuses its key, so a lost response cannot start a second scan.
+        const target = account.trim();
+        if (requestKey.current?.target !== target) requestKey.current = { target, value: crypto.randomUUID() };
+        const result = await api.triggerScan(target, { headers: { 'Idempotency-Key': requestKey.current.value } });
         notify('Scan requested · ' + result.scan_id);
-        setScope('');
+        if (scope && scope !== 'azure:' + target.toLowerCase()) setScope('');
         refresh();
         close();
-        navigate('/function/tasks');
+        navigate(taskLink(result.scan_id));
       } catch (err) {
         setError(errorText(err));
         setBusy(false);
@@ -101,13 +108,19 @@ export function NewTask({ close }) {
         <p>Creates a sample task in this tab. No cloud scan will run.</p>
       </> : <>
         <p>Request an Azure posture scan through your connected OpenShield server. The server checks your role and subscription.</p>
+        {data.worker && !data.worker.available && <WorkerNotice />}
         <Field label="Subscription ID" value={account} onChange={e => setAccount(e.target.value)} disabled={busy}
-          hint="Leave blank to use the deployment default." />
+          list="scan-accounts" autoComplete="off" hint="Leave blank to use the deployment default." />
+        <datalist id="scan-accounts">{scannable.map(a => <option key={a.id} value={a.accountId} />)}</datalist>
       </>}
       {error && <p role="alert" className="tone-error">{error}</p>}
       <FormActions close={close} submit={preview ? 'Create task' : busy ? 'Requesting…' : 'Request scan'} disabled={busy || (preview && (!name.trim() || !account))} />
     </form>
   </Modal>;
+}
+
+function WorkerNotice() {
+  return <p className="os-info" role="status">No scan worker is available. A requested scan stays queued until a worker starts.</p>;
 }
 
 function TaskControls({ task, detail = false }) {
@@ -143,7 +156,7 @@ function TaskControls({ task, detail = false }) {
 }
 
 export function Tasks() {
-  const { data, preview, settings } = useWorkspace();
+  const { data, preview, settings, known, status: connection } = useWorkspace();
   const [modal, setModal] = useState('');
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
@@ -176,7 +189,9 @@ export function Tasks() {
       <Select label="Category" value={category} all="All categories" onChange={setCategory} options={unique(data.tasks, 'category')} />
       {preview && <Tabs label="Task list" options={['Active', 'Archived']} value={archive} onChange={setArchive} />}
     </div>
-    <Table label="Tasks" rows={sorted} columns={[
+    {!preview && data.worker?.available === false && data.tasks.some(isActive) && <WorkerNotice />}
+    {!known('scans') ? <Empty>{connection === 'Connecting' ? 'Loading scans…' : 'Scans are unavailable. Sign in or retry.'}</Empty> : <Table label="Tasks" rows={sorted}
+      empty={data.tasks.length ? 'No matching records.' : 'No scans yet. Request one to start.'} columns={[
       [heading('id', 'ID'), t => t.id.slice(0, 8)],
       [heading('name', 'Task'), t => <Link className="os-truncate" to={taskLink(t.id)}>{t.pinned && '★ '}{t.name}</Link>],
       ['Category', 'category'], [heading('status', 'Status'), t => <Badge>{t.status}</Badge>],
@@ -184,7 +199,7 @@ export function Tasks() {
         <progress max="100" value={t.progress} />{t.progress}%</div> : t.total ?? 'N/A'],
       [heading('started', 'Created at'), t => formatDate(t.started)],
       ['Actions', t => <div className="os-row"><Link to={taskLink(t.id)} className="os-link">Details</Link><TaskControls task={t} /></div>],
-    ]} />
+    ]} />}
     {modal === 'create' && <NewTask close={close} />}
     {modal === 'category' && <Modal title="Task categories" close={close}><div className="os-choices">
       {unique(data.tasks, 'category').map(c => <button key={c} onClick={() => { setCategory(c); close(); }}>{c}
@@ -229,13 +244,38 @@ function Goals({ task }) {
 
 export function TaskDetail() {
   const [params, setParams] = useSearchParams();
-  const { data, preview, status } = useWorkspace();
-  const task = data.tasks.find(t => t.id === params.get('id'));
+  const { data, preview, scope, setScope, sessionId, refresh } = useWorkspace();
+  const requested = params.get('id');
+  const [remote, setRemote] = useState(null);
+  const listed = data.tasks.find(t => t.id === requested);
+  const polled = remote?.id === requested && !remote.failure ? remote : null;
+  const task = polled || listed;
   const tab = params.get('tab') || 'Overview';
   const [result, setResult] = useState(null);
   const id = task?.id;
+  const finished = task?.status === 'Completed';
+  const refreshed = useRef(refresh);
+  useEffect(() => { refreshed.current = refresh; });
+  // Read the scan by ID so an older one, outside the latest 100, still opens from its URL.
   useEffect(() => {
-    if (preview || !id || status !== 'Connected') return;
+    if (preview || !requested) return;
+    const controller = new AbortController();
+    const show = scan => { if (!controller.signal.aborted) setRemote(liveTask(scan)); };
+    const options = { signal: controller.signal };
+    api.getScan(requested, options).then(async scan => {
+      if (!scan) return setRemote({ id: requested, failure: 'This scan does not exist or is outside your accounts.' });
+      show(scan);
+      if (!isActive(liveTask(scan))) return;
+      const last = await pollScan({ scanId: requested, getScan: api.getScan, requestOptions: options, onProgress: show });
+      if (last && !controller.signal.aborted) refreshed.current();
+    }).catch(error => {
+      if (!controller.signal.aborted) setRemote(current => current?.id === requested && !current.failure
+        ? current : { id: requested, failure: errorText(error) });
+    });
+    return () => controller.abort();
+  }, [preview, requested, sessionId]);
+  useEffect(() => {
+    if (preview || !id || !finished) return;
     const controller = new AbortController();
     api.getFindings({ scan_id: id }, { signal: controller.signal }).then(rows => {
       if (!controller.signal.aborted) setResult({ id, rows: rows.map(liveFinding) });
@@ -243,11 +283,14 @@ export function TaskDetail() {
       if (!controller.signal.aborted) setResult({ id, error: errorText(error) });
     });
     return () => controller.abort();
-  }, [id, preview, status, task?.status]);
+  }, [id, preview, finished, sessionId]);
   const back = <Link className="os-row os-link" to="/function/tasks"><LuArrowLeft />Tasks</Link>;
-  if (!task) return <>{back}<Empty>{status === 'Connecting' ? 'Loading scan…' : 'Task unavailable in this scope.'}</Empty></>;
+  if (!task) return <>{back}<Empty>{remote?.id === requested && remote.failure ? remote.failure
+    : preview || !requested ? 'Task unavailable in this scope.' : 'Loading scan…'}</Empty></>;
+  if (scope && task.account !== scope) return <>{back}<OtherScope show={() => setScope('')} /></>;
   const findings = !preview && result?.id === id && result.rows ? result.rows : data.findings.filter(f => f.scanId === id);
   const events = data.activity.filter(event => event.task === id);
+  const evidence = preview || finished;
   const resources = preview ? data.assets.filter(a => a.account === task.account && (task.rules?.length ? task.rules.includes(a.category) : task.category === a.category))
     : [...new Map(findings.map(f => [f.resourceId, { id: f.resourceId, name: f.resourceName, category: f.category, resourceGroup: f.resourceGroup }])).values()];
   const report = ['# ' + task.name, task.description, ...task.goals.map(g => (g.done ? '[x] ' : '[ ] ') + g.text),
@@ -258,10 +301,18 @@ export function TaskDetail() {
     <Tabs options={['Overview', 'Sessions', 'Findings', 'Scope', 'Report', 'Reverify']} label="Task details" value={tab}
       onChange={value => setParams({ id, tab: value })} />
     {!preview && result?.id === id && result.error && <p role="alert">{result.error}</p>}
+    {!preview && isActive(task) && <p className="os-info" role="status">{task.status === 'Queued'
+      ? 'Waiting for a scan worker.' : 'A worker is scanning this subscription.'} This page updates when the scan finishes.</p>}
+    {!preview && task.status === 'Queued' && data.worker?.available === false && <WorkerNotice />}
+    {task.status === 'Failed' && <div className="os-alert" role="alert"><p>This scan failed, so it has no results. {task.error}</p>
+      <p>Findings from the last completed scan are unchanged.</p></div>}
+    {!preview && finished && result?.id === id && result.rows?.length === 0 &&
+      <p className="os-info" role="status">This scan completed and reported no findings.</p>}
     {tab === 'Overview' && <>
       <Card title="Overview" className="os-stack">
         <p>{task.description}</p>
-        <Facts items={[['Category', task.category], ['Created', formatDate(task.started)], ['Findings', task.total ?? findings.length],
+        <Facts items={[['Category', task.category], ['Created', formatDate(task.started)], ['Findings', task.total ?? (evidence ? findings.length : 'Not available')],
+          ...(preview ? [] : [['Completed', task.completed ? formatDate(task.completed) : 'Not completed']]),
           ...(preview ? [['Timeout', (task.timeout || 30) + ' min'], ['Scope', task.scope || task.account],
             ['Model', data.profiles.find(p => p.id === task.profile)?.name || 'Follow default config']] : [])]} />
         {task.linked?.map(link => <Link className="os-link" key={link} to={taskLink(link)}>{data.tasks.find(t => t.id === link)?.name}</Link>)}
@@ -269,12 +320,12 @@ export function TaskDetail() {
       {preview && <Goals task={task} />}
     </>}
     {tab === 'Sessions' && <Table rows={events} columns={[[ 'Time', e => formatDate(e.time)], ['Type', 'type'], ['Event', 'message']]} empty="No session events for this task." />}
-    {tab === 'Findings' && <FindingTable rows={findings} grouped />}
+    {tab === 'Findings' && (evidence ? <FindingTable rows={findings} grouped /> : <Empty>Findings appear after the scan completes.</Empty>)}
     {tab === 'Scope' && <Table rows={resources} columns={[[ 'Resource', 'name'], ['Resource group', 'resourceGroup'], ['Category', 'category']]} />}
     {tab === 'Report' && <Card title="Assessment report" actions={<Copy text={report} />}><pre>{report}</pre></Card>}
     {tab === 'Reverify' && <Card title="Verification history">
       {findings.map(f => <SettingRow key={f.id} finding={f} />)}
-      {!findings.length && <Empty>No findings to verify.</Empty>}
+      {!findings.length && <Empty>{evidence ? 'No findings to verify.' : 'Findings appear after the scan completes.'}</Empty>}
       {!preview && <p>Run a new subscription scan from Tasks to collect updated evidence.</p>}
     </Card>}
   </div>;

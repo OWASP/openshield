@@ -89,6 +89,8 @@ export function Modal({ title, children, close, wide, drawer, className = '' }) 
   useEffect(() => {
     const dialog = ref.current;
     dialog.showModal();
+    // showModal focuses the close button. A dialog built around a search starts there instead.
+    dialog.querySelector('.os-search input')?.focus();
     return () => dialog.close();
   }, []);
   return <dialog ref={ref} aria-labelledby={id}

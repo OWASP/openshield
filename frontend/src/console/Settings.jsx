@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { LuActivity, LuBot, LuMessageSquare, LuNetwork, LuSettings2, LuShieldCheck } from 'react-icons/lu';
 import { useWorkspace } from './workspace';
-import { Button, Card, Field, PageTitle, Select, Setting, Switch } from './ui';
+import { Button, Card, Field, LocalNotice, PageTitle, Select, Setting, Switch } from './ui';
 
 function Preference({ name, title, description, fallback = false }) {
   const { data, settings } = useWorkspace();
@@ -40,6 +40,7 @@ function WorkerSettings() {
 export function Settings() {
   return <div className="os-page">
     <PageTitle title="System settings" />
+    <LocalNotice>These preferences stay in this tab. They do not change the server.</LocalNotice>
     <Card title="Traffic capture" icon={LuActivity}>
       <Preference name="capture" title="Capture API traffic" description="Record request paths, response codes and timings for this tab." />
       <Preference name="recording" title="LLM recording" description="Track new chat request metadata. Message content stays out of recordings." />
