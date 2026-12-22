@@ -24,6 +24,10 @@ REMEDIATION = (
 PLAYBOOK = "playbooks/cli/fix_az_db_003.sh"
 
 
+def violates(tls_required: bool) -> bool:
+    return not tls_required
+
+
 def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
     """Detect PostgreSQL Flexible Servers with SSL enforcement disabled."""
     findings: List[Dict[str, Any]] = []
@@ -57,7 +61,8 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
             continue
 
         ssl_value = str(getattr(ssl_param, "value", "on")).lower()
-        if ssl_value in ("off", "false", "0"):
+        tls_required = ssl_value not in ("off", "false", "0")
+        if violates(tls_required):
             findings.append(
                 {
                     "rule_id": RULE_ID,

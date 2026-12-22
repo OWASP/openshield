@@ -1,9 +1,10 @@
-"""Scan engine: loads rules dynamically and orchestrates a full subscription scan."""
+"""Load rules and orchestrate a cloud scan."""
 
 import importlib.util
 import inspect
 import logging
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -19,6 +20,7 @@ except Exception:
     _AzureHttpResponseError = None  # type: ignore[assignment,misc]
 
 from scanner.azure_client import AzureClient
+from scanner.cloud import Inventory
 from scanner.evaluation import EvaluationStatus, RuleEvaluation, subscription_scope_id
 from scanner.graph.snapshot_bridge import collect_snapshot
 
@@ -56,10 +58,11 @@ def make_serializable(data: Any) -> Any:
 
 
 class ScanEngine:
-    """Orchestrates Azure CSPM scans against a target subscription.
+    """Scan an Azure subscription or a normalized, authenticated inventory.
 
-    Rules are loaded dynamically at initialisation time from ``scanner/rules/``.
-    Each rule module must expose a ``scan(azure_client, subscription_id)``
+    Azure rules are loaded dynamically at initialisation time from ``scanner/rules/``.
+    Other clients supply normalized facts for the same evaluation loop.
+    Each Azure rule module must expose a ``scan(azure_client, subscription_id)``
     function and the module-level constants ``RULE_ID``, ``RULE_NAME``,
     ``SEVERITY``, ``CATEGORY``, ``FRAMEWORKS``, ``DESCRIPTION``,
     ``REMEDIATION``, and ``PLAYBOOK``. A rule that also exposes
@@ -68,10 +71,14 @@ class ScanEngine:
     """
 
     rule_load_failures: tuple[str, ...] = ()
+    inventory: Inventory | None = None
 
-    def __init__(self, subscription_id: str) -> None:
+    def __init__(self, subscription_id: str | None = None, *, inventory: Inventory | None = None) -> None:
+        if (subscription_id is None) == (inventory is None):
+            raise ValueError("Supply either a subscription or a cloud inventory")
+        self.inventory = inventory
         self.subscription_id = subscription_id
-        self.client = AzureClient(subscription_id)
+        self.client = inventory if inventory is not None else AzureClient(subscription_id)
         self.rules: List[Any] = []
         self.load_rules()
 
@@ -80,7 +87,13 @@ class ScanEngine:
     # ------------------------------------------------------------------ #
 
     def load_rules(self) -> None:
-        """Dynamically import every *.py file in scanner/rules/ as a rule module."""
+        """Select rules by evidence capability, or use the legacy Azure manifest."""
+        if self.inventory is not None:
+            from scanner.rules._cloud_common import controls_for
+
+            self.inventory.finish()
+            self.rules = controls_for(self.inventory)
+            return
         # Keep runtime discovery identical to CI validation and documentation
         # counts. A misnamed scratch module must never execute against a real
         # subscription without first passing the rule checks.
@@ -129,20 +142,20 @@ class ScanEngine:
             do not mark a rule failed when it also produced usable outcomes).
         """
         scan_id = scan_id or str(uuid.uuid4())
-        started_at = datetime.now(timezone.utc).isoformat()
+        started_at = self.inventory.started if self.inventory else datetime.now(timezone.utc).isoformat()
         findings: List[Dict[str, Any]] = []
         evaluations: List[RuleEvaluation] = []
         detected_at = datetime.now(timezone.utc).isoformat()
 
         # Collect an ARG inventory snapshot for graph population and rule enrichment.
         # Failure is non-fatal: rules fall back to direct SDK calls.
-        snapshot = collect_snapshot(self.client, self.subscription_id)
+        snapshot = None if self.inventory else collect_snapshot(self.client, self.subscription_id)
         self.snapshot = snapshot
 
         logger.info(
-            "Scan %s starting against subscription %s — %d rules loaded",
+            "Scan %s starting against scope %s — %d rules loaded",
             scan_id,
-            self.subscription_id,
+            self.inventory.scope if self.inventory else self.subscription_id,
             len(self.rules),
         )
 
@@ -155,7 +168,8 @@ class ScanEngine:
         # fail a rule when it also produced usable outcomes; if every outcome
         # is ERROR, the rule supplied no usable coverage and is failed. This
         # also covers inventory-wide failures, while preserving valid results
-        # from other inventories/resources.
+        # from other inventories/resources. Normalized collectors are stricter
+        # and surface every ERROR or UNKNOWN to the operator.
         failed_rule_ids = list(self.rule_load_failures)
         evaluations.extend(
             self._evaluator_error(rule_id, "RULE_LOAD_FAILED", "Expected rule could not be loaded.")
@@ -169,7 +183,11 @@ class ScanEngine:
                 # findings (collected below), so also calling scan() would only
                 # repeat the same Azure list calls and let the two paths drift.
                 rule_evaluations, completed = self._run_evaluate(rule, rule_id)
-                if not completed or (
+                if self.inventory and any(
+                    e.status in (EvaluationStatus.ERROR, EvaluationStatus.UNKNOWN) for e in rule_evaluations
+                ):
+                    failed_rule_ids.append(rule_id)
+                elif not completed or (
                     rule_evaluations and all(e.status == EvaluationStatus.ERROR for e in rule_evaluations)
                 ):
                     failed_rule_ids.append(rule_id)
@@ -243,20 +261,42 @@ class ScanEngine:
 
         result = {
             "scan_id": scan_id,
-            "subscription_id": self.subscription_id,
             "status": "completed",
-            "cve_enrichment_status": "PENDING",
             "started_at": started_at,
             "completed_at": completed_at,
             "total_findings": len(findings),
             "score": score,
             "severity_contract_version": CONTRACT_VERSION,
-            "snapshot_id": snapshot.snapshot_id if snapshot else None,
-            "snapshot_status": snapshot.status.value if snapshot else None,
             "findings": findings,
             "evaluations": [e.to_dict() for e in evaluations],
             "failed_rule_ids": failed_rule_ids,
         }
+        if self.inventory is None:
+            result.update(
+                subscription_id=self.subscription_id,
+                cve_enrichment_status="PENDING",
+                snapshot_id=snapshot.snapshot_id if snapshot else None,
+                snapshot_status=snapshot.status.value if snapshot else None,
+            )
+        else:
+            inventory = self.inventory
+            counts = Counter(e.status for e in evaluations)
+            gaps = list(inventory.gaps)
+            if not (counts["PASS"] or counts["FAIL"] or gaps or failed_rule_ids):
+                gaps.append({"scope": inventory.scope, "reason_code": "NO_APPLICABLE_CHECKS"})
+            result.update(
+                provider=inventory.provider,
+                scope=inventory.scope,
+                inventory=[
+                    {"resource_type": r.resource_type, "resource_id": r.resource_id}
+                    for r in inventory.resources.values()
+                ],
+                coverage={**inventory.coverage, "gaps": gaps, "evaluations": dict(counts)},
+                failed_rule_ids=sorted(set(failed_rule_ids)),
+                status="incomplete" if gaps or failed_rule_ids else "completed",
+            )
+            if gaps or failed_rule_ids or inventory.unsupported:
+                result["score"] = None
 
         logger.info("Scan %s complete — %d total finding(s). Normalising results...", scan_id, len(findings))
 
@@ -289,13 +329,16 @@ class ScanEngine:
         positions is added so the rule cannot read as clean.
         """
         try:
-            rule_evaluations = rule.evaluate(self.client, self.subscription_id)
+            rule_evaluations = rule.evaluate(
+                self.client, self.inventory.scope if self.inventory else self.subscription_id
+            )
             if not isinstance(rule_evaluations, list):
                 raise TypeError(f"evaluate() must return a list, got {type(rule_evaluations)}")
         except Exception as exc:
             RULE_ERRORS_TOTAL.labels(rule_id=rule_id).inc()
             logger.error("Rule %s evaluate() raised an exception: %s", rule_id, exc, exc_info=True)
-            return [self._evaluator_error(rule_id, "EVALUATOR_EXCEPTION", str(exc))], False
+            reason = "Provider evidence failed validation." if self.inventory else str(exc)
+            return [self._evaluator_error(rule_id, "EVALUATOR_EXCEPTION", reason)], False
 
         valid = [item for item in rule_evaluations if isinstance(item, RuleEvaluation)]
         malformed = [
@@ -314,7 +357,7 @@ class ScanEngine:
     def _evaluator_error(self, rule_id: str, reason_code: str, reason: str) -> RuleEvaluation:
         return RuleEvaluation(
             rule_id=rule_id,
-            resource_id=subscription_scope_id(self.subscription_id),
+            resource_id=self.inventory.scope if self.inventory else subscription_scope_id(self.subscription_id),
             resource_type="",
             status=EvaluationStatus.ERROR,
             reason_code=reason_code,
