@@ -31,6 +31,60 @@ def test_open_rejects_untrusted_endpoint():
         render_deploy._open(request)
 
 
+def _fake_render_pool(monkeypatch, response, calls):
+    class Pool:
+        def __init__(self, host, port, timeout):
+            calls.append((host, port, timeout))
+
+        def request(self, method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            return response
+
+        def close(self):
+            calls.append("closed")
+
+    monkeypatch.setattr(render_deploy.urllib3, "HTTPSConnectionPool", Pool)
+
+
+def test_open_refuses_redirects_with_bearer_token(monkeypatch):
+    calls = []
+    response = type(
+        "Response",
+        (),
+        {
+            "status": 302,
+            "reason": "Found",
+            "headers": {"Location": "https://example.com/steal"},
+            "data": b"redirect refused",
+        },
+    )()
+    _fake_render_pool(monkeypatch, response, calls)
+    request = render_deploy.urllib.request.Request("https://api.render.com/v1/services/srv/deploys")
+    request.add_header("Authorization", "Bearer secret")
+    with pytest.raises(urllib.error.HTTPError) as exc:
+        render_deploy._open(request)
+    assert exc.value.code == 302
+    assert calls[0] == ("api.render.com", 443, 30)
+    assert calls[1][0:2] == ("GET", "/v1/services/srv/deploys")
+    assert calls[1][2]["headers"]["Authorization"] == "Bearer secret"
+    assert calls[1][2]["redirect"] is False
+    assert calls[2] == "closed"
+
+
+def test_open_returns_success_body(monkeypatch):
+    calls = []
+    response = type("Response", (), {"status": 200, "data": b'{"id":"dep-api"}'})()
+    _fake_render_pool(monkeypatch, response, calls)
+    request = render_deploy.urllib.request.Request(
+        "https://api.render.com/v1/services/srv/deploys", data=b"{}", method="POST"
+    )
+    request.add_header("Authorization", "Bearer secret")
+    assert render_deploy._open(request) == '{"id":"dep-api"}'
+    assert calls[1][0:2] == ("POST", "/v1/services/srv/deploys")
+    assert calls[1][2]["body"] == b"{}"
+    assert calls[1][2]["redirect"] is False
+
+
 def sequence(monkeypatch, values):
     calls = []
     iterator = iter(values)
