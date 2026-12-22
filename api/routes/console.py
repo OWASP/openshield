@@ -1,6 +1,7 @@
 """Console workspace routes: saved configuration, private chats and records."""
 
 import logging
+import os
 from functools import wraps
 
 from flask import Blueprint, g, jsonify, request
@@ -8,6 +9,8 @@ from flask import Blueprint, g, jsonify, request
 from api.access import allowed_accounts, require_principal
 from api.models.finding import DatabaseManager
 from api.models.workspace import Conflict, WorkspaceStore
+from api.services import connections, external_tools, notifications
+from api.services.model_pool import provider_ready
 from api.services.workspace_schema import (
     BUILT_IN,
     FIXED_SETTINGS,
@@ -27,6 +30,7 @@ _ADMIN = ("admin",)
 _CONFLICTS = {
     "changed": "Someone else changed this entry. Reload to see the current version",
     "storage_full": "The workspace storage limit was reached",
+    "notifications_off": "Turn on this channel and the push master switch first",
     "not_provided": "This deployment does not provide that option",
 }
 
@@ -69,6 +73,20 @@ def _target(collection: str, item_id: str) -> None:
         raise ValidationError("entry is invalid")
 
 
+def _status(items: dict) -> dict:
+    """Which saved entries the server can actually connect. Names and states only."""
+    channels = connections.configured(connections.CHANNELS_ENV)
+    custom = connections.configured(connections.TOOLS_ENV)
+    servers = connections.configured(connections.MCP_ENV)
+    return {
+        "channels": [row["id"] for row in items.get("channels", []) if row["name"] in channels],
+        "tools": [row["id"] for row in items["tools"] if row["kind"] == "System" or row["name"] in custom],
+        "servers": [row["id"] for row in items.get("servers", []) if row["name"] in servers],
+        "profiles": [row["id"] for row in items.get("profiles", []) if provider_ready(row["provider"])],
+        "telegram": bool(os.environ.get(connections.TELEGRAM_TOKEN_ENV, "").strip()),
+    }
+
+
 @console_bp.get("/api/console")
 @require_principal()
 @_handled
@@ -90,7 +108,11 @@ def read_console():
     if request.args.get("revision") != revision:
         items = store.items(owner)
         items.pop("settings", None)
-        body |= {"items": {name: items.get(name, []) for name in SCHEMAS}, "settings": store.settings(owner)}
+        body |= {
+            "status": _status(items),
+            "items": {name: items.get(name, []) for name in SCHEMAS},
+            "settings": store.settings(owner),
+        }
     return jsonify(body)
 
 
@@ -152,3 +174,45 @@ def change_settings():
         raise Conflict("not_provided")
     _store().change_settings(patch, g.user["sub"], personal=False)
     return jsonify({"saved": True})
+
+
+@console_bp.get("/api/console-servers")
+@require_principal()
+@_handled
+def server_states():
+    """Connect to the enabled MCP servers and list their tools."""
+    fresh = request.args.get("fresh") == "1" and g.user["role"] in _ADMIN
+    states = {}
+    for row in _store().items(collections=["servers"]).get("servers", []):
+        if row["enabled"]:
+            state = external_tools.server_status(row["name"], fresh=fresh)
+            tools = [{key: tool[key] for key in ("name", "description", "allowed")} for tool in state["tools"]]
+            states[row["id"]] = {**state, "tools": tools}
+    return jsonify({"servers": states})
+
+
+@console_bp.post("/api/console-channels/<item_id>/test")
+@require_principal(*_ADMIN)
+@_handled
+def test_channel(item_id: str):
+    """Queue one test message. The worker sends it like any other."""
+    store = _store()
+    channels = store.items(collections=["channels"]).get("channels", [])
+    channel = next((row for row in channels if row["id"] == item_id), None)
+    if channel is None:
+        return jsonify({"error": "Channel not found"}), 404
+    if not channel["enabled"] or not store.settings()["notifications"]:
+        raise Conflict("notifications_off")
+    message = {"title": "Channel test", "text": "OpenShield can reach this channel.", "severity": "INFO"}
+    return jsonify({"id": notifications.queue(store, channel, message, g.user["sub"])}), 202
+
+
+@console_bp.post("/api/console-bot/test")
+@require_principal(*_ADMIN)
+@_handled
+def test_bot():
+    """Ask Telegram who the configured bot is."""
+    try:
+        return jsonify({"name": str(connections.telegram("getMe").get("username", ""))})
+    except connections.ConnectionFailed as exc:
+        return jsonify({"error": str(exc), "code": "bot_unavailable"}), 502

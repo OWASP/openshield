@@ -172,6 +172,67 @@ class WorkspaceStore:
                 for row in cur.fetchall()
             ]
 
+    # Deliveries
+
+    def due_deliveries(self, limit: int = 50) -> List[List[dict]]:
+        """Pending messages that are due, oldest first. A channel's digest is one group."""
+        with self._cursor() as cur:
+            cur.execute(
+                """SELECT record_id, account, body FROM workspace_records
+                   WHERE kind = 'delivery' AND body ->> 'status' = 'Pending'
+                     AND (body ->> 'due')::timestamptz <= clock_timestamp()
+                   ORDER BY created_at LIMIT %s""",
+                (limit,),
+            )
+            rows = [{**row["body"], "id": str(row["record_id"])} for row in cur.fetchall()]
+        groups: Dict[str, List[dict]] = {}
+        for row in rows:
+            groups.setdefault(row["channel_id"] if row.get("digest") else row["id"], []).append(row)
+        return list(groups.values())
+
+    def finish_deliveries(self, group: List[dict], status: str, error: str, retry_seconds: Optional[int]) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """UPDATE workspace_records
+                   SET body = body || jsonb_build_object(
+                       'status', %s::text, 'error', %s::text, 'attempts', (body ->> 'attempts')::int + 1,
+                       'finished', clock_timestamp(),
+                       'due', clock_timestamp() + make_interval(secs => %s))
+                   WHERE record_id = ANY(%s::uuid[])""",
+                (status, error, retry_seconds or 0, [row["id"] for row in group]),
+            )
+
+    def sent_last_minute(self, channel_id: str) -> int:
+        with self._cursor() as cur:
+            cur.execute(
+                """SELECT COUNT(DISTINCT body ->> 'finished') AS total FROM workspace_records
+                   WHERE kind = 'delivery' AND body ->> 'channel_id' = %s AND body ->> 'status' = 'Sent'
+                     AND (body ->> 'finished')::timestamptz > clock_timestamp() - interval '1 minute'""",
+                (channel_id,),
+            )
+            return cur.fetchone()["total"]
+
+    # Worker progress. Its owner cannot be a signed-in user's view.
+
+    def get_state(self, key: str) -> dict:
+        with self._cursor() as cur:
+            cur.execute(
+                "SELECT body FROM workspace_items WHERE collection = 'state' AND owner = '~worker' AND item_id = %s",
+                (key,),
+            )
+            row = cur.fetchone()
+        return row["body"] if row else {}
+
+    def set_state(self, key: str, body: dict) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """INSERT INTO workspace_items (collection, owner, item_id, body, updated_by)
+                   VALUES ('state', '~worker', %s, %s, 'worker')
+                   ON CONFLICT (collection, owner, item_id) DO UPDATE
+                   SET body = EXCLUDED.body, updated_at = clock_timestamp()""",
+                (key, json.dumps(body, default=str)),
+            )
+
     def prune(self) -> int:
         """Drop old records. The history of configuration changes is kept."""
         with self._cursor() as cur:

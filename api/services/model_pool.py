@@ -29,6 +29,34 @@ class NoModel(Exception):
     """No saved profile can be used."""
 
 
+def server_model() -> tuple:
+    """Return ``(provider arguments, problem)`` for the model set in the environment."""
+    # Azure OpenAI (in-tenant) is the default backend; an operator can bring
+    # their own key for openai or anthropic by setting AI_PROVIDER + AI_API_KEY.
+    provider = os.environ.get("AI_PROVIDER", "azure_openai")
+    api_key = os.environ.get("AI_API_KEY", "")
+    endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT")
+    deployment = os.environ.get("AZURE_OPENAI_DEPLOYMENT")
+    # azure_openai can authenticate via Managed Identity (empty api_key is valid);
+    # all other providers require an explicit key.
+    if not api_key and provider != "azure_openai":
+        return None, "AI provider not configured"
+    if provider == "azure_openai" and not (endpoint and deployment):
+        return None, "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_DEPLOYMENT are required for azure_openai"
+    return {
+        "provider": provider,
+        "api_key": api_key,
+        "model": os.environ.get("AI_MODEL"),  # None means the provider uses its default
+        "azure_endpoint": endpoint,
+        "azure_deployment": deployment,
+    }, None
+
+
+def provider_ready(provider: str) -> bool:
+    """Whether the server has what this provider needs."""
+    return connection({"id": "", "name": "", "provider": provider, "model": "-"}) is not None
+
+
 def connection(profile: Dict[str, Any]) -> Optional[Dict[str, str]]:
     """Return the profile in the form ``model_profiles.complete`` takes, or None if the server lacks its settings."""
     client, key_env, url_env, suffix = _CONNECTIONS[profile["provider"]]

@@ -11,6 +11,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from api.auth import SHARED_SECRET_MODE, KNOWN_ROLES, WRITE_ROLES, TokenRejected, build_verifier
 from api.models.finding import DatabaseManager, get_pool_stats
+from api.traffic import register_traffic
 from api.ui import is_ui_request, register_ui, ui_directory
 from api.observability import (
     configure_logging,
@@ -205,6 +206,7 @@ def create_app() -> Flask:
             "subscription(s) this deployment is authorized to scan."
         )
 
+    register_traffic(app)
     ui = ui_directory()
 
     @app.teardown_appcontext

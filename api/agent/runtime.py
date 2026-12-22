@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List
 
 from api.agent.agent import TOOL_SCHEMAS, run_agent
 from api.models.workspace import WorkspaceStore
-from api.services import interception
+from api.services import external_tools, interception
 from api.services.model_pool import ModelPool, NoModel
 from openshield.accounts import AZURE, account_ref
 
@@ -96,7 +96,7 @@ def ask(
     ``fallback`` holds the provider arguments of the server's own model, used
     when no saved profile is active and usable.
     """
-    items = store.items(collections=["agents", "tools", "skills", "profiles", "policies", "exclusions"])
+    items = store.items(collections=["agents", "tools", "skills", "profiles", "policies", "exclusions", "servers"])
     settings = store.settings()
     agent = next((row for row in items["agents"] if row["id"] == agent_id), None)
     if agent is None:
@@ -109,6 +109,15 @@ def ask(
     enabled = {row["name"] for row in _bound(items["tools"], agent_id) if row["kind"] == "System"}
     skills = _bound(items.get("skills", []), agent_id)
     used: List[str] = []
+    linked = {key for skill in skills for key in skill.get("servers", [])}
+    servers = [
+        row
+        for row in items.get("servers", [])
+        if row.get("enabled") and (agent_id in row.get("bindings", []) or row["id"] in linked)
+    ]
+    custom = [row for row in _bound(items["tools"], agent_id) if row["kind"] == "Custom"]
+    extra = {**external_tools.for_agent(servers, custom, role), **_skill_tool(skills, used)}
+    tool_ids = {row["name"]: row["id"] for row in custom}
 
     def on_call(name: str, args: dict, duration: int, worked: bool) -> None:
         call = {"tool": name, "input": str(args)[:_INPUT_LIMIT], "duration": duration}
@@ -117,8 +126,13 @@ def ask(
         store.record("call", actor, {**entry, **call, "status": "Success" if worked else "Failed"}, account)
 
     def refuse(name: str, args: dict) -> str:
-        action = _ACTIONS.get(name)
-        if action is None or name not in settings.get("scopeTools", _ACTIONS):
+        if name == "use_skill":
+            return ""
+        # A tool from outside has no known action, so only rules for all actions apply to it.
+        action = _ACTIONS.get(name, "All actions")
+        scope = settings.get("scopeTools")
+        known = name in _ACTIONS or name in tool_ids
+        if scope is not None and known and tool_ids.get(name, name) not in scope:
             return ""
         finding = args.get("finding_id")
         row = db.get_finding_by_id(finding, accounts=[account]) if type(finding) is int else None
@@ -160,7 +174,7 @@ def ask(
         complete=pool.complete if pool else None,
         tools=[schema for schema in TOOL_SCHEMAS if schema["function"]["name"] in enabled],
         instructions=_instructions(agent, skills),
-        extra_tools=_skill_tool(skills, used),
+        extra_tools=extra,
         refuse=refuse,
         on_call=on_call,
         deadline=deadline,

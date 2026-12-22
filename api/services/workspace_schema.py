@@ -335,6 +335,8 @@ def clean_item(collection: str, item_id: str, value: Any) -> dict:
             _fail("built-in entries keep their name")
     if collection == "tools" and not built_in and not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]{0,63}", clean["name"]):
         _fail("tool name is invalid")
+    if collection == "tools" and not built_in and clean["name"] in {*BUILT_IN["tools"], "use_skill"}:
+        _fail("tool name is reserved")
     if collection == "agents":
         if clean.get("trigger") == "Scheduled" and not re.fullmatch(
             r"([01]\d|2[0-3]):[0-5]\d", clean.get("schedule", "")

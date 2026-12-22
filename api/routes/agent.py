@@ -11,7 +11,7 @@ from api.models.finding import DatabaseManager
 from api.models.workspace import WorkspaceStore
 from api.rate_limit import _check_and_record, rate_limit
 from api.routes.scans import _subscription_is_authorized
-from api.services.model_pool import NoModel
+from api.services.model_pool import NoModel, server_model
 from api.services.workspace_schema import ITEM_ID
 
 agent_bp = Blueprint("agent", __name__)
@@ -20,29 +20,6 @@ logger = logging.getLogger(__name__)
 
 # Below the browser's 90 second wait and the web server's 120 second limit.
 MAX_ANSWER_SECONDS = 80
-
-
-def server_model() -> tuple:
-    """Return ``(provider arguments, problem)`` for the model set in the environment."""
-    # Azure OpenAI (in-tenant) is the default backend; an operator can bring
-    # their own key for openai or anthropic by setting AI_PROVIDER + AI_API_KEY.
-    provider = os.environ.get("AI_PROVIDER", "azure_openai")
-    api_key = os.environ.get("AI_API_KEY", "")
-    endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT")
-    deployment = os.environ.get("AZURE_OPENAI_DEPLOYMENT")
-    # azure_openai can authenticate via Managed Identity (empty api_key is valid);
-    # all other providers require an explicit key.
-    if not api_key and provider != "azure_openai":
-        return None, "AI provider not configured"
-    if provider == "azure_openai" and not (endpoint and deployment):
-        return None, "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_DEPLOYMENT are required for azure_openai"
-    return {
-        "provider": provider,
-        "api_key": api_key,
-        "model": os.environ.get("AI_MODEL"),  # None means the provider uses its default
-        "azure_endpoint": endpoint,
-        "azure_deployment": deployment,
-    }, None
 
 
 def _get_db() -> DatabaseManager:

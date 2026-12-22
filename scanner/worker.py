@@ -25,7 +25,7 @@ from api.observability import (
     configure_logging,
     init_sentry,
 )
-from scanner import investigation_worker
+from scanner import automation, investigation_worker
 from scanner.engine import ScanEngine
 from scanner.enrichment_worker import process_enrichment_job
 from scanner.graph.graph_populator import populate_graph
@@ -281,4 +281,5 @@ def run_worker():
 if __name__ == "__main__":
     if os.environ.get("DATABASE_URL"):
         investigation_worker.start(os.environ["DATABASE_URL"])
+        automation.start(os.environ["DATABASE_URL"])
     run_worker()
