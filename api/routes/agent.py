@@ -10,7 +10,7 @@ from api.agent.runtime import AgentUnavailable, ask
 from api.models.finding import DatabaseManager
 from api.models.workspace import WorkspaceStore
 from api.rate_limit import _check_and_record, rate_limit
-from api.routes.scans import requested_account
+from api.routes.scans import MissingSubscription, requested_account
 from api.access import is_allowed
 from api.services.model_pool import NoModel, server_model
 from api.services.workspace_schema import ITEM_ID
@@ -73,6 +73,8 @@ def agent_query():
 
     try:
         cloud, subscription_id = requested_account(body)
+    except MissingSubscription:
+        return jsonify({"error": "subscription_id is required"}), 400
     except ValidationError:
         return jsonify({"error": "Invalid account selection"}), 400
 

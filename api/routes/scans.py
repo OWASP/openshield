@@ -48,6 +48,10 @@ def _subscription_is_authorized(subscription_id: str) -> bool:
     return is_allowed(AZURE, subscription_id)
 
 
+class MissingSubscription(ValidationError):
+    """No account was supplied and the deployment has no default."""
+
+
 def requested_account(body: dict) -> tuple[str, str]:
     """Return ``(provider, account_id)`` named by ``account`` or ``subscription_id``."""
     if body.get("account"):
@@ -59,7 +63,7 @@ def requested_account(body: dict) -> tuple[str, str]:
             raise ValidationError("account is invalid") from exc
     subscription_id = body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
     if not subscription_id:
-        raise ValidationError("subscription_id is required")
+        raise MissingSubscription("subscription_id is required")
     return AZURE, subscription_id
 
 
