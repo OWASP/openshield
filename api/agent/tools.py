@@ -218,24 +218,58 @@ def get_compliance_posture(
         return {"framework": framework, "error": "db_error"}
 
 
-def get_attack_paths(db_conn, scan_id: str, tenant_id: str) -> dict:
-    """Return BFS attack paths for a scan.
+def get_attack_paths(db_conn, scan_id: str, subscription_id: str, tenant_id: str, cloud: str = AZURE) -> dict:
+    """Return the routes an attack test confirmed and the paths the evidence graph derives.
 
-    Returns a not_available response until the graph traversal PRs (#352-354)
-    are deployed. Returning a clear status prevents the agent from interpreting
-    an empty list as "no attack paths found".
+    ``scan_id`` may be empty for the latest completed scan. The account filter
+    keeps a guessed scan ID from reading another account. The answer says when
+    something was not examined, so that an empty list is not read as "safe".
     """
-    logger.warning(
-        "get_attack_paths called for scan_id=%s but attack path traversal is not yet deployed",
-        scan_id,
-    )
+    if scan_id:
+        try:
+            scan_id = str(uuid.UUID(scan_id))
+        except ValueError:
+            return {"error": "scan_id must be a scan's UUID"}
+    with db_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT scan_id::text, attack_report FROM scans
+            WHERE provider = %s AND lower(subscription_id) = lower(%s) AND status = 'completed'
+              AND (%s = '' OR scan_id::text = %s)
+            ORDER BY completed_at DESC LIMIT 1
+            """,
+            (cloud, subscription_id, scan_id, scan_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return {"status": "no_completed_scan"}
+        scan_id, report = row
+        cur.execute(
+            """
+            SELECT src.name, tgt.name, tgt.resource_type, ap.relationship_types, ap.min_confidence
+            FROM attack_paths ap
+            JOIN graph_nodes src ON src.node_id = ap.source_node_id
+            JOIN graph_nodes tgt ON tgt.node_id = ap.target_node_id
+            WHERE ap.scan_id = %s::uuid AND lower(src.subscription_id) = lower(%s)
+              AND lower(tgt.subscription_id) = lower(%s)
+            ORDER BY ap.path_length, ap.min_confidence DESC LIMIT 20
+            """,
+            (scan_id, subscription_id, subscription_id),
+        )
+        paths = cur.fetchall()
     return {
-        "status": "not_available",
-        "reason": (
-            "Attack path traversal is not yet available in this deployment. "
-            "The graph traversal feature is pending deployment. "
-            "Use get_findings to review individual security findings instead."
-        ),
+        "status": "ok",
+        "scan_id": scan_id,
+        "attack_test": "done" if report else "not run for this scan",
+        "confirmed_routes": (report or {}).get("routes", [])[:20],
+        "possible_backdoors": (report or {}).get("persistence", [])[:20],
+        "derived_paths": [
+            {"from": a, "to": b, "type": kind, "via": list(via), "confidence": float(sure)}
+            for a, b, kind, via, sure in paths
+        ],
+        "note": "Derived paths come from configuration and were not tested."
+        if cloud == AZURE
+        else "Derived paths exist for Azure only.",
     }
 
 

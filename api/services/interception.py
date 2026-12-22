@@ -49,7 +49,9 @@ def resource(resource_id: str, provider: str, account_id: str) -> Dict[str, Any]
     return {
         "id": (resource_id or "").lower().rstrip("/"),
         # A rule naming a storage account also covers the containers inside it.
-        "names": {part.lower() for part in (parts[6:] if group else parts[-1:])},
+        "names": {
+            part.lower() for part in (parts[6:] if group else parts[-1:] + re.split("[/:]", resource_id or "")[-1:])
+        },
         "group": group.group(1).lower() if group else "",
         "accounts": {account_id.lower(), f"{provider}:{account_id}".lower()},
     }

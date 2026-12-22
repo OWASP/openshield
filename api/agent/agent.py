@@ -85,11 +85,11 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "get_attack_paths",
-            "description": "Attack paths for a completed scan.",
+            "description": "Confirmed attack routes, possible backdoors and derived paths. Default: latest scan.",
             "parameters": {
                 "type": "object",
                 "properties": {"scan_id": {"type": "string"}},
-                "required": ["scan_id"],
+                "required": [],
             },
         },
     },
@@ -172,7 +172,7 @@ def _dispatch_tool(
                 db_conn, args.get("framework", "cis"), subscription_id, tenant_id, cloud
             )
         if tool_name == "get_attack_paths":
-            return _tools.get_attack_paths(read_conn, str(args.get("scan_id", "")), tenant_id)
+            return _tools.get_attack_paths(read_conn, str(args.get("scan_id") or ""), subscription_id, tenant_id, cloud)
         if tool_name == "explain_finding":
             finding_id = args.get("finding_id")
             if not isinstance(finding_id, int):

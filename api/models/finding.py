@@ -429,6 +429,7 @@ class DatabaseManager:
                         error_message = NULL,
                         severity_contract_version = %s,
                         rule_outcomes_json = COALESCE(rule_outcomes_json, %s::jsonb),
+                        attack_report = %s::jsonb,
                         lease_owner = NULL,
                         lease_expires_at = NULL,
                         -- The mapping-pack provenance captured by a scan_id's
@@ -463,6 +464,7 @@ class DatabaseManager:
                         scan_result.get("cve_enrichment_status", "PENDING"),
                         CONTRACT_VERSION,
                         rule_outcomes_json,
+                        json.dumps(scan_result["attack_report"]) if scan_result.get("attack_report") else None,
                         mapping_snapshot,
                         mapping_snapshot,
                         scan_result["scan_id"],
@@ -1322,6 +1324,7 @@ class DatabaseManager:
         provider: str = AZURE,
         idempotency_key: Optional[str] = None,
         max_scans_per_hour: int = 0,
+        attack_authorized_by: Optional[str] = None,
     ) -> tuple[Dict[str, Any], bool]:
         """Atomically admit one scan or return its durable logical predecessor.
 
@@ -1385,9 +1388,9 @@ class DatabaseManager:
                     """
                     INSERT INTO scans (
                         scan_id, provider, subscription_id, started_at, status, attempt_count,
-                        idempotency_key
+                        idempotency_key, attack_authorized_by
                     )
-                    VALUES (%s, %s, %s, %s, 'pending', 0, %s)
+                    VALUES (%s, %s, %s, %s, 'pending', 0, %s, %s)
                     RETURNING *
                     """,
                     (
@@ -1396,6 +1399,7 @@ class DatabaseManager:
                         subscription_id,
                         datetime.now(timezone.utc).isoformat(),
                         idempotency_key,
+                        attack_authorized_by,
                     ),
                 )
                 admitted = dict(cur.fetchone())

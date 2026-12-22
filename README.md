@@ -332,6 +332,7 @@ Contributors are credited below.
 - [x] Project website with docs, blog, rules gallery, and playground
 - [x] Live end-to-end data wiring (all API endpoints serving real data)
 - [x] Standalone CLI scans for Azure, AWS, Contabo and Google Cloud
+- [x] Attack tests that confirm from outside what a scan found exposed (see [Attack test](docs/attack-test.md))
 - [x] AWS and Google Cloud scanning, and OCSF results of other clouds (see [Connect your clouds](docs/multicloud.md))
 - [ ] Contabo scanning in hosted services
 

@@ -1,7 +1,9 @@
 """AWS and Google Cloud checks against recorded shapes. No request leaves the test."""
 
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import boto3
 import google.auth
@@ -24,6 +26,22 @@ def ec2_group(name, protocol="tcp", low=None, high=None, ranges=OPEN, v6=()):
     return {"GroupId": "sg-" + name, "GroupName": name, "IpPermissions": [rule]}
 
 
+def managed(name):
+    return {"PolicyName": name, "PolicyArn": f"arn:aws:iam::aws:policy/{name}"}
+
+
+def user_detail(name, groups=(), managed=()):
+    policies = [{"PolicyName": n, "PolicyArn": f"arn:aws:iam::aws:policy/{n}"} for n in managed]
+    arn = f"arn:aws:iam::{ACCOUNT}:user/{name}"
+    return {"UserName": name, "Arn": arn, "GroupList": list(groups), "AttachedManagedPolicies": policies}
+
+
+def role_detail(name, principal, **more):
+    statement = {"Effect": "Allow", "Principal": principal, "Action": "sts:AssumeRole", **more}
+    trust = quote(json.dumps({"Version": "2012-10-17", "Statement": [statement]}))
+    return {"RoleName": name, "Arn": f"arn:aws:iam::{ACCOUNT}:role/{name}", "AssumeRolePolicyDocument": trust}
+
+
 def bad_account():
     """One of every problem, next to a resource without it."""
     return {
@@ -44,6 +62,25 @@ def bad_account():
             ],
             "IsTruncated": False,
         },
+        "GetAccountAuthorizationDetails": {
+            "UserDetailList": [
+                user_detail("boss", managed=["AdministratorAccess"]),
+                user_detail("member", groups=["admins"]),
+                user_detail("reader", managed=["ReadOnlyAccess"], groups=["staff"]),
+            ],
+            "GroupDetailList": [
+                {"GroupName": "admins", "AttachedManagedPolicies": [managed("AdministratorAccess")]},
+                {"GroupName": "staff", "AttachedManagedPolicies": []},
+            ],
+            "RoleDetailList": [
+                role_detail("anyone", {"AWS": "*"}),
+                role_detail("vendor", {"AWS": ["arn:aws:iam::999999999999:root", "AIDADELETEDUSER"]}),
+                role_detail("checked", {"AWS": "999999999999"}, Condition={"StringEquals": {"sts:ExternalId": "x"}}),
+                role_detail("own", {"AWS": f"arn:aws:iam::{ACCOUNT}:root"}),
+                role_detail("service", {"Service": "ec2.amazonaws.com"}),
+                role_detail("denied", "*", Effect="Deny"),
+            ],
+        },
         "GetLoginProfile": lambda p: (
             "NoSuchEntity"
             if p["UserName"] == "robot"
@@ -63,7 +100,7 @@ def bad_account():
         "GetPublicAccessBlock": lambda p: (
             "NoSuchPublicAccessBlockConfiguration"
             if p.get("Bucket") != "closed"
-            else {"PublicAccessBlockConfiguration": dict.fromkeys(aws._BLOCKS, True)}
+            else {"PublicAccessBlockConfiguration": dict.fromkeys(aws.BLOCKS, True)}
         ),
         "ListBuckets": {
             "Buckets": [{"Name": n, "BucketRegion": "eu-west-1"} for n in ("policy", "acl", "closed", "denied")]
@@ -143,9 +180,10 @@ def amazon(monkeypatch):
         value = value(sent) if callable(value) else value
         if isinstance(value, str):
             raise ClientError({"Error": {"Code": value, "Message": value}}, model.name)
-        report = ParamValidator().validate(value, model.output_shape)
-        assert not report.has_errors(), f"{model.name}: {report.generate_report()}"
-        return SimpleNamespace(status_code=200), dict(value)
+        if model.output_shape:
+            report = ParamValidator().validate(value, model.output_shape)
+            assert not report.has_errors(), f"{model.name}: {report.generate_report()}"
+        return SimpleNamespace(status_code=200, raw=None), dict(value)
 
     def client(self, *args, **kwargs):
         made = original(self, *args, **kwargs)
@@ -176,6 +214,10 @@ def test_aws_reports_each_problem_and_leaves_safe_resources_out(amazon):
         ("AWS-IAM-003", "Password policy"),
         ("AWS-IAM-004", "bare"),
         ("AWS-IAM-005", "robot"),
+        ("AWS-IAM-006", "anyone"),
+        ("AWS-IAM-006", "vendor"),
+        ("AWS-IAM-007", "boss"),
+        ("AWS-IAM-007", "member"),
         ("AWS-LOG-001", "CloudTrail"),
         ("AWS-RDS-001", "shop"),
         ("AWS-RDS-002", "shop"),
@@ -195,7 +237,7 @@ def test_aws_settings_that_are_right_are_not_reported(amazon):
         "GetAccountPasswordPolicy": {"PasswordPolicy": {"MinimumPasswordLength": 14, "ExpirePasswords": False}},
         "GetTrailStatus": {"IsLogging": True},
         "DescribeVolumes": {"Volumes": []},
-        "GetPublicAccessBlock": {"PublicAccessBlockConfiguration": dict.fromkeys(aws._BLOCKS, True)},
+        "GetPublicAccessBlock": {"PublicAccessBlockConfiguration": dict.fromkeys(aws.BLOCKS, True)},
     }
     rules = {rule for rule, _ in reported(amazon.scan())}
     assert not rules & {
@@ -265,7 +307,13 @@ def bad_project():
     return {
         f"/v3/projects/{PROJECT}": {"name": "projects/42"},
         f"/v3/projects/{PROJECT}:getIamPolicy": {
-            "bindings": [EVERYONE, {"role": "roles/editor", "members": ["user:a@example.com", "serviceAccount:" + SA]}]
+            "bindings": [
+                EVERYONE,
+                {
+                    "role": "roles/editor",
+                    "members": ["user:a@example.com", "user:me@gmail.com", "serviceAccount:" + SA],
+                },
+            ]
         },
         f"/v1/projects/{PROJECT}/serviceAccounts": {
             "accounts": [{"uniqueId": "7", "email": SA, "name": f"projects/{PROJECT}/serviceAccounts/{SA}"}]
@@ -343,6 +391,7 @@ def test_google_cloud_reports_each_problem_and_leaves_safe_resources_out(google_
         ("GCP-IAM-001", PROJECT),
         ("GCP-IAM-002", SA),
         ("GCP-IAM-003", SA),
+        ("GCP-IAM-004", "me@gmail.com"),
         ("GCP-NET-001", "ssh"),
         ("GCP-NET-002", "all"),
         ("GCP-SQL-001", "db"),

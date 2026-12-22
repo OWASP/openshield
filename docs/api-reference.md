@@ -245,6 +245,11 @@ For AWS and Google Cloud, send `{"account": "aws:123456789012"}` or
 `{"account": "gcp:my-project"}` instead. Other providers return `400`, because
 an outside collector scans them.
 
+`"attack_test": true` adds an [attack test](attack-test.md). It needs the `admin`
+role. It returns `409` with `account_not_listed` if the account is not on the
+deployment's list, or `scan_in_progress` if a scan without a test is active. The
+result is `attack_report` on the scan.
+
 ### Admission semantics
 
 Admission is serialized per subscription and enforced by the database, so concurrent and replayed triggers converge on one logical scan rather than creating duplicates:

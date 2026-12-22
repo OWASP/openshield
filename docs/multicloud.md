@@ -2,12 +2,13 @@
 
 | Cloud | How | What you get |
 | --- | --- | --- |
-| Azure | Built-in scanner | All rules, compliance, attack paths, investigations and approved fixes |
-| AWS | Built-in scanner | 15 read-only checks |
-| Google Cloud | Built-in scanner | 10 read-only checks |
+| Azure | Built-in scanner | All rules, compliance, attack paths, attack tests, investigations and approved fixes |
+| AWS | Built-in scanner | 17 read-only checks, attack tests, and approved fixes for public buckets |
+| Google Cloud | Built-in scanner | 11 read-only checks, attack tests, and approved fixes for public buckets |
 | Any other | Send results from another scanner | Findings, assets, reviews, notifications and agents |
 
-Compliance scores, attack paths, CVE lookup and approved fixes cover Azure only.
+Compliance scores, derived attack paths and CVE lookup cover Azure only. See
+[Attack test](attack-test.md) and [Investigations](investigations.md).
 
 An account is written `<provider>:<account id>`, such as `aws:123456789012`,
 `gcp:my-project` or `oracle:my-tenancy`. List every account this install may
@@ -20,6 +21,10 @@ OPENSHIELD_AUTHORIZED_ACCOUNTS=aws:123456789012,gcp:my-project,oracle:my-tenancy
 For the self-hosted install, put this page's settings in `deploy/.env` and run
 `./deploy/install.sh` again. To scan, open **Tasks**, choose **New scan** and
 enter the account.
+
+To test the connection to every listed account, run
+`docker compose -f deploy/compose.yml exec worker python -m openshield.check`.
+The install script does this for you.
 
 A check that could not read what it needs is never shown as passed. The scan's
 page lists it under "This result is incomplete".
@@ -37,6 +42,7 @@ policy `SecurityAudit`, and trust the identity OpenShield runs as. Then set:
 | `OPENSHIELD_AWS_REGIONS` | Optional. Default: every region enabled in the account |
 
 The checks cover the root user, password policy, user MFA, old access keys,
+roles open to other accounts, permanent administrators,
 public S3 buckets, open security groups, IMDSv1, public or unencrypted EBS, RDS
 exposure and encryption, and CloudTrail.
 
@@ -54,7 +60,8 @@ On a Google Cloud host, attach the service account to the host. Elsewhere, set
 echo "OPENSHIELD_GCP_CREDENTIALS=$(python3 -c 'import json; print(json.dumps(json.load(open("key.json"))))')" >> deploy/.env
 ```
 
-The checks cover public roles, Owner and Editor service accounts, old keys,
+The checks cover public roles, Owner and Editor service accounts and personal
+accounts, old keys,
 public buckets, open firewall rules, default service accounts on instances, and
 Cloud SQL exposure and encryption. An API that is turned off counts as unused.
 

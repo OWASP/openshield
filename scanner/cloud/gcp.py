@@ -18,14 +18,14 @@ KEY_MAX_DAYS = 90
 # Google has no read-only scope for every API used here. The roles limit access.
 _SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]
 _PROJECTS = "https://cloudresourcemanager.googleapis.com/v3/projects/"
-_BUCKETS = "https://storage.googleapis.com/storage/v1/b"
-_COMPUTE = "https://compute.googleapis.com/compute/v1/projects/"
+BUCKETS = "https://storage.googleapis.com/storage/v1/b"
+COMPUTE = "https://compute.googleapis.com/compute/v1/projects/"
 _IAM = "https://iam.googleapis.com/v1/projects/"
-_SQL = "https://sqladmin.googleapis.com/v1/projects/"
+SQL = "https://sqladmin.googleapis.com/v1/projects/"
 
 
 class GcpError(Exception):
-    pass
+    status = 0
 
 
 class ServiceDisabled(GcpError):
@@ -39,7 +39,13 @@ def _error(response: Any) -> GcpError:
     except (ValueError, KeyError, TypeError, AttributeError):
         reasons = set()
     kind = ServiceDisabled if reasons & {"SERVICE_DISABLED", "accessNotConfigured"} else GcpError
-    return kind(f"HTTP {response.status_code}")
+    error = kind(f"HTTP {response.status_code}")
+    error.status = response.status_code
+    return error
+
+
+def session_from_key(raw: str) -> AuthorizedSession:
+    return AuthorizedSession(service_account.Credentials.from_service_account_info(json.loads(raw), scopes=_SCOPES))
 
 
 class GcpClient:
@@ -53,11 +59,7 @@ class GcpClient:
     def connect(self) -> None:
         try:
             raw = os.environ.get(CREDENTIALS_ENV, "").strip()
-            if raw:
-                credentials = service_account.Credentials.from_service_account_info(json.loads(raw), scopes=_SCOPES)
-            else:
-                credentials, _ = google.auth.default(scopes=_SCOPES)
-            self._session = AuthorizedSession(credentials)
+            self._session = session_from_key(raw) if raw else AuthorizedSession(google.auth.default(scopes=_SCOPES)[0])
             self.number = self.call(_PROJECTS + self.account_id)["name"].split("/")[1]
         except (GoogleAuthError, ValueError) as exc:
             raise ScanUnavailable("Google Cloud did not accept the server's credentials.") from exc
@@ -65,6 +67,10 @@ class GcpClient:
             raise ScanUnavailable("Enable the Cloud Resource Manager API in the project.") from exc
         except GcpError as exc:
             raise ScanUnavailable("Google Cloud did not allow reading this project.") from exc
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.number)
 
     def regions(self) -> List[str]:
         return []
@@ -117,6 +123,14 @@ BASIC_ROLE = Rule(
     "Anyone who controls this service account can change almost everything in the project.",
     "Replace the basic role with the predefined roles the workload needs.",
 )
+PERSONAL_OWNER = Rule(
+    "GCP-IAM-004",
+    "Personal Google account has the Owner or Editor role",
+    "HIGH",
+    "Identity",
+    "Your organization does not control this account. Adding one is also a way to keep access after a break-in.",
+    "Confirm who owns the account. Remove the role and use an account your organization manages.",
+)
 OLD_KEYS = Rule(
     "GCP-IAM-003",
     "Service account key is older than 90 days",
@@ -130,7 +144,7 @@ OLD_KEYS = Rule(
 def _project_policy(gcp: GcpClient, _region: str) -> Iterator[Any]:
     body = {"options": {"requestedPolicyVersion": 3}}
     policy = gcp.call(_PROJECTS + gcp.account_id + ":getIamPolicy", body=body)
-    public, basic = set(), {}
+    public, basic, personal = set(), {}, {}
     for binding in policy.get("bindings", []):
         members = binding.get("members", [])
         if PUBLIC_MEMBERS & set(members):
@@ -139,6 +153,8 @@ def _project_policy(gcp: GcpClient, _region: str) -> Iterator[Any]:
             for member in members:
                 if member.startswith("serviceAccount:"):
                     basic.setdefault(member.partition(":")[2], set()).add(binding["role"])
+                elif member.startswith("user:") and member.endswith(("@gmail.com", "@googlemail.com")):
+                    personal.setdefault(member.partition(":")[2], set()).add(binding["role"])
     project = f"//cloudresourcemanager.googleapis.com/projects/{gcp.account_id}"
     if public:
         kind = "cloudresourcemanager.googleapis.com/Project"
@@ -146,6 +162,9 @@ def _project_policy(gcp: GcpClient, _region: str) -> Iterator[Any]:
     for email, roles in sorted(basic.items()):
         where = f"//iam.googleapis.com/projects/{gcp.account_id}/serviceAccounts/{email}"
         yield Hit(BASIC_ROLE, where, email, "iam.googleapis.com/ServiceAccount", {"roles": sorted(roles)})
+    for email, roles in sorted(personal.items()):
+        kind = "cloudresourcemanager.googleapis.com/ProjectMember"
+        yield Hit(PERSONAL_OWNER, f"{project}/members/{email}", email, kind, {"roles": sorted(roles)})
 
 
 def _keys(gcp: GcpClient, _region: str) -> Iterator[Any]:
@@ -183,12 +202,12 @@ BUCKET_ACLS = Rule(
 
 
 def _buckets(gcp: GcpClient, _region: str) -> Iterator[Any]:
-    for bucket in gcp.rows(_BUCKETS, "items", project=gcp.account_id):
+    for bucket in gcp.rows(BUCKETS, "items", project=gcp.account_id):
         name, settings = bucket["name"], bucket.get("iamConfiguration", {})
         where, kind = f"//storage.googleapis.com/{name}", "storage.googleapis.com/Bucket"
         if settings.get("publicAccessPrevention") != "enforced":
             try:
-                policy = gcp.call(f"{_BUCKETS}/{name}/iam", {"optionsRequestedPolicyVersion": 3})
+                policy = gcp.call(f"{BUCKETS}/{name}/iam", {"optionsRequestedPolicyVersion": 3})
             except GcpError:
                 yield Unread((PUBLIC_BUCKET,))
                 policy = {}
@@ -218,7 +237,7 @@ ALL_OPEN = Rule(
 
 
 def _firewalls(gcp: GcpClient, _region: str) -> Iterator[Any]:
-    for rule in gcp.rows(f"{_COMPUTE}{gcp.account_id}/global/firewalls", "items"):
+    for rule in gcp.rows(f"{COMPUTE}{gcp.account_id}/global/firewalls", "items"):
         if rule.get("disabled") or rule.get("direction") != "INGRESS":
             continue
         if not set(rule.get("sourceRanges", [])) & set(ANYWHERE):
@@ -257,7 +276,7 @@ DEFAULT_IDENTITY = Rule(
 def _instances(gcp: GcpClient, _region: str) -> Iterator[Any]:
     default = f"{gcp.number}-compute@developer.gserviceaccount.com"
     try:
-        for page in gcp.pages(f"{_COMPUTE}{gcp.account_id}/aggregated/instances"):
+        for page in gcp.pages(f"{COMPUTE}{gcp.account_id}/aggregated/instances"):
             for zone, scoped in page.get("items", {}).items():
                 for instance in scoped.get("instances", []):
                     if any(
@@ -290,7 +309,7 @@ PLAIN_DATABASE = Rule(
 
 
 def _databases(gcp: GcpClient, _region: str) -> Iterator[Any]:
-    for database in gcp.rows(f"{_SQL}{gcp.account_id}/instances", "items"):
+    for database in gcp.rows(f"{SQL}{gcp.account_id}/instances", "items"):
         address = database.get("settings", {}).get("ipConfiguration", {})
         if not address.get("ipv4Enabled"):
             continue
@@ -305,7 +324,7 @@ def _databases(gcp: GcpClient, _region: str) -> Iterator[Any]:
 
 
 CHECKS = (
-    Check((PUBLIC_PROJECT, BASIC_ROLE), _project_policy),
+    Check((PUBLIC_PROJECT, BASIC_ROLE, PERSONAL_OWNER), _project_policy),
     Check((OLD_KEYS,), _keys),
     Check((PUBLIC_BUCKET, BUCKET_ACLS), _buckets),
     Check((ADMIN_OPEN, ALL_OPEN), _firewalls),

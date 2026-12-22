@@ -19,9 +19,19 @@ from scanner.azure_client import enum_str
 from scanner.evaluation import MISSING_PROPERTIES, EvaluationStatus
 
 SET_PRIVATE = "azure.blob_container.set_private"
+BLOCK_S3 = "aws.s3_bucket.block_public_access"
+PREVENT_GCS = "gcp.storage_bucket.prevent_public_access"
+# The identity each provider's changes use. Without it, that provider stays read-only.
+AWS_REMEDIATION_ROLE_ENV = "OPENSHIELD_AWS_REMEDIATION_ROLE_NAME"
+GCP_REMEDIATION_ENV = "OPENSHIELD_GCP_REMEDIATION_CREDENTIALS"
+_IDENTITY_ENV = {
+    "azure": "OPENSHIELD_REMEDIATION_CLIENT_ID",
+    "aws": AWS_REMEDIATION_ROLE_ENV,
+    "gcp": GCP_REMEDIATION_ENV,
+}
 # The only operations the worker may apply. Adding one is a reviewed code
 # change with its own connector and tests, never configuration.
-APPLY_ALLOWLIST = frozenset({SET_PRIVATE})
+APPLY_ALLOWLIST = frozenset({SET_PRIVATE, BLOCK_S3, PREVENT_GCS})
 RESOURCE_TYPE = "Microsoft.Storage/storageAccounts/blobServices/containers"
 ANONYMOUS_LEVELS = ("Blob", "Container")
 
@@ -168,10 +178,10 @@ def remediation_credential() -> Any:
     return ManagedIdentityCredential(client_id=client_id)
 
 
-def apply_enabled() -> bool:
-    """Whether this deployment may change cloud settings. Off unless configured."""
+def apply_enabled(provider: str = "azure") -> bool:
+    """Whether this deployment may change settings of ``provider``. Off unless configured."""
     return os.environ.get("OPENSHIELD_APPLY_CHANGES", "").strip().lower() == "true" and bool(
-        os.environ.get("OPENSHIELD_REMEDIATION_CLIENT_ID", "").strip()
+        os.environ.get(_IDENTITY_ENV.get(provider, ""), "").strip()
     )
 
 
@@ -203,12 +213,12 @@ class AzureContainerWriter:
             raise WriteUncertain from exc
 
 
-# What an investigation can do for each provider. Another provider joins by
-# adding tested entries here; anything missing is refused, not attempted.
+# What an investigation can do for each provider. ``bucket_connectors`` adds AWS
+# and Google Cloud. Anything missing is refused, not attempted.
 CONNECTORS = {"azure": {"parse": parse_container_id, "reader": AzureContainerReader, "writer": AzureContainerWriter}}
 
 EVIDENCE_LIMITS = {
-    "read_container": "Configuration only. No anonymous request was made to the container.",
+    "read_container": "Configuration only. No anonymous request was made.",
     "read_storage_account": "Configuration only. Firewall rules and private endpoints were not tested from outside.",
     "read_blob_access_logging": "Shows whether read logging is on. The logs themselves were not read.",
 }

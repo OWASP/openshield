@@ -13,6 +13,7 @@ import traceback
 import uuid
 from datetime import datetime, timezone
 
+from api.access import deployment_accounts
 from api.models.finding import (
     DEFAULT_WORKER_HEARTBEAT_RETENTION_SECONDS,
     DatabaseManager,
@@ -25,8 +26,8 @@ from api.observability import (
     configure_logging,
     init_sentry,
 )
-from openshield.accounts import AZURE
-from scanner import automation, investigation_worker
+from openshield.accounts import AZURE, account_ref
+from scanner import attack_test, automation, investigation_worker
 from scanner.cloud import ScanUnavailable, cloud_engine
 from scanner.engine import ScanEngine
 from scanner.enrichment_worker import process_enrichment_job
@@ -217,6 +218,11 @@ def run_worker():
                 else:
                     engine = cloud_engine(provider, subscription_id)
                 result = engine.run_scan(scan_id)
+                if scan.get("attack_authorized_by"):
+                    # The allowlist may have changed since the request.
+                    if account_ref(provider, subscription_id) not in (deployment_accounts() or ()):
+                        raise ScanUnavailable("This account may no longer be attack tested.")
+                    result["attack_report"] = attack_test.run(provider, engine, result["findings"])
 
                 # Update result with completion metadata
                 result["completed_at"] = datetime.now(timezone.utc).isoformat()

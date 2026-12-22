@@ -5,7 +5,14 @@ import os
 import uuid
 from flask import Blueprint, g, jsonify, request
 
-from api.access import AccountForbidden, allowed_accounts, forbidden_account, is_allowed, requested_accounts
+from api.access import (
+    AccountForbidden,
+    allowed_accounts,
+    deployment_accounts,
+    forbidden_account,
+    is_allowed,
+    requested_accounts,
+)
 from api.models.finding import DatabaseManager, ScanQuotaExceeded
 from api.validation import (
     VALIDATION_ERROR_MESSAGE,
@@ -14,7 +21,7 @@ from api.validation import (
     require_json_object,
     uuid_string,
 )
-from openshield.accounts import AZURE, SCANNED, parse_account_ref
+from openshield.accounts import AZURE, SCANNED, account_ref, parse_account_ref
 
 scans_bp = Blueprint("scans", __name__)
 logger = logging.getLogger(__name__)
@@ -66,6 +73,12 @@ def _get_db() -> DatabaseManager:
     return g.db
 
 
+def _public(scan: dict) -> dict:
+    """Public demo visitors can read scans, so say that a test was authorized but not by whom."""
+    shown = {key: value for key, value in scan.items() if key != "attack_authorized_by"}
+    return shown | {"attack_test": bool(scan.get("attack_authorized_by"))}
+
+
 def _configured_hourly_quota() -> int:
     """Return an optional policy quota; zero preserves existing no-limit policy."""
     raw_value = os.environ.get(_MAX_SCANS_PER_HOUR_ENV, "0")
@@ -84,7 +97,7 @@ def list_scans():
         accounts = requested_accounts()
         db = _get_db()
         result = db.get_scans(accounts=accounts)
-        return jsonify(result)
+        return jsonify([_public(scan) for scan in result])
     except ValidationError:
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except AccountForbidden:
@@ -103,7 +116,7 @@ def get_scan_status(scan_id):
         scan = db.get_scan(scan_id, accounts=allowed_accounts())
         if not scan:
             return jsonify({"error": "Scan not found"}), 404
-        return jsonify(scan)
+        return jsonify(_public(scan))
     except ValidationError:
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
@@ -124,7 +137,7 @@ def trigger_scan():
     try:
         raw_body = request.get_json(silent=True)
         body = {} if raw_body is None and not request.data else require_json_object(raw_body)
-        reject_unknown_fields(body, {"subscription_id", "account"})
+        reject_unknown_fields(body, {"subscription_id", "account", "attack_test"})
         if not body.get("account") and not (body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")):
             return jsonify({"error": "subscription_id is required"}), 400
         provider, subscription_id = requested_account(body)
@@ -138,7 +151,18 @@ def trigger_scan():
         if provider not in SCANNED:
             return jsonify({"error": "An outside collector scans this provider"}), 400
 
-        # A trigger's only semantic input is subscription_id, and an
+        attack = body.get("attack_test", False)
+        if type(attack) is not bool:
+            raise ValidationError("attack_test must be true or false")
+        if attack and (g.user.get("role") != "admin" or not g.user.get("sub")):
+            return jsonify({"error": "Only an admin can request an attack test"}), 403
+        # Without an explicit list, any account ID would count as authorized.
+        if attack and account_ref(provider, subscription_id) not in (deployment_accounts() or ()):
+            return jsonify(
+                {"error": "List this account in OPENSHIELD_AUTHORIZED_ACCOUNTS first", "code": "account_not_listed"}
+            ), 409
+
+        # Besides attack_test, a trigger's only semantic input is subscription_id, and an
         # Idempotency-Key is scoped to one subscription (see
         # docs/api-reference.md). Two requests carrying the same key under the
         # same subscription are therefore always the same logical request,
@@ -158,6 +182,7 @@ def trigger_scan():
                 provider=provider,
                 idempotency_key=idempotency_key,
                 max_scans_per_hour=_configured_hourly_quota(),
+                **({"attack_authorized_by": g.user["sub"]} if attack else {}),
             )
         except ScanQuotaExceeded:
             return jsonify({"error": "Scan quota exceeded for this subscription."}), 429
@@ -166,6 +191,10 @@ def trigger_scan():
             return jsonify({"error": "Database error"}), 500
 
         response_scan_id = str(admitted["scan_id"])
+        if attack and not admitted.get("attack_authorized_by"):
+            return jsonify(
+                {"error": "A scan without an attack test is already running", "code": "scan_in_progress"}
+            ), 409
         if not created:
             return jsonify(
                 {

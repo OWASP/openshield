@@ -20,9 +20,11 @@ _CONFIG = Config(connect_timeout=10, read_timeout=30, retries={"mode": "standard
 class AwsClient:
     nothing_read = "AWS refused every check. Attach the SecurityAudit policy to the scanning identity."
 
-    def __init__(self, account_id: str) -> None:
+    def __init__(self, account_id: str, role_env: str = ROLE_ENV, config: Config = _CONFIG) -> None:
         self.account_id = account_id
         self.partition = "aws"
+        self._role_env = role_env
+        self._config = config
         self._session = None
         self._clients: Dict[tuple, Any] = {}
         self._regions: List[str] = []
@@ -31,7 +33,7 @@ class AwsClient:
         """Use the server's identity, or a role in the target account when one is named."""
         try:
             self._session = boto3.session.Session()
-            role, external_id = os.environ.get(ROLE_ENV, "").strip(), os.environ.get(EXTERNAL_ID_ENV, "").strip()
+            role, external_id = os.environ.get(self._role_env, "").strip(), os.environ.get(EXTERNAL_ID_ENV, "").strip()
             identity = self.client("sts").get_caller_identity()
             if role:
                 self.partition = identity["Arn"].split(":")[1]
@@ -52,13 +54,17 @@ class AwsClient:
             raise ScanUnavailable("AWS did not accept the server's credentials or role.") from exc
         self.partition = identity["Arn"].split(":")[1]
         if identity["Account"] != self.account_id:
-            raise ScanUnavailable(f"The server's AWS credentials belong to another account. Set {ROLE_ENV}.")
+            raise ScanUnavailable(f"The server's AWS credentials belong to another account. Set {self._role_env}.")
+
+    @property
+    def ready(self) -> bool:
+        return self._session is not None
 
     def client(self, service: str, region: str = "") -> Any:
         region = region or self._session.region_name or "us-east-1"
         key = (service, region)
         if key not in self._clients:
-            self._clients[key] = self._session.client(service, region_name=region, config=_CONFIG)
+            self._clients[key] = self._session.client(service, region_name=region, config=self._config)
         return self._clients[key]
 
     def pages(self, service: str, operation: str, result: str, region: str = "", **arguments: Any) -> Iterator[Any]:
@@ -80,7 +86,7 @@ class AwsClient:
         return f"arn:{self.partition}:{service}:{region}:{self.account_id}:{resource}"
 
 
-def _unless(call: Any, missing: str, default: Any, **arguments: Any) -> Any:
+def unless(call: Any, missing: str, default: Any, **arguments: Any) -> Any:
     """Return ``default`` when AWS answers that the setting does not exist."""
     try:
         return call(**arguments)
@@ -142,7 +148,7 @@ def _account_summary(aws: AwsClient, _region: str) -> Iterator[Any]:
 
 
 def _password_policy(aws: AwsClient, _region: str) -> Iterator[Any]:
-    answer = _unless(aws.client("iam").get_account_password_policy, "NoSuchEntity", {"PasswordPolicy": {}})
+    answer = unless(aws.client("iam").get_account_password_policy, "NoSuchEntity", {"PasswordPolicy": {}})
     length = answer["PasswordPolicy"].get("MinimumPasswordLength", 0)
     if length < 14:
         yield Hit(
@@ -159,13 +165,71 @@ def _users(aws: AwsClient, _region: str) -> Iterator[Any]:
     now = datetime.now(timezone.utc)
     for user in aws.pages("iam", "list_users", "Users"):
         name, arn = user["UserName"], user["Arn"]
-        if _unless(iam.get_login_profile, "NoSuchEntity", None, UserName=name):
+        if unless(iam.get_login_profile, "NoSuchEntity", None, UserName=name):
             if not iam.list_mfa_devices(UserName=name)["MFADevices"]:
                 yield Hit(USER_MFA, arn, name, "AWS::IAM::User")
         keys = aws.pages("iam", "list_access_keys", "AccessKeyMetadata", UserName=name)
         ages = [(now - key["CreateDate"]).days for key in keys if key["Status"] == "Active"]
         if ages and max(ages) > KEY_MAX_AGE.days:
             yield Hit(OLD_KEYS, arn, name, "AWS::IAM::User", {"oldest_key_days": max(ages)})
+
+
+OUTSIDE_TRUST = Rule(
+    "AWS-IAM-006",
+    "Role can be used from outside the account without a condition",
+    "HIGH",
+    "Identity",
+    "Everyone or another AWS account can take this role. Intruders add such a role to keep access after a break-in.",
+    "Confirm who needs the role. Remove unknown accounts, and require an external ID or your organization ID.",
+)
+ADMIN_USER = Rule(
+    "AWS-IAM-007",
+    "User has permanent administrator access",
+    "HIGH",
+    "Identity",
+    "This user always has full control. Intruders create such users to keep access after a break-in.",
+    "Confirm who uses it. Remove AdministratorAccess and use a role with temporary credentials.",
+)
+_ADMIN = "AdministratorAccess"
+
+
+def _as_list(value: Any) -> List[Any]:
+    return value if isinstance(value, list) else [value]
+
+
+def _outsiders(document: Dict[str, Any], account_id: str) -> List[str]:
+    """Accounts other than ``account_id`` that a trust policy admits without any condition."""
+    found = set()
+    for statement in _as_list(document.get("Statement", [])):
+        principal = statement.get("Principal", {})
+        if statement.get("Effect") != "Allow" or statement.get("Condition"):
+            continue
+        for value in _as_list(principal if isinstance(principal, str) else principal.get("AWS", [])):
+            account = value.split(":")[4] if value.startswith("arn:") else value
+            # Anything else is the ID of a deleted principal, which nobody can use.
+            if account == "*" or (account.isdigit() and account != account_id):
+                found.add("everyone" if account == "*" else account)
+    return sorted(found)
+
+
+def _access(aws: AwsClient, _region: str) -> Iterator[Any]:
+    users: List[Dict[str, Any]] = []
+    admin_groups = set()
+    pages = aws.client("iam").get_paginator("get_account_authorization_details")
+    for page in pages.paginate(Filter=["User", "Role", "Group"]):
+        users += page.get("UserDetailList", [])
+        for group in page.get("GroupDetailList", []):
+            if any(row["PolicyName"] == _ADMIN for row in group.get("AttachedManagedPolicies", [])):
+                admin_groups.add(group["GroupName"])
+        for role in page.get("RoleDetailList", []):
+            outsiders = _outsiders(role.get("AssumeRolePolicyDocument") or {}, aws.account_id)
+            if outsiders:
+                yield Hit(OUTSIDE_TRUST, role["Arn"], role["RoleName"], "AWS::IAM::Role", {"trusts": outsiders})
+    for user in users:
+        direct = any(row["PolicyName"] == _ADMIN for row in user.get("AttachedManagedPolicies", []))
+        groups = sorted(admin_groups & set(user.get("GroupList", [])))
+        if direct or groups:
+            yield Hit(ADMIN_USER, user["Arn"], user["UserName"], "AWS::IAM::User", {"direct": direct, "groups": groups})
 
 
 PUBLIC_BUCKET = Rule(
@@ -184,14 +248,14 @@ BLOCK_PUBLIC = Rule(
     "A later policy or access list change could make this bucket public.",
     "Turn on all four Block Public Access settings for the bucket or the whole account.",
 )
-_BLOCKS = ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")
-_PUBLIC_GROUPS = ("/groups/global/AllUsers", "/groups/global/AuthenticatedUsers")
+BLOCKS = ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")
+PUBLIC_GROUPS = ("/groups/global/AllUsers", "/groups/global/AuthenticatedUsers")
 
 
 def _buckets(aws: AwsClient, _region: str) -> Iterator[Any]:
     missing = "NoSuchPublicAccessBlockConfiguration"
     empty: Dict[str, Any] = {"PublicAccessBlockConfiguration": {}}
-    account = _unless(aws.client("s3control").get_public_access_block, missing, empty, AccountId=aws.account_id)[
+    account = unless(aws.client("s3control").get_public_access_block, missing, empty, AccountId=aws.account_id)[
         "PublicAccessBlockConfiguration"
     ]
     # A page size makes AWS include each bucket's region.
@@ -200,23 +264,23 @@ def _buckets(aws: AwsClient, _region: str) -> Iterator[Any]:
         s3 = aws.client("s3", bucket.get("BucketRegion", ""))
         # One bucket can deny reads in its own policy, so the others still get a result.
         try:
-            own = _unless(s3.get_public_access_block, missing, empty, Bucket=name)["PublicAccessBlockConfiguration"]
-            blocked = {key: bool(account.get(key) or own.get(key)) for key in _BLOCKS}
-            policy = _unless(s3.get_bucket_policy_status, "NoSuchBucketPolicy", {}, Bucket=name)
+            own = unless(s3.get_public_access_block, missing, empty, Bucket=name)["PublicAccessBlockConfiguration"]
+            blocked = {key: bool(account.get(key) or own.get(key)) for key in BLOCKS}
+            policy = unless(s3.get_bucket_policy_status, "NoSuchBucketPolicy", {}, Bucket=name)
             grants = s3.get_bucket_acl(Bucket=name)["Grants"]
         except (BotoCoreError, ClientError):
             yield Unread((PUBLIC_BUCKET, BLOCK_PUBLIC))
             continue
         by_policy = policy.get("PolicyStatus", {}).get("IsPublic", False) and not blocked["RestrictPublicBuckets"]
         by_acl = not blocked["IgnorePublicAcls"] and any(
-            grant["Grantee"].get("URI", "").endswith(_PUBLIC_GROUPS) for grant in grants
+            grant["Grantee"].get("URI", "").endswith(PUBLIC_GROUPS) for grant in grants
         )
-        arn = f"arn:{aws.partition}:s3:::{name}"
+        arn, where = f"arn:{aws.partition}:s3:::{name}", {"region": bucket.get("BucketRegion", "")}
         if by_policy or by_acl:
-            yield Hit(PUBLIC_BUCKET, arn, name, "AWS::S3::Bucket", {"by_policy": by_policy, "by_acl": by_acl})
+            yield Hit(PUBLIC_BUCKET, arn, name, "AWS::S3::Bucket", {**where, "by_policy": by_policy, "by_acl": by_acl})
         if not all(blocked.values()):
             off = [key for key, on in blocked.items() if not on]
-            yield Hit(BLOCK_PUBLIC, arn, name, "AWS::S3::Bucket", {"off": off})
+            yield Hit(BLOCK_PUBLIC, arn, name, "AWS::S3::Bucket", {**where, "off": off})
 
 
 ADMIN_OPEN = Rule(
@@ -366,6 +430,7 @@ CHECKS = (
     Check((ROOT_MFA, ROOT_KEYS), _account_summary),
     Check((PASSWORD_POLICY,), _password_policy),
     Check((USER_MFA, OLD_KEYS), _users),
+    Check((OUTSIDE_TRUST, ADMIN_USER), _access),
     Check((PUBLIC_BUCKET, BLOCK_PUBLIC), _buckets),
     Check((NO_TRAIL,), _trail),
     Check((ADMIN_OPEN, ALL_OPEN), _security_groups, regional=True),

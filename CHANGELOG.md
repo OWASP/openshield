@@ -12,7 +12,12 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Finding reviews in the API and console: operators submit, admins approve or reject with a note, and the decision commits with its audit row. Nothing executes a playbook.
 - Investigations: a stored, restartable, read-only check of one Azure blob container for anonymous access, with a versioned proposal. An admin can approve the change, which the worker applies and verifies. Applying is off by default and needs its own Azure identity. See `docs/investigations.md`.
 - Self-hosted install: `deploy/install.sh` runs the console, API, worker, database and HTTPS proxy on one host, and `python -m api.token` issues sign-in tokens. The image now includes the console. See `docs/deployment/self-hosted.md`.
-- Multicloud: built-in read-only scanners for AWS (15 checks) and Google Cloud (10 checks), and `python -m openshield.ocsf` to send OCSF results of any other cloud. A scan page now lists the checks that could not run. See `docs/multicloud.md`.
+- Attack test: an admin can have a scan check from the internet, without signing in or changing anything, whether exposed storage and ports can be reached. The scan page shows each route in, its cause and fix, and possible backdoors. See `docs/attack-test.md`.
+- Investigations and approved fixes for public S3 and Google Cloud Storage buckets.
+- Self-hosted installs without Azure keep finding history. It failed before because no tenant ID was set.
+- `python -m openshield.check` tests the connection to every listed account. The install script runs it.
+- The agent's `get_attack_paths` tool returns stored paths and attack test results instead of "not available".
+- Multicloud: built-in read-only scanners for AWS (17 checks) and Google Cloud (11 checks), and `python -m openshield.ocsf` to send OCSF results of any other cloud. A scan page now lists the checks that could not run. See `docs/multicloud.md`.
 - Every console page now has a backend. Agents, models, skills, tools, MCP servers, notification channels, interception rules, files, chat history and settings are stored on the server. The worker delivers notifications, runs triggered agents and answers a Telegram bot. Interception rules are enforced on reviews, approvals, agent tools and before every write. See `docs/console-services.md`.
 - `GET /api/accounts`, `/api/worker` and `/api/activity`, and `POST /api/collections` with a versioned contract for collectors of any provider except Azure. Contabo has fixture validation only.
 - The console requests scans, follows them to a finding, and reopens records by URL. The posture pages now open inside the console.

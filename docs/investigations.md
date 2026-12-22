@@ -1,8 +1,8 @@
 # Investigations
 
-An investigation is a stored, read-only check of one Azure blob container for
-anonymous access. If the check fails, OpenShield proposes one change: set that
-container's anonymous access to private. An admin can approve that exact
+An investigation is a stored, read-only check of one Azure blob container, S3
+bucket or Google Cloud Storage bucket for anonymous access. If the check fails,
+OpenShield proposes one change that closes it. An admin can approve that exact
 proposal. The worker then applies it once and reruns the check.
 
 Plan: `docs/cspm-agent-remediation-plan.md` in #449. Tracking issue: #448.
@@ -18,7 +18,7 @@ one typed connector operation and may have no finding.
 | Rule | Remediation gate | Investigations |
 | --- | --- | --- |
 | Human approval | Required | Required, bound to the proposal's SHA-256 |
-| Allowlist in code | `EXECUTION_ALLOWLIST`, empty | `APPLY_ALLOWLIST`, one operation |
+| Allowlist in code | `EXECUTION_ALLOWLIST`, empty | `APPLY_ALLOWLIST`, one operation per provider |
 | After a crash | Never retried, a human decides | The container is read first. The write is repeated only if the setting and `etag` are unchanged, at most 3 times |
 | Closing | A later scan passes | A fresh read passes the same check |
 | Audit | Append-only table | Append-only events, evidence and proposals |
@@ -91,7 +91,9 @@ Give the API and the worker the same values.
 | --- | --- |
 | `OPENSHIELD_MODEL_PROFILES` | JSON list of model profiles. Fields: `id`, `name`, `provider`, `model`, `base_url`, `deployment`, `api_key_env`. Providers: `azure_openai`, `openai`, `anthropic`, `openai_compatible` |
 | `OPENSHIELD_APPLY_CHANGES` | `true` allows approved changes |
-| `OPENSHIELD_REMEDIATION_CLIENT_ID` | Identity used for changes. Required to apply. The scanner's identity is never used |
+| `OPENSHIELD_REMEDIATION_CLIENT_ID` | Azure identity used for changes. Required to apply there. The scanner's identity is never used |
+| `OPENSHIELD_AWS_REMEDIATION_ROLE_NAME` | Role assumed in the AWS account for changes. Required to apply there |
+| `OPENSHIELD_GCP_REMEDIATION_CREDENTIALS` | Service account key JSON on one line for changes. Required to apply on Google Cloud |
 | `OPENSHIELD_REMEDIATION_CLIENT_SECRET` | With `AZURE_TENANT_ID`. Leave empty to use a managed identity |
 
 Minimum Azure actions:
@@ -109,7 +111,7 @@ container under review. It cannot write, approve or change the result.
 
 | Route | Role |
 | --- | --- |
-| `POST /api/investigations` with `resource_id`, `goal`, optional `finding_id`, `model_profile`, `limits`. Accepts `Idempotency-Key` | Operator, admin |
+| `POST /api/investigations` with `resource_id`, `goal`, `account` for buckets, optional `finding_id`, `model_profile`, `limits`. Accepts `Idempotency-Key` | Operator, admin |
 | `GET /api/investigations`, `GET /api/investigations/<id>` | Any |
 | `POST /api/investigations/<id>/pause`, `/resume`, `/cancel`, `/refresh` | Operator, admin |
 | `GET /api/proposals`, `GET /api/model-profiles` | Any |
@@ -121,9 +123,17 @@ Refusals return `409` with a `code`. Records in other accounts return `404`.
 
 ## Other providers
 
-`CONNECTORS` in `scanner/container_connector.py` lists each provider's parser,
-reader and writer. Only Azure is present, and the create route accepts only
-Azure container IDs. For Contabo, Ritik and the maintainers need to agree, per
+| Provider | Change | Access the change identity needs |
+| --- | --- | --- |
+| AWS | Turns on all four Block Public Access settings of the bucket | `s3:PutBucketPublicAccessBlock` and `s3:GetBucketLocation` on the chosen buckets |
+| Google Cloud | Enforces public access prevention on the bucket | `storage.buckets.update` on the chosen buckets |
+
+Start one from the bucket's finding with **Investigate bucket**. Reading uses the
+scanning identity. Every S3 request names the expected owner, and a Google bucket
+must appear in the project's own list, so a bucket of another account is refused.
+
+`CONNECTORS` in `scanner/container_connector.py` lists each provider's reader and
+writer. Other providers have none. For Contabo, Ritik and the maintainers need to agree, per
 resource: which settings can be read, which check decides the result, whether a
 change can be made conditional, and how to confirm it afterwards. Until an
 operation has a tested connector, give manual guidance only.
@@ -131,6 +141,6 @@ operation has a tested connector, give manual guidance only.
 ## Not verified
 
 Tests and browser runs used a fake container and a disposable PostgreSQL
-database. No Azure, Contabo or model provider was called. Before enabling
+database. No cloud or model provider was called. Before enabling
 `OPENSHIELD_APPLY_CHANGES`, run one investigation and one change on a disposable
-container that its owner has authorized, and confirm both role assignments.
+container or bucket that its owner has authorized, and confirm both role assignments.

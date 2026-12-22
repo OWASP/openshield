@@ -36,8 +36,9 @@ from api.validation import (
     require_json_object,
     uuid_string,
 )
-from openshield.accounts import AZURE, account_ref
-from scanner.container_connector import apply_enabled, parse_container_id
+from openshield.accounts import AZURE, account_ref, parse_account_ref
+from scanner.bucket_connectors import parse_target
+from scanner.container_connector import CONNECTORS, apply_enabled
 
 investigations_bp = Blueprint("investigations", __name__)
 logger = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ def _detail(store: InvestigationStore, run_id: str):
     if run is None:
         return None
     return _summary(run) | {
-        "apply_available": apply_enabled(),
+        "apply_available": apply_enabled(run["provider"]),
         "self_approval_allowed": _allow_self_approval(),
     }
 
@@ -169,12 +170,23 @@ def list_model_profiles():
 @require_principal("operator", "admin")
 @_handled
 def create_investigation():
-    """Queue a read-only investigation of one Azure blob container."""
-    body = _json_body({"resource_id", "goal", "finding_id", "model_profile", "limits"})
+    """Queue a read-only investigation of one Azure blob container, S3 bucket or Google bucket."""
+    body = _json_body({"account", "resource_id", "goal", "finding_id", "model_profile", "limits"})
+    resource_id = bounded_string(body.get("resource_id"), "resource_id", maximum=512)
     try:
-        target = parse_container_id(bounded_string(body.get("resource_id"), "resource_id", maximum=512))
+        # An Azure ID contains its subscription. A bucket ID does not name its account.
+        provider, account = parse_account_ref(body["account"]) if body.get("account") else (AZURE, "")
+        if provider not in CONNECTORS:
+            raise ValueError("no connector")
+        target = parse_target(provider, resource_id, account)
     except ValueError as exc:
-        raise ValidationError("resource_id must name one Azure blob container") from exc
+        raise ValidationError("resource_id must name one container or bucket") from exc
+    covered = {target.resource_id.lower()}
+    if provider == AZURE:
+        if account and account != target.subscription:
+            raise ValidationError("account does not match resource_id")
+        account = target.subscription
+        covered.add(target.account_resource_id.lower())
     goal = bounded_string(body.get("goal"), "goal", maximum=1000)
     limits = _limits(body.get("limits"))
     profile = body.get("model_profile") or None
@@ -183,7 +195,7 @@ def create_investigation():
     request_key = request.headers.get("Idempotency-Key")
     if request_key is not None and not _REQUEST_KEY.fullmatch(request_key):
         raise ValidationError("Idempotency-Key is invalid")
-    if not is_allowed(AZURE, target.subscription):
+    if not is_allowed(provider, account):
         return forbidden_account()
 
     store = _store()
@@ -193,11 +205,11 @@ def create_investigation():
             raise ValidationError("finding_id must be an integer")
         finding = g.db.get_finding_by_id(positive_integer(finding_id, "finding_id"), accounts=allowed_accounts())
         resource = ((finding or {}).get("resource_id") or "").lower()
-        if resource not in (target.resource_id.lower(), target.account_resource_id.lower()):
+        if resource not in covered:
             raise ValidationError("finding_id does not concern this container")
     run_id, created = store.create(
-        provider=AZURE,
-        subscription_id=target.subscription,
+        provider=provider,
+        subscription_id=account,
         resource_id=target.resource_id,
         goal=goal,
         limits=limits,
@@ -244,7 +256,7 @@ def control_investigation(run_id, command):
 
 
 def _decide(store: InvestigationStore, proposal: dict, decision: str, note: str, sha256: str):
-    if decision == "approved" and not proposal["decision"] and not apply_enabled():
+    if decision == "approved" and not proposal["decision"] and not apply_enabled(proposal["provider"]):
         raise Refused("apply_disabled")
     if decision == "approved" and not proposal["decision"]:
         interception.approve_change(
