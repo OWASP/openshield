@@ -45,7 +45,7 @@ _MAX_DISPLAYED = 20
 _REQUEST_KEY = re.compile(r"[\x21-\x7e]{1,200}")
 # Exact phrases only, so an ordinary sentence can never approve a change.
 _FIX_PHRASES = frozenset({"fix it", "fix this", "apply it", "apply this", "apply the fix", "apply this fix"})
-_FILLER = re.compile(r"^(?:yes|ok|okay|please)\s+|\s+please$")
+_POLITE_WORDS = frozenset({"yes", "ok", "okay", "please"})
 
 _REFUSALS = {
     "already_decided": "This proposal was already decided",
@@ -130,6 +130,17 @@ def _detail(store: InvestigationStore, run_id: str):
         "apply_available": apply_enabled(),
         "self_approval_allowed": _allow_self_approval(),
     }
+
+
+def _means_fix(message: str) -> bool:
+    """Whether the message is one of the fix phrases, allowing up to two polite words before and one "please" after."""
+    words = "".join(char if char.isalnum() or char == "_" else " " for char in message.lower()).split()
+    for _ in range(2):
+        if words and words[0] in _POLITE_WORDS:
+            words = words[1:]
+    if words and words[-1] == "please":
+        words = words[:-1]
+    return " ".join(words) in _FIX_PHRASES
 
 
 def _allow_self_approval() -> bool:
@@ -266,8 +277,7 @@ def fix_it():
     """Approve the one displayed proposal that a phrase like "fix it" refers to."""
     body = _json_body({"message", "displayed"})
     message = bounded_string(body.get("message"), "message", maximum=200)
-    phrase = " ".join(re.sub(r"[^\w\s]", " ", message.lower()).split())
-    if _FILLER.sub("", _FILLER.sub("", phrase)) not in _FIX_PHRASES:
+    if not _means_fix(message):
         raise Refused("not_understood")
     displayed = body.get("displayed")
     if not isinstance(displayed, list) or len(displayed) > _MAX_DISPLAYED:
