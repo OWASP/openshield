@@ -54,6 +54,25 @@ class Session:
         return SimpleNamespace(status_code=body if isinstance(body, int) else 200, json=lambda: body)
 
 
+def test_partial_storage_allocation_discovery_preserves_bucket_checks_and_reports_gaps(monkeypatch):
+    session = Session()
+    session.data["object-storages"] = [payload([STORAGE], 1, 2, 2), 403]
+    s3 = Mock()
+    s3.list_buckets.return_value = {"Buckets": [{"Name": "first"}]}
+    s3.get_bucket_acl.return_value = {"Grants": [{"Grantee": {"Type": "CanonicalUser"}}]}
+    s3.get_bucket_versioning.return_value = {"Status": "Enabled"}
+    s3.get_bucket_policy.return_value = {"Policy": json.dumps({"Statement": [{"Effect": "Deny"}]})}
+    monkeypatch.setattr(contabo, "storage_client", lambda *args: s3)
+    result = ScanEngine(inventory=contabo.Contabo(session, {"object": {}}).inventory()).run_scan()
+    assert result["status"] == "incomplete" and result["score"] is None
+    assert {"object-storages", "s3/bucket"} <= {gap["resource_type"] for gap in result["coverage"]["gaps"]}
+    checks = [e for e in result["evaluations"] if e["resource_type"] == "s3/bucket"]
+    rules = {e["rule_id"] for e in checks}
+    assert {"STOR-011", "STOR-013"} <= rules <= set(result["failed_rule_ids"])
+    for rule in rules:
+        assert [e["status"] for e in checks if e["rule_id"] == rule] == ["PASS", "ERROR"]
+
+
 def test_native_scan_and_bucket_metadata(monkeypatch) -> None:
     s3 = Mock()
     s3.list_buckets.side_effect = [

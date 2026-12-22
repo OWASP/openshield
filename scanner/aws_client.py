@@ -11,6 +11,7 @@ from scanner.cloud import (
     Inventory,
     Row,
     Ingress,
+    parse_grants,
     Readers,
     Unavailable,
     boolean,
@@ -257,17 +258,18 @@ def rotation_enabled(client: Any, key_id: str) -> bool:
     return client.get_key_rotation_status(KeyId=key_id)["KeyRotationEnabled"]
 
 
-def ingress(group: Row) -> list[Ingress]:
-    grants = []
-    for permission in rows(group["IpPermissions"]):
-        protocol = identifier(permission["IpProtocol"])
-        ports = [f"{permission['FromPort']}-{permission['ToPort']}"] if protocol in ("tcp", "6") else ["*"]
-        v4 = [entry["CidrIp"] for entry in rows(permission.get("IpRanges", []))]
-        v6 = [entry["CidrIpv6"] for entry in rows(permission.get("Ipv6Ranges", []))]
-        if not (v4 or v6 or permission.get("UserIdGroupPairs") or permission.get("PrefixListIds")):
-            raise ValueError("Missing source selector")
-        grants.append(Ingress(protocol, v4 + v6, ports))
-    return grants
+def permission_grant(permission: Row) -> Ingress:
+    protocol = identifier(permission["IpProtocol"]).lower()
+    ports = [f"{permission['FromPort']}-{permission['ToPort']}"] if protocol in ("tcp", "6") else ["*"]
+    v4 = [entry["CidrIp"] for entry in rows(permission.get("IpRanges", []))]
+    v6 = [entry["CidrIpv6"] for entry in rows(permission.get("Ipv6Ranges", []))]
+    if not (v4 or v6 or permission.get("UserIdGroupPairs") or permission.get("PrefixListIds")):
+        raise ValueError("Missing source selector")
+    return Ingress(protocol, v4 + v6, ports)
+
+
+def ingress(group: Row) -> list[Ingress | Unavailable]:
+    return parse_grants(group["IpPermissions"], permission_grant)
 
 
 def metadata_tokens(instance: Row) -> bool:

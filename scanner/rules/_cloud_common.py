@@ -56,13 +56,19 @@ class Control:
         if value is Unavailable.MISSING:
             return RuleEvaluation(*args, Status.UNKNOWN, MISSING_PROPERTIES)
         try:
-            fact = rows(value) if self.port else boolean(value)
-            violation = boolean(self.violates(fact))
+            if self.port:
+                violation, partial = self._check_grants(rows(value))
+                if partial and not violation:
+                    return RuleEvaluation(*args, Status.UNKNOWN, MISSING_PROPERTIES)
+                evidence = {"protocol": "tcp", "port": self.port, "unrestricted": violation}
+                if partial:
+                    evidence["partial"] = True
+            else:
+                fact = boolean(value)
+                violation = boolean(self.violates(fact))
+                evidence = {self.field: fact}
         except (TypeError, ValueError, AttributeError):
             return RuleEvaluation(*args, Status.UNKNOWN, MISSING_PROPERTIES)
-        evidence = (
-            {"protocol": "tcp", "port": self.port, "unrestricted": violation} if self.port else {self.field: fact}
-        )
         if not violation:
             return RuleEvaluation(*args, Status.PASS, evidence=evidence)
         finding = {
@@ -80,6 +86,21 @@ class Control:
             "metadata": {"provider": provider, "control": self.field, **evidence},
         }
         return RuleEvaluation(*args, Status.FAIL, evidence=evidence, finding=finding)
+
+    def _check_grants(self, grants: list) -> tuple[bool, bool]:
+        # Evaluate every entry independently, including malformed port ranges
+        # and CIDRs detected only when the shared predicate runs.
+        violation = partial = False
+        for grant in grants:
+            if grant is Unavailable.MISSING:
+                partial = True
+                continue
+            try:
+                if boolean(self.violates([grant])):
+                    violation = True
+            except (TypeError, ValueError, AttributeError):
+                partial = True
+        return violation, partial
 
 
 def shared(module: ModuleType, field: str, title: str, remediation: str) -> Control:

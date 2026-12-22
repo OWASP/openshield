@@ -168,6 +168,16 @@ def test_preview_uses_no_credentials(monkeypatch, capsys, rule, target) -> None:
     connect.assert_not_called()
 
 
+@pytest.mark.parametrize("flag", ["--a", "--ap", "--app", "--appl"])
+def test_no_abbreviation_can_trigger_changes(monkeypatch, flag):
+    handler = Mock()
+    monkeypatch.setattr(fix_cloud, "change_aws", handler)
+    with pytest.raises(SystemExit) as error:
+        fix_cloud.main(["STOR-011", "aws://123456789012/s3/bucket/demo", flag])
+    assert error.value.code == 2
+    handler.assert_not_called()
+
+
 def test_aws_change_scope_and_owner_guard(monkeypatch) -> None:
     client = Mock(account="123456789012")
     connect = Mock(return_value=client)

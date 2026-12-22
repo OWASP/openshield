@@ -127,7 +127,7 @@ def enable_google_versioning(project: str, bucket: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("rule_id", choices=[c.RULE_ID for c in CONTROLS])
     parser.add_argument("resource_id", help="Full resource_id from the JSON finding")
     parser.add_argument("--profile", help="AWS SDK profile")

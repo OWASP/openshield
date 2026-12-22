@@ -117,6 +117,19 @@ class Ingress:
         return False
 
 
+def parse_grants(items: Any, parse: Callable[[Row], Ingress | None]) -> list[Ingress | Unavailable]:
+    """A malformed permission cannot invalidate the grants that were read successfully."""
+    grants: list[Ingress | Unavailable] = []
+    for item in rows(items):
+        try:
+            grant = parse(item)
+            if grant is not None:
+                grants.append(grant)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            grants.append(Unavailable.MISSING)
+    return grants
+
+
 @dataclass(frozen=True)
 class Resource:
     resource_id: str

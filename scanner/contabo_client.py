@@ -15,6 +15,7 @@ from scanner.cloud import (
     Inventory,
     Row,
     Ingress,
+    parse_grants,
     Readers,
     Unavailable,
     boolean,
@@ -231,6 +232,8 @@ class Contabo:
         for kind, resources in collections.items():
             if kind in failed:
                 inventory.unavailable(scope, kind)
+                if kind == "object-storages":
+                    inventory.unavailable(scope, "s3/bucket", "STORAGE_DISCOVERY_INCOMPLETE")
                 if not resources:
                     continue
             if kind == "object-storages":
@@ -275,24 +278,25 @@ class Contabo:
                 inventory.collect(scope, "s3/bucket", buckets(storage, self.keys[key]))
 
 
-def ingress(firewall: Row) -> list[Ingress] | Unavailable:
+def inbound_grant(item: Row) -> Ingress | None:
+    if item["status"] != "active" or item["action"] != "accept":
+        return None
+    if identifier(item["protocol"]).lower() != "tcp":
+        return None
+    sources = item["srcCidr"]
+    ranges = rows(sources.get("ipv4", [])) + rows(sources.get("ipv6", []))
+    if not ranges:
+        raise ValueError("Unspecified firewall sources")
+    ports = item["destPorts"]
+    if isinstance(ports, str):
+        ports = json.loads(ports) if ports.lstrip().startswith("[") else [ports]
+    return Ingress("tcp", ranges, rows(ports))
+
+
+def ingress(firewall: Row) -> list[Ingress | Unavailable] | Unavailable:
     if firewall["status"] != "active":
         return Unavailable.NOT_APPLICABLE
-    grants = []
-    for item in rows(firewall["rules"]["inbound"]):
-        if item["status"] != "active" or item["action"] != "accept":
-            continue
-        if identifier(item["protocol"]).lower() != "tcp":
-            continue
-        sources = item["srcCidr"]
-        ranges = rows(sources.get("ipv4", [])) + rows(sources.get("ipv6", []))
-        if not ranges:
-            raise ValueError("Unspecified firewall sources")
-        ports = item["destPorts"]
-        if isinstance(ports, str):
-            ports = json.loads(ports) if ports.lstrip().startswith("[") else [ports]
-        grants.append(Ingress("tcp", ranges, rows(ports)))
-    return grants
+    return parse_grants(firewall["rules"]["inbound"], inbound_grant)
 
 
 READERS: Readers = {

@@ -151,6 +151,29 @@ class Client:
         return SimpleNamespace(paginate=paginate)
 
 
+@pytest.mark.parametrize("malformed_first", [True, False])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"IpProtocol": "tcp", "FromPort": 1, "ToPort": 65535},
+        dict(OPEN, FromPort=100, ToPort=10),
+        dict(OPEN, Ipv6Ranges=[{"CidrIpv6": "invalid"}]),
+        None,
+    ],
+)
+def test_partial_ingress_keeps_confirmed_violations(malformed_first, bad):
+    kind = "ec2/security-group"
+    inventory = Inventory("aws", "test", {kind: READERS[kind]}, ())
+    permissions = [bad, OPEN] if malformed_first else [OPEN, bad]
+    inventory.record(inventory.scope, kind, "group", {"IpPermissions": permissions})
+    result = ScanEngine(inventory=inventory).run_scan()
+    assert result["status"] == "incomplete" and result["score"] is None
+    assert result["failed_rule_ids"] == ["NET-002"]
+    assert {e["rule_id"]: e["status"] for e in result["evaluations"]} == {"NET-001": "FAIL", "NET-002": "UNKNOWN"}
+    assert [f["rule_id"] for f in result["findings"]] == ["NET-001"]
+    assert result["findings"][0]["metadata"]["partial"] is True
+
+
 def test_all_regions_once_per_account_and_region_scoped_ids() -> None:
     client = Client()
     result = ScanEngine(inventory=AWS(client, None).inventory()).run_scan()
