@@ -149,16 +149,19 @@ recording shows the standalone CLI help and scan options.
 
 ![OpenShield terminal session showing the CLI help and scan options](docs/assets/demo/cli-help.gif)
 
-Install the standalone Azure scanner with Python 3.11 or later once the
-v0.4.0 package is published:
+The standalone CLI in this checkout supports Azure, AWS, Contabo and Google
+Cloud. Install it from a reviewed checkout with Python 3.11 or later.
 
 ```sh
-python -m pip install owasp-openshield==0.4.0
+python -m pip install .
 openshield --version
+openshield scan --help
+openshield scopes --help
 ```
 
 The dashboard, API, AI agent, and MCP server use separate repository deployments.
-See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
+See the [CLI guide](docs/cli.md) for provider authentication, coverage, exit codes
+and the distinction between inventory and assessed resources.
 
 ## Live Demo
 
@@ -200,16 +203,17 @@ See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
 ```
 openshield/
 ├── openshield/            # Standalone CLI
-├── scanner/               # Azure misconfiguration rule engine
-│   ├── rules/             # Individual scan rules (contribute here!)
+├── scanner/               # Configuration evidence and rule evaluation
+│   ├── rules/             # Azure modules and shared cloud controls
 │   ├── engine.py          # Core scanning orchestration
-│   └── azure_client.py    # Azure SDK wrapper
+│   ├── cloud.py           # Normalized inventory and evidence
+│   └── *_client.py        # Azure, AWS, Contabo and Google Cloud readers
 ├── compliance/            # Framework mapping engine
 │   └── frameworks/        # CIS, NIST, ISO 27001, SOC 2 mappings
 ├── playbooks/             # Remediation playbooks
 │   ├── arm/               # Reserved for future ARM templates
 │   ├── terraform/         # Reserved for future Terraform fixes
-│   └── cli/               # Azure CLI scripts
+│   └── cli/               # Azure scripts and shared cloud playbook
 ├── api/                   # Flask REST API
 │   ├── routes/
 │   └── models/
@@ -327,7 +331,8 @@ Contributors are credited below.
 - [x] GitHub Actions CI pipeline
 - [x] Project website with docs, blog, rules gallery, and playground
 - [x] Live end-to-end data wiring (all API endpoints serving real data)
-- [ ] Multi-cloud support (AWS, GCP)
+- [x] Standalone CLI scans for Azure, AWS, Contabo and Google Cloud
+- [ ] Multi-cloud support in hosted services
 
 ---
 

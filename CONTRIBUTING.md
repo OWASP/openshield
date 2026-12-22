@@ -27,7 +27,12 @@ Production installs use `requirements.txt` and exclude test/lint tools. See
 
 ## Adding a Scan Rule (The Fastest Way to Contribute)
 
-Every misconfiguration rule is a self-contained Python file in `scanner/rules/`.
+The steps below cover Azure modules in `scanner/rules/`. For the [multi-cloud CLI](docs/cli.md),
+check `scanner/rules/_cloud_common.py` first. When the same security decision exists, add a
+native evidence reader to the cloud client and exercise it through `ScanEngine`. Keep provider
+SDK calls out of the shared controls. Retain the Azure rule ID, finding format and playbook.
+Only reuse a framework reference when its meaning carries across providers. Include positive,
+negative and unavailable-evidence cases and verify the packaged playbook.
 
 ### Step 1 - Pick an Issue
 

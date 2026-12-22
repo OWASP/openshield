@@ -43,6 +43,10 @@ def _covered_by_enabled_flow_log(flow_logs: List[Any], target_id: str) -> bool:
     )
 
 
+def violates(flow_logging: bool) -> bool:
+    return not flow_logging
+
+
 def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
     """Scan all VNets for VNet-level flow logs, falling back to an existing
     (never newly created) legacy NSG flow log on one of the VNet's subnets."""
@@ -71,18 +75,16 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
             )
             continue
 
-        if _covered_by_enabled_flow_log(region_flow_logs, vnet_id):
-            continue  # compliant: real VNet flow log
-
         nsg_ids = {
             getattr(getattr(subnet, "network_security_group", None), "id", "")
             for subnet in getattr(vnet, "subnets", []) or []
             if getattr(subnet, "network_security_group", None)
         }
-        if any(_covered_by_enabled_flow_log(region_flow_logs, nsg_id) for nsg_id in nsg_ids):
-            # An existing legacy NSG flow log already covers this VNet's
-            # traffic. New NSG flow log creation is blocked, so this is
-            # accepted as-is, not flagged for migration.
+        # Existing legacy NSG flow logs still count during migration.
+        covered = _covered_by_enabled_flow_log(region_flow_logs, vnet_id) or any(
+            _covered_by_enabled_flow_log(region_flow_logs, nsg_id) for nsg_id in nsg_ids
+        )
+        if not violates(covered):
             continue
 
         findings.append(

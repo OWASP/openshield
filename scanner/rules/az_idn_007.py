@@ -28,6 +28,10 @@ PLAYBOOK = "playbooks/cli/fix_az_idn_007.sh"
 logger = logging.getLogger(__name__)
 
 
+def violates(registered: bool) -> bool:
+    return not registered
+
+
 def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
     """Detect active user accounts with no MFA methods registered."""
     findings: List[Dict[str, Any]] = []
@@ -58,7 +62,7 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
     for reg in registrations:
         if not reg.get("isEnabled", True):
             continue
-        if reg.get("isMfaRegistered", True):
+        if not violates(reg.get("isMfaRegistered", True)):
             continue
 
         user_id = reg.get("id", "")

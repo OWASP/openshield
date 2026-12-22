@@ -2,7 +2,11 @@
 
 from typing import Any, Dict, List
 
+from scanner.azure_client import inbound_grants
+from scanner.cloud import Ingress
+
 RULE_ID = "AZ-NET-001"
+PORT = 22
 RULE_NAME = "NSG Allows Unrestricted Inbound SSH from Any Source"
 SEVERITY = "HIGH"
 CATEGORY = "Network"
@@ -18,26 +22,9 @@ REMEDIATION = (
 )
 PLAYBOOK = "playbooks/cli/fix_az_net_001.sh"
 
-_OPEN_SOURCES = {"*", "0.0.0.0/0", "Internet", "Any"}
 
-
-def _rule_allows_port_from_any(rule: Any, port: str) -> bool:
-    """Return True if a security rule allows inbound traffic on the given port from any source."""
-    if str(getattr(rule, "direction", "")).lower() != "inbound":
-        return False
-    if str(getattr(rule, "access", "")).lower() != "allow":
-        return False
-
-    source = getattr(rule, "source_address_prefix", "") or ""
-    source_prefixes = getattr(rule, "source_address_prefixes", []) or []
-    source_open = source in _OPEN_SOURCES or any(s in _OPEN_SOURCES for s in source_prefixes)
-
-    if not source_open:
-        return False
-
-    dest_range = str(getattr(rule, "destination_port_range", "") or "")
-    dest_ranges = [str(r) for r in (getattr(rule, "destination_port_ranges", []) or [])]
-    return dest_range in (port, "*") or port in dest_ranges or "*" in dest_ranges
+def violates(grants: list[Ingress]) -> bool:
+    return any(grant.opens(PORT) for grant in grants)
 
 
 def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
@@ -46,7 +33,7 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
 
     for nsg in azure_client.get_network_security_groups():
         for rule in getattr(nsg, "security_rules", []) or []:
-            if _rule_allows_port_from_any(rule, "22"):
+            if violates(inbound_grants(rule)):
                 findings.append(
                     {
                         "rule_id": RULE_ID,
