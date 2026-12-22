@@ -32,7 +32,7 @@ openshield scan --provider azure --subscription-id 00000000-0000-0000-0000-00000
 
 `openshield scan` still defaults to Azure and accepts `AZURE_SUBSCRIPTION_ID`. The original invocation preserves the legacy output and exit behavior. Adding `--provider azure` includes Azure Resource Graph inventory, evaluation counts and gaps. A partial or missing Resource Graph snapshot makes this explicit scan incomplete, even if direct SDK checks return findings.
 
-Use `DefaultAzureCredential` with an approved workload identity, service principal or local `az login`. The CLI checks token acquisition and subscription read access. Some rules also require Microsoft Graph, Azure DevOps or workload-specific read access. Review the organization's required governance policy before interpreting `POLICY_UNAVAILABLE`. Never invent a policy to obtain a completed result.
+Use `DefaultAzureCredential` with an approved workload identity, service principal or local `az login`. The CLI checks token acquisition and subscription read access. Some rules also require Microsoft Graph, Azure DevOps or workload-specific read access. For example, `AZ-IDN-004` reads both role definitions and [PIM eligibility schedules](https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roleeligibilityschedules?view=graph-rest-1.0). A denied schedules request leaves that rule incomplete. Review the organization's [governance policy](governance-rules.md) when `POLICY_UNAVAILABLE` appears.
 
 ### AWS
 
@@ -80,7 +80,9 @@ Enable the Resource Manager and Cloud Asset Inventory APIs for the authorized en
 
 ## What gets evaluated
 
-The same `ScanEngine` evaluates provider evidence and reports findings. The Azure manifest and existing `AZ-*` identifiers remain intact. Equivalent checks reuse the Azure decision and portable framework references. Other providers use unprefixed control IDs. Azure-specific CIS numbers and Azure commands stay on Azure results. Framework references are supporting evidence, not a certification.
+The same `ScanEngine` evaluates provider evidence and reports findings. The Azure manifest and existing `AZ-*` identifiers remain intact. Equivalent checks reuse the Azure decision and portable framework references. Other providers use unprefixed control IDs. Azure-specific CIS numbers and Azure commands stay on Azure results. Framework references provide supporting evidence only.
+
+For example, an inbound rule allowing TCP ports 20–25 from all IPv4 or IPv6 addresses includes SSH. The Azure NSG, AWS security group, Contabo firewall and Google Cloud firewall readers pass those ports and sources to the same check. The result is a HIGH finding under `AZ-NET-001` on Azure and `NET-001` elsewhere. For an explicit provider, `coverage.control_ids` lists the controls selected for the scan. Count individual evaluations separately because one control can inspect many resources.
 
 | Provider | Current checks and boundaries |
 | --- | --- |

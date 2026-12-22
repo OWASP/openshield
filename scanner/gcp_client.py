@@ -20,6 +20,7 @@ from scanner.cloud import (
 )
 
 PROJECT_IAM = "cloudresourcemanager.googleapis.com/ProjectIamPolicy"
+PROJECT_ID = re.compile(r"(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]+)")
 
 MANAGER = "https://cloudresourcemanager.googleapis.com/v3/projects"
 ASSETS = "https://cloudasset.googleapis.com/v1/projects"
@@ -86,7 +87,7 @@ class GoogleCloud:
         yield project, policy
 
     def project_name(self, project: str) -> str:
-        if not project or not re.fullmatch(r"(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[0-9]+)", project):
+        if not project or not PROJECT_ID.fullmatch(project):
             raise InvalidConfiguration
         try:
             details = self._request("GET", f"{MANAGER}/{project}")

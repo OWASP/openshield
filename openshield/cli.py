@@ -41,6 +41,7 @@ def _report(result: dict, output_format: str) -> None:
     if "coverage" in result:
         coverage = result["coverage"]
         print(f"Inventory entries: {len(result['inventory'])}")
+        print(f"Selected controls: {len(coverage['control_ids'])}")
         print("Evaluations: " + ", ".join(f"{k}={v}" for k, v in coverage["evaluations"].items()))
         for key in ("regions", "excluded_regions"):
             if coverage.get(key):
@@ -89,6 +90,9 @@ def _azure_scan(args: argparse.Namespace) -> dict:
         if snapshot
         else [],
         coverage={
+            "control_ids": sorted(
+                {e["rule_id"] for e in result.get("evaluations", []) if "rule_id" in e} | set(result["failed_rule_ids"])
+            ),
             "evaluations": dict(counts),
             "gaps": gaps,
             "unsupported": {},
@@ -220,9 +224,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
         if args.account_id is not None and not re.fullmatch(r"[0-9]{12}", args.account_id):
             return _failure(args, "invalid_configuration", "Provide a twelve-digit AWS account ID.")
-        if args.project_id is not None and not args.project_id.strip():
-            return _failure(args, "invalid_configuration", "Provide a Google Cloud project ID or number.")
-        if any(not re.fullmatch(r"[a-z0-9-]+", r) for r in args.region or ()):
+        if args.project_id is not None:
+            from scanner.gcp_client import PROJECT_ID
+
+            if not PROJECT_ID.fullmatch(args.project_id):
+                return _failure(args, "invalid_configuration", "Provide a Google Cloud project ID or number.")
+        if any(not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+", r) for r in args.region or ()):
             return _failure(args, "invalid_configuration", "Provide a valid AWS region.")
 
     # Azure SDK and legacy rule exceptions can contain resource details. The
@@ -261,7 +268,10 @@ def main(argv: list[str] | None = None) -> int:
 
 def _failure(args: argparse.Namespace, status: str, message: str) -> int:
     if args.format == "json":
-        target = {"subscription_id": getattr(args, "subscription_id", None)} if args.provider in (None, "azure") else {}
+        target = {}
+        if args.provider in (None, "azure"):
+            subscription = getattr(args, "subscription_id", None)
+            target["subscription_id"] = subscription if _SUBSCRIPTION_RE.fullmatch(subscription or "") else None
         if args.provider:
             target["provider"] = args.provider
         print(json.dumps({"status": status, **target, "failed_rule_ids": [], "error": message}))

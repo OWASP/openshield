@@ -291,7 +291,12 @@ class ScanEngine:
                     {"resource_type": r.resource_type, "resource_id": r.resource_id}
                     for r in inventory.resources.values()
                 ],
-                coverage={**inventory.coverage, "gaps": gaps, "evaluations": dict(counts)},
+                coverage={
+                    **inventory.coverage,
+                    "control_ids": sorted(rule.RULE_ID for rule in self.rules),
+                    "gaps": gaps,
+                    "evaluations": dict(counts),
+                },
                 failed_rule_ids=sorted(set(failed_rule_ids)),
                 status="incomplete" if gaps or failed_rule_ids else "completed",
             )

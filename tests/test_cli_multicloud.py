@@ -44,6 +44,7 @@ def test_provider_output(providers, capsys, provider, flags, expected) -> None:
     assert SUB not in output and "subscription_id" not in result
     assert result["provider"] == provider and result["scope"].startswith(provider + "://")
     assert result["score"] < 100 and result["inventory"] and result["coverage"]["evaluations"]["FAIL"]
+    assert result["coverage"]["control_ids"] == sorted({e["rule_id"] for e in result["evaluations"]})
     assert expected in {finding["rule_id"] for finding in result["findings"]}
     assert all(not e["rule_id"].startswith("AZ-") for e in result["evaluations"])
     assert cli.main(args) == 0
@@ -59,6 +60,10 @@ def test_provider_output(providers, capsys, provider, flags, expected) -> None:
         ["--provider", "gcp", "--region", "us-west-2"],
         ["--provider", "aws", "--project-id", "demo-project"],
         ["--provider", "aws", "--account-id", "wrong"],
+        ["--provider", "aws", "--region", "unrelated"],
+        ["--provider", "aws", "--profile", " "],
+        ["--provider", "gcp", "--project-id", "../../unrelated"],
+        ["--provider", "gcp", "--project-id", ""],
         ["--region", "us-east-1"],
     ],
 )
@@ -68,6 +73,11 @@ def test_mixed_target_options_rejected_before_authentication(monkeypatch, capsys
     assert cli.main(["scan", *flags, "--format", "json"]) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "invalid_configuration"
     scan.assert_not_called()
+
+
+def test_invalid_id_is_not_echoed(capsys) -> None:
+    assert cli.main(["scan", "--subscription-id", "private", "--format", "json"]) == 2
+    assert "private" not in capsys.readouterr().out
 
 
 def test_wrong_aws_account_stops_before_inventory(monkeypatch, capsys) -> None:
