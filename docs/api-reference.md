@@ -765,8 +765,9 @@ All of these require a token, including in public demo mode.
 |---|---|
 | `GET /api/accounts` | Visible accounts with provider, capabilities, latest status and error, last completed time, and the caller's role |
 | `GET /api/worker` | `available` and `last_seen_at` for the scan worker |
-| `GET /api/activity` | The latest 200 stored scan and review events |
+| `GET /api/activity` | The latest 200 stored scan, review and investigation events |
 | `POST /api/findings/<id>/reviews`, `GET /api/reviews`, `GET /api/reviews/<id>`, `POST /api/reviews/<id>/decision` | See [Remediation Gate](remediation-gate.md) |
+| `/api/investigations`, `/api/proposals`, `GET /api/model-profiles` | See [Investigations](investigations.md#api) |
 | `POST /api/collections` | Stores one provider collection. `201` new, `200` repeated, `409` conflicting. See [Console integration](console-integration.md) |
 
 ## Deferred endpoints

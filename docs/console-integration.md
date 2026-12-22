@@ -25,6 +25,8 @@ Everything under `/preview` is sample data and sends no API request.
 | Monitoring, Compliance | Live, one Azure account | `/api/score`, `/api/compliance/<framework>` | Any role | Database | Browser, API |
 | Discovery, Prioritization, Detailed Scan, Drift | Live | `/api/resources`, `/api/prioritization`, `/api/findings`, `/api/drift` | Any role | Database | Browser, API |
 | AI Layer | Live | `/api/ai/*` with the user's own provider key | Operator, admin | Answers are not stored | Page load only, no provider call |
+| Tasks: investigate a container | Live, Azure only | `/api/investigations` | Operator, admin | Database: steps, evidence, proposals, events | Browser and API with a fake container |
+| Approve and apply a change, "fix it" in Chat | Live, off by default | `/api/proposals/*` | Admin | Database, applied by the worker | Browser and API with a fake container |
 | Chat | Live answer, Tab history | `POST /api/agent/query` | Any role | Tab | Page load only, no model call |
 | Logs, dashboard activity | Live and Tab | `GET /api/activity` plus events from this tab | Any role | Scan and review events in the database | Browser, API |
 | Traffic, Tool Execution, LLM Recording | Tab | This tab's requests and answers | Any role | Tab | Page wording |
@@ -38,6 +40,8 @@ Everything under `/preview` is sample data and sends no API request.
 
 - A scan against a real Azure subscription. The browser run used the real API,
   queue, worker and database with a stub in place of `ScanEngine`.
+- Reading or changing a real Azure container, and any real model provider. See
+  [Investigations](investigations.md#not-verified).
 - A real Contabo collection. Validation used
   `tests/fixtures/contabo_collection.json`, which is illustrative and was not
   captured from Contabo.
@@ -47,7 +51,7 @@ Everything under `/preview` is sample data and sends no API request.
 | Need | Pages |
 | --- | --- |
 | Stored chat history and model usage | Chat, LLM Recording, Tool Execution, token usage |
-| Server-side model profiles, agents, MCP servers and skills | LLM, Agent, MCP, Skill |
+| Editing model profiles in the console, server-side agents, MCP servers and skills | LLM, Agent, MCP, Skill |
 | Notification and chat delivery with delivery history | Notifications, Chat bot |
 | Policy enforcement | Interception rules |
 | Shared browser sessions | Browser |

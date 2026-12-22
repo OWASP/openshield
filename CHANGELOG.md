@@ -10,13 +10,14 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Finding reviews in the API and console: operators submit, admins approve or reject with a note, and the decision commits with its audit row. Nothing executes a playbook.
+- Investigations: a stored, restartable, read-only check of one Azure blob container for anonymous access, with a versioned proposal. An admin can approve the change, which the worker applies and verifies. Applying is off by default and needs its own Azure identity. See `docs/investigations.md`.
 - `GET /api/accounts`, `/api/worker` and `/api/activity`, and `POST /api/collections` with a versioned contract for collectors. Contabo is the first provider and has fixture validation only.
 - The console requests scans, follows them to a finding, and reopens records by URL. The posture pages now open inside the console.
 
 ### Changed
 
 - Every read, aggregate and write is limited to the caller's cloud accounts. `/api/findings`, `/api/resources`, `/api/prioritization` and `/api/drift` use the latest completed scan of each visible account.
-- Migrations `a1b4c7d9e2f3` (scan provider) and `c3e5f7a9b1d2` (review decisions).
+- Migrations `a1b4c7d9e2f3` (scan provider), `c3e5f7a9b1d2` (review decisions) and `d5e7f9a1b3c4` (investigations).
 
 ### Fixed
 
