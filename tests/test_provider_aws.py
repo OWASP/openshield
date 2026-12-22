@@ -756,3 +756,42 @@ def test_late_patch_page_failure_retains_reported_results_and_marks_remaining_no
     assert [e["status"] for e in result["evaluations"] if e["rule_id"] == "CMP-009"] == ["FAIL", "ERROR"]
     assert result["coverage"]["servers"]["patch_evidence"] == {"reported": 1, "unknown": 1}
     assert "private-error" not in str(result)
+
+
+@pytest.mark.parametrize(
+    "quantity,finish,expected",
+    [
+        (1, True, ["FAIL", "PASS"]),
+        (2, True, ["FAIL", "PASS"]),
+        (1, False, ["FAIL", "ERROR"]),
+        (3, True, ["FAIL", "PASS", "ERROR"]),
+    ],
+)
+def test_distribution_pagination_keeps_known_results(quantity, finish, expected):
+    client = Client()
+    original = client.get_paginator
+
+    def listing():
+        yield {
+            "DistributionList": {
+                "Quantity": quantity,
+                "IsTruncated": True,
+                "NextMarker": "more",
+                "Items": [{"Id": "one", **distribution("allow-all")}],
+            }
+        }
+        if finish:
+            yield {
+                "DistributionList": {
+                    "Quantity": quantity,
+                    "IsTruncated": False,
+                    "Marker": "more",
+                    "Items": [{"Id": "two", **distribution("https-only")}],
+                }
+            }
+
+    client.get_paginator = lambda op: SimpleNamespace(paginate=listing) if op == "list_distributions" else original(op)
+    report = estate_report(client)
+    assert [e["status"] for e in report["evaluations"] if e["rule_id"] == "NET-030"] == expected
+    assert any(f["rule_id"] == "NET-030" and f["resource_id"].endswith("/one") for f in report["findings"])
+    assert report["status"] == ("incomplete" if "ERROR" in expected else "completed")

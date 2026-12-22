@@ -120,6 +120,35 @@ def logged_vpcs(client: Any) -> set[str]:
     }
 
 
+def distributions(client: Any) -> Iterator[tuple[str, Row]]:
+    """CloudFront nests pagination under DistributionList and can report the account-wide count."""
+    seen = set()
+    returned = 0
+    expected = None
+    truncated = True
+    for page in client.get_paginator("list_distributions").paginate():
+        listing = page["DistributionList"]
+        items = rows(listing.get("Items", []))
+        for distribution in items:
+            yield distribution["Id"], distribution
+        returned += len(items)
+        quantity = listing["Quantity"]
+        if type(quantity) is not int or quantity < len(items):
+            raise ValueError("Invalid distribution count")
+        if quantity > len(items):
+            if expected is not None and expected != quantity:
+                raise ValueError("Distribution count changed during collection")
+            expected = quantity
+        truncated = boolean(listing["IsTruncated"])
+        if truncated:
+            marker = identifier(listing["NextMarker"])
+            if marker in seen:
+                raise ValueError("Repeated distribution marker")
+            seen.add(marker)
+    if truncated or (expected is not None and expected != returned):
+        raise ValueError("Incomplete distribution list")
+
+
 class AWS:
     def __init__(self, session: Any, config: Any) -> None:
         self.session = session
@@ -184,13 +213,7 @@ class AWS:
             for domain in pages(self.client("route53domains", "us-east-1"), "list_domains", "Domains"):
                 yield domain["DomainName"], domain
         elif kind == "cloudfront/distribution":
-            paginator = self.client("cloudfront").get_paginator("list_distributions")
-            for page in paginator.paginate():
-                listing = page["DistributionList"]
-                if listing["IsTruncated"] and not listing.get("NextMarker"):
-                    raise ValueError("Incomplete distribution list")
-                for distribution in counted_items(listing):
-                    yield distribution["Id"], distribution
+            yield from distributions(self.client("cloudfront"))
 
     def _buckets(self) -> Iterator[tuple[str, Row]]:
         client = self.client("s3")
