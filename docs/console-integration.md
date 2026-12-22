@@ -15,14 +15,14 @@ Everything under `/preview` is sample data and sends no API request.
 | Environment selector | Live | `GET /api/accounts` | Any role | Session storage; the server checks every request | Browser, API |
 | Dashboard | Live | Scans, findings, resources, reviews, activity | Any role | Database | Browser |
 | Tasks: list and detail | Live | `GET /api/scans`, `GET /api/scans/<id>` | Any role | Database | Browser, API |
-| Tasks: request scan | Live, Azure only | `POST /api/scans/trigger` | Operator, admin | Database, retried with one `Idempotency-Key` | Browser with a stub scanner |
+| Tasks: request scan | Live: Azure, AWS, Google Cloud | `POST /api/scans/trigger` | Operator, admin | Database, retried with one `Idempotency-Key` | Browser with a stub scanner |
 | Worker availability | Live | `GET /api/worker` | Any role | Worker heartbeat | Browser, API |
 | Findings: list, detail, playbook | Live | `GET /api/findings`, `/<id>`, `/<id>/playbook` | Any role | Database | Browser, API |
 | Findings: export | Live rows | Rows already loaded for the caller | Any role | Downloaded file | API scope |
 | Submit finding for review | Live | `POST /api/findings/<id>/reviews` | Operator, admin | Database with audit row | Browser, API |
 | Approve or reject | Live | `POST /api/reviews/<id>/decision` | Admin | Database with audit row | Browser, API |
 | Assets | Live | `GET /api/resources` | Any role | Latest completed scan per account | Browser |
-| Asset sync | Live status | `GET /api/accounts` | Any role | Azure from scans, Contabo from its collector | Browser with fixture |
+| Asset sync | Live status | `GET /api/accounts` | Any role | Azure, AWS and Google Cloud from scans, others from their collector | Browser with fixture |
 | Monitoring, Compliance | Live, one Azure account | `/api/score`, `/api/compliance/<framework>` | Any role | Database | Browser, API |
 | Discovery, Prioritization, Detailed Scan, Drift | Live | `/api/resources`, `/api/prioritization`, `/api/findings`, `/api/drift` | Any role | Database | Browser, API |
 | AI Layer | Live | `/api/ai/*` with the user's own provider key | Operator, admin | Answers are not stored | Page load only, no provider call |
@@ -47,6 +47,8 @@ Everything under `/preview` is sample data and sends no API request.
   [Investigations](investigations.md#not-verified).
 - Real Slack, Teams, DingTalk, Telegram and MCP services. Tests use a local HTTP
   server that checks the format each one documents.
+- A real AWS account, Google Cloud project or OCSF file. See
+  [Connect your clouds](multicloud.md#not-verified).
 - A real Contabo collection. Validation used
   `tests/fixtures/contabo_collection.json`, which is illustrative and was not
   captured from Contabo.
@@ -74,4 +76,7 @@ A collector outside the scan worker sends one document per run to
 - Accounts are `<provider>:<account id>`. A bare ID means Azure, so existing
   Azure identifiers and links keep working.
 
-The contract adds `contabo` only. AWS and GCP are not accepted.
+`provider` is any lowercase name of 2 to 32 letters, digits and hyphens, except
+`azure`. AWS account IDs have 12 digits, and `gcp` takes a project ID. Results of
+scanners that write OCSF can be sent without a collector: see
+[Connect your clouds](multicloud.md#any-other-cloud).

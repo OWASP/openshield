@@ -5,7 +5,7 @@ PostgreSQL and an HTTPS proxy. Scan results stay in your database. If you
 configure an AI provider, the evidence for a question is sent to that provider.
 
 You need Docker 25 or later with Compose, 2 GB of memory, and rights to create
-a read-only identity in the Azure subscription.
+a read-only identity in each cloud account you want to scan.
 
 ## Install
 
@@ -19,7 +19,8 @@ The first run creates `deploy/.env` with new random secrets. A public hostname
 gets an HTTPS certificate automatically, so point its DNS at the host and open
 ports 80 and 443 first.
 
-Create a read-only identity (see [Azure setup](../azure-setup.md)):
+For AWS, Google Cloud and other clouds, follow [Connect your clouds](../multicloud.md).
+For Azure, create a read-only identity (see [Azure setup](../azure-setup.md)):
 
 ```bash
 az ad sp create-for-rbac --name openshield-scanner --role Reader \
@@ -54,13 +55,15 @@ no identity provider sign-in button yet, so users would paste its token.
 
 ## First scan
 
-Open **Tasks**, choose **New scan** and enter the subscription ID.
+Open **Tasks**, choose **New scan** and enter the account: an Azure
+subscription ID, `aws:<account id>` or `gcp:<project id>`.
 
 | Problem | Check |
 | --- | --- |
 | Scan stays queued | `docker compose -f deploy/compose.yml logs worker` |
 | Scan fails | The identity's secret, tenant and `Reader` role |
-| "Not authorized for that account" | `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` |
+| "Not authorized for that account" | `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS`, `OPENSHIELD_AUTHORIZED_ACCOUNTS` |
+| "This result is incomplete" | The identity's read permissions |
 
 To add a model, notifications, a chat bot or MCP servers, see
 [Connect the console to your services](../console-services.md).

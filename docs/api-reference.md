@@ -56,7 +56,7 @@ one scan, the most recent.
 ## Input limits
 
 - Request bodies are limited to 2 MiB.
-- Scan and subscription identifiers use canonical UUID format.
+- Scan and Azure subscription identifiers use canonical UUID format.
 - Finding filters accept only `severity`, `category`, `rule_id`, `scan_id`, and
   the account selectors;
   unknown or repeated parameters return `400`.
@@ -240,6 +240,10 @@ Request body (optional — falls back to `AZURE_SUBSCRIPTION_ID`):
   "subscription_id": "00000000-0000-0000-0000-000000000000"
 }
 ```
+
+For AWS and Google Cloud, send `{"account": "aws:123456789012"}` or
+`{"account": "gcp:my-project"}` instead. Other providers return `400`, because
+an outside collector scans them.
 
 ### Admission semantics
 
@@ -730,6 +734,7 @@ Request body:
 ```
 
 - `question` (required) — cleaned and length-capped before use.
+- `account` (optional): `<provider>:<account id>` for any cloud, instead of `subscription_id`.
 - `subscription_id` (optional) — falls back to `AZURE_SUBSCRIPTION_ID`; checked against `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` like `POST /api/scans/trigger`.
 - `agent` (optional): the saved agent to ask. Default `main`. `409` with code `agent_disabled` or `unknown_agent` if it cannot answer.
 - `session` (optional): groups the recorded calls of one conversation.

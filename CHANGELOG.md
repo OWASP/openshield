@@ -12,14 +12,15 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Finding reviews in the API and console: operators submit, admins approve or reject with a note, and the decision commits with its audit row. Nothing executes a playbook.
 - Investigations: a stored, restartable, read-only check of one Azure blob container for anonymous access, with a versioned proposal. An admin can approve the change, which the worker applies and verifies. Applying is off by default and needs its own Azure identity. See `docs/investigations.md`.
 - Self-hosted install: `deploy/install.sh` runs the console, API, worker, database and HTTPS proxy on one host, and `python -m api.token` issues sign-in tokens. The image now includes the console. See `docs/deployment/self-hosted.md`.
+- Multicloud: built-in read-only scanners for AWS (15 checks) and Google Cloud (10 checks), and `python -m openshield.ocsf` to send OCSF results of any other cloud. A scan page now lists the checks that could not run. See `docs/multicloud.md`.
 - Every console page now has a backend. Agents, models, skills, tools, MCP servers, notification channels, interception rules, files, chat history and settings are stored on the server. The worker delivers notifications, runs triggered agents and answers a Telegram bot. Interception rules are enforced on reviews, approvals, agent tools and before every write. See `docs/console-services.md`.
-- `GET /api/accounts`, `/api/worker` and `/api/activity`, and `POST /api/collections` with a versioned contract for collectors. Contabo is the first provider and has fixture validation only.
+- `GET /api/accounts`, `/api/worker` and `/api/activity`, and `POST /api/collections` with a versioned contract for collectors of any provider except Azure. Contabo has fixture validation only.
 - The console requests scans, follows them to a finding, and reopens records by URL. The posture pages now open inside the console.
 
 ### Changed
 
 - Every read, aggregate and write is limited to the caller's cloud accounts. `/api/findings`, `/api/resources`, `/api/prioritization` and `/api/drift` use the latest completed scan of each visible account.
-- Migrations `a1b4c7d9e2f3` (scan provider), `c3e5f7a9b1d2` (review decisions), `d5e7f9a1b3c4` (investigations) and `e6f8a0b2c4d5` (console workspace).
+- Migrations `a1b4c7d9e2f3` (scan provider), `c3e5f7a9b1d2` (review decisions), `d5e7f9a1b3c4` (investigations), `e6f8a0b2c4d5` (console workspace) and `f7a9b1c3d5e6` (any provider).
 
 ### Fixed
 

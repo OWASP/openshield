@@ -23,7 +23,7 @@ if [ ! -f .env ]; then
     echo
     sed '1,/^# --- copy below ---$/d' env.example
   } > .env
-  echo "Created deploy/.env. Add your Azure details to it, then run this again."
+  echo "Created deploy/.env. Add your cloud details to it, then run this again."
   exit 0
 fi
 

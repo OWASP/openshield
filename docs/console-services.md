@@ -45,7 +45,8 @@ longer reported and review updates. A failed message is tried five times.
 
 Set `OPENSHIELD_TELEGRAM_TOKEN`, then allow chat IDs on the page. The bot has the
 viewer role, so it cannot request scans or approve anything. It answers only
-when exactly one Azure subscription is authorized on the server.
+when the server authorizes exactly one Azure subscription, or no Azure
+subscription and exactly one account of another cloud.
 
 ## MCP and custom tools
 
@@ -65,7 +66,7 @@ OPENSHIELD_CUSTOM_TOOLS='{"open_ticket": {"url": "https://tools.example.com/tick
 ## Agents
 
 An agent uses the tools, skills and MCP servers assigned to it. With a trigger,
-the worker runs it once for each Azure account concerned: after a completed
+the worker runs it once for each account concerned: after a completed
 scan, after a review is requested or decided, or daily at a UTC time. It has the
 viewer role and saves its report in **Workspace**, folder "Agent reports". A
 daily run missed by more than an hour waits for the next day.
