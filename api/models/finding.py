@@ -688,6 +688,33 @@ class DatabaseManager:
             row = cur.fetchone()
             return dict(row) if row else None
 
+    def get_latest_completed_scan_for_scope(
+        self, tenant_id: str, subscription_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Return the latest completed scan with durable tenant/account ownership.
+
+        Legacy scans predate a tenant column on ``scans``. The lifecycle
+        application record is the authoritative ownership link; without it,
+        inventory readers fail closed instead of relabelling a global scan.
+        """
+        conn = self._get_conn()
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT s.*, ownership.tenant_id
+                FROM scans AS s
+                JOIN scan_lifecycle_applications AS ownership ON ownership.scan_id = s.scan_id
+                WHERE s.status = 'completed'
+                  AND ownership.tenant_id = %s
+                  AND (%s IS NULL OR s.subscription_id = %s)
+                ORDER BY s.started_at DESC
+                LIMIT 1
+                """,
+                (tenant_id, subscription_id, subscription_id),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
     def save_crypto_snapshot(self, snapshot: Dict[str, Any]) -> bool:
         """Persist a tenant-scoped cryptographic inventory snapshot.
 

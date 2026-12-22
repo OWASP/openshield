@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
+import jwt
 import pytest
 
 from scanner.crypto import (
@@ -76,6 +78,21 @@ def _snapshot(evidence, **kwargs):
     kwargs.setdefault("generated_at", NOW)
     kwargs.setdefault("reference_time", datetime(2026, 12, 22, tzinfo=timezone.utc))
     return build_inventory(evidence, **kwargs)
+
+
+def _tenant_headers(client, tenant_id):
+    token = jwt.encode(
+        {
+            "sub": f"user-{tenant_id}",
+            "role": "admin",
+            "tenant": tenant_id,
+            "iat": int(time.time()),
+            "exp": int(time.time()) + 3600,
+        },
+        client.application.config["JWT_SECRET"],
+        algorithm="HS256",
+    )
+    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
 
 # ---------------------------------------------------------------------------
@@ -564,8 +581,9 @@ def test_new_routes_require_verified_tenant(app_no_tenant_inject, auth_headers):
 
 def _legacy_db():
     db = MagicMock()
-    db.get_latest_completed_scan.return_value = {
+    db.get_latest_completed_scan_for_scope.return_value = {
         "scan_id": "scan-1",
+        "tenant_id": API_TENANT,
         "subscription_id": ACCOUNT,
         "completed_at": "2026-12-22T00:00:00+00:00",
     }
@@ -622,6 +640,196 @@ def test_legacy_inventory_is_account_scoped(client, auth_headers):
             headers=auth_headers,
         )
     assert wrong_account.status_code == 404
+
+
+def _interleaved_legacy_db():
+    other_account = "00000000-0000-0000-0000-000000000002"
+    beta_account = "00000000-0000-0000-0000-000000000003"
+    scans = [
+        {
+            "scan_id": "alpha-current",
+            "tenant_id": API_TENANT,
+            "subscription_id": ACCOUNT,
+            "started_at": "2026-12-21T00:00:00Z",
+            "completed_at": "2026-12-21T00:01:00Z",
+        },
+        {
+            "scan_id": "beta-latest",
+            "tenant_id": "tenant-beta",
+            "subscription_id": beta_account,
+            "started_at": "2026-12-22T00:00:00Z",
+            "completed_at": "2026-12-22T00:01:00Z",
+        },
+        {
+            "scan_id": "alpha-older-account",
+            "tenant_id": API_TENANT,
+            "subscription_id": other_account,
+            "started_at": "2026-12-20T00:00:00Z",
+            "completed_at": "2026-12-20T00:01:00Z",
+        },
+    ]
+    db = MagicMock()
+
+    def latest_for_scope(tenant_id, subscription_id=None):
+        candidates = [
+            scan
+            for scan in scans
+            if scan["tenant_id"] == tenant_id
+            and (subscription_id is None or scan["subscription_id"].lower() == subscription_id.lower())
+        ]
+        return max(candidates, key=lambda scan: scan["started_at"]) if candidates else None
+
+    def findings_for_scan(filters):
+        scan_id = (filters or {}).get("scan_id")
+        finding = {
+            "alpha-current": ("/subscriptions/alpha/current", "alpha-current-key"),
+            "beta-latest": ("/subscriptions/beta/latest", "beta-secret-key"),
+            "alpha-older-account": ("/subscriptions/alpha/older", "alpha-older-key"),
+        }.get(scan_id)
+        if finding is None:
+            return []
+        resource_id, name = finding
+        return [
+            {
+                "id": 1,
+                "rule_id": "AZ-PQC-002",
+                "resource_id": resource_id,
+                "resource_name": name,
+                "resource_type": "Microsoft.KeyVault/vaults/keys",
+                "detected_at": NOW,
+                "metadata": {"key_type": "RSA", "cbom_asset_type": "asymmetric_key"},
+            }
+        ]
+
+    db.get_latest_completed_scan_for_scope.side_effect = latest_for_scope
+    db.get_findings.side_effect = findings_for_scan
+    return db, other_account, beta_account
+
+
+def test_legacy_inventory_coverage_and_export_use_interleaved_tenant_scope(client, auth_headers):
+    from flask import g, request
+
+    @client.application.before_request
+    def _select_beta_tenant_for_test():
+        if request.headers.get("X-Test-Tenant") == "tenant-beta":
+            g.user = {**g.user, "tenant": "tenant-beta"}
+
+    db, other_account, beta_account = _interleaved_legacy_db()
+    beta_headers = {**_tenant_headers(client, "tenant-beta"), "X-Test-Tenant": "tenant-beta"}
+    with patch("api.routes.crypto._get_db", return_value=db):
+        alpha_inventory = client.get("/api/crypto/inventory", headers=auth_headers)
+        beta_inventory = client.get("/api/crypto/inventory", headers=beta_headers)
+        alpha_coverage = client.get("/api/crypto/inventory/coverage", headers=auth_headers)
+        beta_coverage = client.get("/api/crypto/inventory/coverage", headers=beta_headers)
+        alpha_export = client.get("/api/crypto/inventory/export?format=json", headers=auth_headers)
+        beta_export = client.get("/api/crypto/inventory/export?format=json", headers=beta_headers)
+        older_account = client.get(f"/api/crypto/inventory?account_id={other_account}", headers=auth_headers)
+
+    for response in (
+        alpha_inventory,
+        beta_inventory,
+        alpha_coverage,
+        beta_coverage,
+        alpha_export,
+        beta_export,
+        older_account,
+    ):
+        assert response.status_code == 200
+    alpha = alpha_inventory.get_json()
+    beta = beta_inventory.get_json()
+    assert alpha["tenant_id"] == API_TENANT and alpha["account_id"] == ACCOUNT
+    assert beta["tenant_id"] == "tenant-beta" and beta["account_id"] == beta_account
+    assert alpha["assets"][0]["resource_id"] == "/subscriptions/alpha/current"
+    assert beta["assets"][0]["resource_id"] == "/subscriptions/beta/latest"
+    assert "beta-secret-key" not in json.dumps(alpha)
+    assert "alpha-current-key" not in json.dumps(beta)
+    assert alpha_coverage.get_json()["tenant_id"] == API_TENANT
+    assert beta_coverage.get_json()["tenant_id"] == "tenant-beta"
+    assert alpha_export.get_json()["assets"][0]["resource_id"] == "/subscriptions/alpha/current"
+    assert beta_export.get_json()["assets"][0]["resource_id"] == "/subscriptions/beta/latest"
+    older = older_account.get_json()
+    assert older["account_id"] == other_account
+    assert older["assets"][0]["resource_id"] == "/subscriptions/alpha/older"
+
+
+def test_legacy_inventory_fails_closed_without_verified_ownership(client, auth_headers):
+    db = MagicMock()
+    db.get_latest_completed_scan_for_scope.return_value = {
+        "scan_id": "foreign-scan",
+        "tenant_id": "tenant-beta",
+        "subscription_id": ACCOUNT,
+        "completed_at": NOW,
+    }
+    with patch("api.routes.crypto._get_db", return_value=db):
+        inventory = client.get("/api/crypto/inventory", headers=auth_headers)
+        coverage = client.get("/api/crypto/inventory/coverage", headers=auth_headers)
+        exported = client.get("/api/crypto/inventory/export?format=json", headers=auth_headers)
+    assert inventory.status_code == 404
+    assert coverage.status_code == 404
+    assert exported.status_code == 404
+    db.get_findings.assert_not_called()
+
+
+def test_scoped_latest_scan_query_uses_lifecycle_ownership():
+    from api.models.finding import DatabaseManager
+
+    db = DatabaseManager("postgresql://example.invalid/openshield")
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchone.return_value = {"scan_id": "scan-1", "tenant_id": API_TENANT, "subscription_id": ACCOUNT}
+    db._get_conn = MagicMock(return_value=conn)
+    result = db.get_latest_completed_scan_for_scope(API_TENANT, ACCOUNT)
+    assert result["tenant_id"] == API_TENANT
+    sql, params = cursor.execute.call_args[0]
+    assert "scan_lifecycle_applications" in sql
+    assert "s.status = 'completed'" in sql
+    assert params == (API_TENANT, ACCOUNT, ACCOUNT)
+
+
+def test_non_azure_stored_snapshot_ignores_azure_default(client, auth_headers, monkeypatch):
+    aws_account = "111122223333"
+    snapshot = _snapshot(
+        [
+            _evidence(
+                tenant_id=API_TENANT,
+                account_id=aws_account,
+                provider="aws",
+                resource_id="arn:aws:kms:us-east-1:111122223333:key/example",
+                resource_type="AWS::KMS::Key",
+                asset_type="symmetric_key",
+                algorithm="AES",
+                key_size=256,
+            )
+        ],
+        tenant_id=API_TENANT,
+        account_id=aws_account,
+    )
+    db = _mock_db()
+    db.get_crypto_snapshot.return_value = snapshot.to_dict()
+    monkeypatch.setenv("AZURE_SUBSCRIPTION_ID", ACCOUNT)
+    with patch("api.routes.crypto._get_db", return_value=db):
+        direct = client.get(f"/api/crypto/inventory/snapshots/{snapshot.snapshot_id}", headers=auth_headers)
+        by_id = client.get(f"/api/crypto/inventory?snapshot_id={snapshot.snapshot_id}", headers=auth_headers)
+        coverage = client.get(
+            f"/api/crypto/inventory/coverage?snapshot_id={snapshot.snapshot_id}", headers=auth_headers
+        )
+        exported = client.get(
+            f"/api/crypto/inventory/export?snapshot_id={snapshot.snapshot_id}&format=json",
+            headers=auth_headers,
+        )
+        direct_export = client.get(
+            f"/api/crypto/inventory/snapshots/{snapshot.snapshot_id}/export?format=cyclonedx",
+            headers=auth_headers,
+        )
+        listing = client.get("/api/crypto/inventory/snapshots", headers=auth_headers)
+    for response in (direct, by_id, coverage, exported, direct_export, listing):
+        assert response.status_code == 200
+    assert direct.get_json()["account_id"] == aws_account
+    assert by_id.get_json()["account_id"] == aws_account
+    assert coverage.get_json()["account_id"] == aws_account
+    assert exported.get_json()["account_id"] == aws_account
+    assert validate_cyclonedx_cbom(direct_export.get_json()) is True
+    db.list_crypto_snapshots.assert_called_with(API_TENANT, account_id=None, limit=50)
 
 
 def test_stored_snapshot_routes_enforce_tenant_scope_and_compare(client, auth_headers):

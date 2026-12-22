@@ -64,8 +64,8 @@ def _error(message: str, status: int):
 def _tenant_or_403() -> Tuple[Optional[str], Any]:
     try:
         return resolve_tenant_id(), None
-    except PermissionError as exc:
-        return None, _error(str(exc), 403)
+    except PermissionError:
+        return None, _error("A valid tenant context is required", 403)
 
 
 def _validate_query(allowed: set[str]) -> Dict[str, str]:
@@ -143,7 +143,7 @@ def get_crypto_inventory():
         if snapshot_id is not None:
             if not _SNAPSHOT_ID_QUERY_RE.fullmatch(snapshot_id):
                 raise ValidationError("snapshot_id has an invalid format")
-        account_id = resolve_account_id(query)
+        account_id = resolve_account_id(query, use_env_default=snapshot_id is None)
         db = _get_db()
         if snapshot_id:
             snapshot = _load_stored_snapshot(db, tenant_id, snapshot_id)
@@ -174,7 +174,7 @@ def get_crypto_inventory_coverage():
             return error
         query = _validate_query({"snapshot_id", "account_id", "subscription_id"})
         snapshot_id = query.get("snapshot_id")
-        account_id = resolve_account_id(query)
+        account_id = resolve_account_id(query, use_env_default=snapshot_id is None)
         db = _get_db()
         if snapshot_id:
             if not _SNAPSHOT_ID_QUERY_RE.fullmatch(snapshot_id):
@@ -221,7 +221,7 @@ def _handle_export():
         query = _validate_query({"format", "snapshot_id", "account_id", "subscription_id"})
         fmt = choice(query.get("format", "json"), "format", _EXPORT_FORMATS, case="lower")
         snapshot_id = query.get("snapshot_id")
-        account_id = resolve_account_id(query)
+        account_id = resolve_account_id(query, use_env_default=snapshot_id is None)
         db = _get_db()
         if snapshot_id:
             if not _SNAPSHOT_ID_QUERY_RE.fullmatch(snapshot_id):
@@ -266,7 +266,7 @@ def create_crypto_snapshot():
         )
         if body.get("tenant_id") is not None and body.get("tenant_id") != tenant_id:
             return _error("tenant_id does not match authenticated tenant", 403)
-        account_id = resolve_account_id(body, required=True)
+        account_id = resolve_account_id(body, required=True, use_env_default=False)
         provider = body.get("provider")
         if provider is not None:
             provider = choice(provider, "provider", sorted(PROVIDERS), case="lower")
@@ -292,10 +292,10 @@ def create_crypto_snapshot():
         db = _get_db()
         inserted = db.save_crypto_snapshot(snapshot.to_dict())
         return jsonify({"created": bool(inserted), "snapshot": snapshot.to_dict()}), (201 if inserted else 200)
-    except PermissionError as exc:
-        return _error(str(exc), 403)
-    except CryptoValidationError as exc:
-        return _error(str(exc), 400)
+    except PermissionError:
+        return _error("The requested tenant or account scope is not permitted", 403)
+    except CryptoValidationError:
+        return _error("The snapshot payload is invalid", 400)
     except ValidationError:
         return _error(VALIDATION_ERROR_MESSAGE, 400)
     except Exception as exc:
@@ -311,7 +311,7 @@ def list_crypto_snapshots():
         if error:
             return error
         query = _validate_query({"account_id", "subscription_id", "limit"})
-        account_id = resolve_account_id(query)
+        account_id = resolve_account_id(query, use_env_default=False)
         limit_raw = query.get("limit", "50")
         try:
             limit = int(limit_raw)

@@ -31,7 +31,7 @@ def resolve_tenant_id() -> str:
     return tenant
 
 
-def resolve_account_id(source: Any, *, required: bool = False) -> Optional[str]:
+def resolve_account_id(source: Any, *, required: bool = False, use_env_default: bool = True) -> Optional[str]:
     """Validate account_id/subscription_id from request args or body."""
     account_id = source.get("account_id") if hasattr(source, "get") else None
     subscription_id = source.get("subscription_id") if hasattr(source, "get") else None
@@ -44,7 +44,7 @@ def resolve_account_id(source: Any, *, required: bool = False) -> Optional[str]:
     if account_id and subscription_id and account_id.lower() != subscription_id.lower():
         raise ValidationError("account_id and subscription_id must refer to the same account")
     resolved = account_id or subscription_id
-    if resolved is None and source is not None and hasattr(source, "get"):
+    if use_env_default and resolved is None and source is not None and hasattr(source, "get"):
         env_sub = os.environ.get("AZURE_SUBSCRIPTION_ID")
         if env_sub:
             try:
@@ -62,14 +62,18 @@ def legacy_inventory_from_db(
     tenant_id: str,
     requested_account_id: Optional[str] = None,
 ) -> Optional[InventorySnapshot]:
-    """Build a snapshot from the latest completed scan's Azure PQC findings."""
-    scan = db.get_latest_completed_scan()
+    """Build a snapshot from the latest completed scan in verified scope."""
+    scan = db.get_latest_completed_scan_for_scope(tenant_id, subscription_id=requested_account_id)
     if not scan or not isinstance(scan, dict):
         return None
-    scan_account = str(scan.get("subscription_id") or "")
-    if requested_account_id and scan_account and requested_account_id.lower() != scan_account.lower():
+    if scan.get("tenant_id") != tenant_id:
         return None
-    account_id = requested_account_id or scan_account or "unknown-account"
+    scan_account = str(scan.get("subscription_id") or "")
+    if not scan_account:
+        return None
+    if requested_account_id and requested_account_id.lower() != scan_account.lower():
+        return None
+    account_id = requested_account_id or scan_account
     scan_id = str(scan.get("scan_id") or "")
     if not scan_id:
         return None

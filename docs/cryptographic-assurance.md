@@ -84,7 +84,13 @@ remain backward compatible.
 
 Snapshots are stored in `crypto_inventory_snapshots` with tenant-scoped
 uniqueness. Snapshot validation recomputes the content identifier and rejects
-cross-scope payloads.
+cross-scope payloads. Legacy Azure-derived inventory selects only completed
+scans with durable lifecycle ownership in the verified tenant and optional
+account scope; scans without that ownership link fail closed with `404`.
+`AZURE_SUBSCRIPTION_ID` is used as an implicit account only for this legacy
+Azure path. Stored/provider-neutral snapshot reads, listings, creation and
+exports do not apply that environment default, so AWS/GCP/Contabo snapshots
+cannot be hidden or mis-scoped by an unrelated Azure setting.
 
 ## Security controls
 
