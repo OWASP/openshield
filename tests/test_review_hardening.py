@@ -32,8 +32,10 @@ def test_error_reports_keep_only_the_host_of_an_address():
     url = "https://api.telegram.org/botSECRET/getMe"
     crumb = {"type": "http", "data": {"url": url, "http.method": "POST", "http.query": "SECRET"}}
     span = {"op": "http.client", "description": f"POST {url}", "data": {"url": url}}
-    shown = json.dumps([_hide_address(crumb, {}), _hide_span_addresses({"spans": [span]}, {})])
-    assert "SECRET" not in shown and "https://api.telegram.org" in shown
+    hidden, sent = _hide_address(crumb, {}), _hide_span_addresses({"spans": [span]}, {})
+    assert "SECRET" not in json.dumps([hidden, sent])
+    assert hidden["data"]["url"] == "https://api.telegram.org"
+    assert sent["spans"][0]["description"] == "POST https://api.telegram.org"
 
 
 def test_a_model_endpoint_may_not_redirect(monkeypatch):
