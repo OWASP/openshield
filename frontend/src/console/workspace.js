@@ -25,7 +25,7 @@ function initialData(preview) {
     // belong only to the interactive sample workspace.
     return {
       ...emptyWorkspace(),
-      agents: [], events: [], runs: [], session: null, worker: null, selfApproval: false, truncated: false,
+      agents: [], events: [], runs: [], session: null, worker: null, connected: {}, selfApproval: false, truncated: false,
       tools: tools.slice(0, 6).map(tool => ({
         ...tool, bindings: [], name: tool.id === 'scan' ? 'scan_subscription' : tool.name,
       })),
@@ -56,7 +56,8 @@ function scoped(data, account) {
   if (!account) return data;
   const selected = { ...data };
   for (const key of ['tasks', 'runs', 'findings', 'assets', 'calls', 'traffic', 'activity', 'usage', 'approvals', 'recordings', 'conversations']) {
-    if (data[key]) selected[key] = data[key].filter(row => row.account === account);
+    // A request to the server itself belongs to no environment.
+    if (data[key]) selected[key] = data[key].filter(row => row.account === account || (key === 'traffic' && !row.account));
   }
   return selected;
 }

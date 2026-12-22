@@ -365,3 +365,35 @@ def test_an_interception_rule_stops_an_agent_tool(lab, model):
     model.steps = [use("get_findings"), {"type": "text", "text": "ok"}]
     lab.ask()
     assert "policy_blocked" not in model.calls[1]["messages"][-1]["content"], "only scoped tools follow the rules"
+
+
+def test_a_saved_profile_can_be_chosen_for_an_investigation(lab, monkeypatch):
+    monkeypatch.delenv("OPENSHIELD_MODEL_PROFILES", raising=False)
+    monkeypatch.setenv("AI_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    lab.put("profiles/p1", PROFILE)
+    lab.put("profiles/p2", {**PROFILE, "name": "No key", "provider": "Anthropic"})
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    listed = lab.client.get("/api/model-profiles", headers=lab.operator).get_json()["profiles"]
+    assert [row["id"] for row in listed] == ["p1"] and "unused" not in str(listed)
+
+
+def test_knowledge_search_can_be_turned_off(lab, model, monkeypatch, tmp_path):
+    from ai import embed, retriever
+
+    monkeypatch.setattr(embed, "VECTORSTORE_DIR", tmp_path)
+    monkeypatch.setattr(embed, "INDEX_PATH", tmp_path / "index.json")
+    monkeypatch.setattr(retriever, "INDEX_PATH", tmp_path / "index.json")
+    lab.put("profiles/p1", PROFILE)
+
+    def search():
+        model.calls.clear()
+        model.steps = [use("search_knowledge", query="public blob storage"), {"type": "text", "text": "ok"}]
+        lab.ask()
+        return model.calls[1]["messages"][-1]["content"]
+
+    assert "knowledge_base_not_built" in search()
+    embed.build_vectorstore()
+    assert "source" in search() and "error" not in search().split("\n")[2][:12]
+    lab.settings(knowledge="Off")
+    assert "tool_not_enabled" in search() and "search_knowledge" not in model.calls[0]["tools"]

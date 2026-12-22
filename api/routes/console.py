@@ -83,6 +83,7 @@ def _status(items: dict) -> dict:
         "tools": [row["id"] for row in items["tools"] if row["kind"] == "System" or row["name"] in custom],
         "servers": [row["id"] for row in items.get("servers", []) if row["name"] in servers],
         "profiles": [row["id"] for row in items.get("profiles", []) if provider_ready(row["provider"])],
+        "browser": connections.browser_url() if g.user["role"] != "viewer" else "",
         "telegram": bool(os.environ.get(connections.TELEGRAM_TOKEN_ENV, "").strip()),
     }
 

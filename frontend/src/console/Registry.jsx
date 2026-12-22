@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LuBookOpen, LuChartNoAxesCombined, LuPlug, LuPlus, LuSearch, LuWrench } from 'react-icons/lu';
+import { api } from '../utils/api';
+import { errorText } from './live';
 import { useWorkspace } from './workspace';
 import { formatDate, matches } from './catalog';
 import { Badge, Button, Card, Empty, Field, FormActions, LocalNotice, Modal, PageTitle, Search, Select, Setting, Switch, Table, Tabs } from './ui';
@@ -7,8 +9,8 @@ import { AddCard, AgentTags, Bindings, RemoveItem } from './RegistryControls';
 
 const titles = { skills: 'skill', tools: 'custom tool', servers: 'MCP server' };
 
-function RegistryForm({ item, collection, close, onSave }) {
-  const { data, save } = useWorkspace();
+function RegistryForm({ item, collection, close, onSave, found }) {
+  const { data, preview, save } = useWorkspace();
   const [bindings, setBindings] = useState(item.bindings || []);
   const [enabled, setEnabled] = useState(item.enabled ?? true);
   const [transport, setTransport] = useState(item.transport || 'HTTP');
@@ -72,8 +74,12 @@ function RegistryForm({ item, collection, close, onSave }) {
         <Setting title="Enabled"><Switch checked={enabled} onChange={setEnabled} label="Enabled" /></Setting>
       </div>
       {tab === 'Linked MCP' && <Bindings items={data.servers} value={servers} onChange={setServers} label="Linked MCP servers" />}
-      {tab === 'Tools' && <Empty>No tools discovered. Server connections are managed outside this console.</Empty>}
-      <p className="os-info">Local catalog only. Exclude credentials and confidential content.</p>
+      {tab === 'Tools' && (found?.tools.length ? found.tools.map(tool => <Setting key={tool.name} title={tool.name} description={tool.description}>
+        <Badge>{tool.allowed ? 'Available to agents' : 'Not allowed by server'}</Badge></Setting>)
+        : <Empty>{preview ? 'No tools discovered. Server connections are managed outside this console.' : found?.error || 'No tools discovered.'}</Empty>)}
+      <p className="os-info">{preview ? 'Local catalog only. Exclude credentials and confidential content.'
+        : isSkill ? 'Exclude credentials and confidential content.' : builtIn ? 'This tool is part of OpenShield.'
+          : 'The server connects this entry by its name, using the address and credential in its own configuration. Do not enter them here.'}</p>
       {error && <p role="alert" className="tone-error">{error}</p>}
       <FormActions close={close} />
     </form>
@@ -81,8 +87,28 @@ function RegistryForm({ item, collection, close, onSave }) {
 }
 
 export function MCP() {
-  const { data, save } = useWorkspace();
+  const { data, preview, save, sessionId } = useWorkspace();
   const [edit, setEdit] = useState(null);
+  const [states, setStates] = useState({});
+  const [failed, setFailed] = useState('');
+  const wanted = data.servers.filter(item => item.enabled).map(item => item.id + item.name).join();
+  const signedIn = Boolean(data.session);
+  useEffect(() => {
+    if (preview || !signedIn || !wanted) return;
+    const controller = new AbortController();
+    // A new entry reaches the server a moment after it appears here.
+    const timer = setTimeout(() => api.getConsoleServers(false, { signal: controller.signal, timeoutMs: 60000 }).then(found => {
+      setStates(found);
+      setFailed('');
+    }, failure => {
+      if (!controller.signal.aborted) setFailed(errorText(failure));
+    }), 500);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [preview, signedIn, wanted, sessionId]);
+  const state = item => !item.enabled ? 'Off' : states[item.id]?.state || (preview || failed ? 'Disconnected' : 'Connecting');
   return <div className="os-page">
     <PageTitle title="MCP" description="Model Context Protocol servers and agent visibility." />
     <LocalNotice />
@@ -92,19 +118,19 @@ export function MCP() {
         <Switch label={'Enable ' + item.name} checked={item.enabled} onChange={enabled => save('servers', { ...item, enabled }, 'Updated MCP entry')} />
       }>
         <div className="os-stack">
-          <div className="os-row"><Badge>{item.transport}</Badge><Badge>{item.enabled ? 'Disconnected' : 'Off'}</Badge><small>0 tools</small></div>
-          <p>{item.description || 'No tools discovered.'}</p>
+          <div className="os-row"><Badge>{item.transport}</Badge><Badge>{state(item)}</Badge><small>{(item.enabled && states[item.id]?.tools.filter(tool => tool.allowed).length) || 0} tools</small></div>
+          <p>{(item.enabled && (states[item.id]?.error || failed)) || item.description || 'No tools discovered.'}</p>
           <AgentTags item={item} />
           <div className="os-between"><Button onClick={() => setEdit(item)}>Configure</Button><RemoveItem item={item} collection="servers" /></div>
         </div>
       </Card>)}
     </div>
-    {edit && <RegistryForm collection="servers" item={edit} close={() => setEdit(null)} />}
+    {edit && <RegistryForm collection="servers" item={edit} found={states[edit.id]} close={() => setEdit(null)} />}
   </div>;
 }
 
 export function Tools() {
-  const { data } = useWorkspace();
+  const { data, preview } = useWorkspace();
   const [edit, setEdit] = useState(null);
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState('System tools');
@@ -118,7 +144,8 @@ export function Tools() {
     <Card title={<>{tab} <Badge>{visible.length}</Badge></>} actions={custom && <Button primary icon={LuPlus} onClick={() => setEdit({})}>Create custom tool</Button>}>
       <div className="os-grid os-registry">
         {visible.map(item => <button className="os-card os-selectable os-stack" key={item.id} onClick={() => setEdit(item)}>
-          <span className="os-row"><LuWrench /><code>{item.name}</code>{!item.enabled && <Badge>Disabled</Badge>}</span>
+          <span className="os-row"><LuWrench /><code>{item.name}</code>{!item.enabled && <Badge>Disabled</Badge>}
+            {!preview && custom && !data.connected.tools?.includes(item.id) && <Badge>Not connected on server</Badge>}</span>
           <span className="os-muted">{item.description}</span>
           <AgentTags item={item} />
           <small>{item.kind} · {data.calls.filter(call => call.tool === item.name).length} calls</small>

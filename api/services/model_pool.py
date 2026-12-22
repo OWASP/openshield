@@ -79,6 +79,11 @@ def connection(profile: Dict[str, Any]) -> Optional[Dict[str, str]]:
     }
 
 
+def stored_profiles(items: Dict[str, List[dict]]) -> List[Dict[str, str]]:
+    """The profiles saved on the LLM page that this server can call."""
+    return [target for target in map(connection, items.get("profiles", [])) if target]
+
+
 def candidates(profiles: List[dict], settings: dict, pinned: str = "default", turn: int = 0) -> List[dict]:
     """Profiles to try, in order. Without the pool there is only one."""
     order = {key: place for place, key in enumerate(settings.get("poolOrder", []))}

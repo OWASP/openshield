@@ -175,6 +175,9 @@ export function Facts({ items }) {
 }
 
 export function LocalNotice({ children }) {
-  const { preview } = useWorkspace();
-  return preview ? null : <p className="os-info">{children || 'Draft settings stay in this tab. The connected API does not manage these settings.'}</p>;
+  const { data, preview } = useWorkspace();
+  if (preview) return null;
+  return <p className="os-info">{!data.session ? 'Sign in to read and change what this server stores.'
+    : children || (data.session.role === 'admin' ? 'Saved on your OpenShield server for everyone who signs in.'
+      : 'Saved on your OpenShield server. Only an administrator can change this page.')}</p>;
 }

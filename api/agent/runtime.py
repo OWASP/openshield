@@ -4,14 +4,19 @@ Every caller comes through here, so a tool that is switched off or not assigned
 to an agent cannot be called from Chat, a schedule or the chat bot.
 """
 
+import logging
 import time
 from typing import Any, Callable, Dict, List
 
+from ai.retriever import VectorStoreNotBuilt, retrieve
 from api.agent.agent import TOOL_SCHEMAS, run_agent
+from api.agent.guardrails import wrap_untrusted
 from api.models.workspace import WorkspaceStore
 from api.services import external_tools, interception
 from api.services.model_pool import ModelPool, NoModel
 from openshield.accounts import AZURE, account_ref
+
+logger = logging.getLogger(__name__)
 
 MAX_TURNS = 20
 # Which kind of action each tool is, for interception rules.
@@ -23,6 +28,8 @@ _ACTIONS = {
     "explain_finding": "Reporting",
     "suggest_remediation": "Remediation",
 }
+# These read text already on the server, so rules about cloud resources do not apply.
+_LOCAL_TOOLS = ("use_skill", "search_knowledge")
 _INPUT_LIMIT = 500
 
 
@@ -76,6 +83,32 @@ def _skill_tool(skills: List[dict], used: List[str]) -> Dict[str, tuple]:
     return {"use_skill": (schema, read)}
 
 
+def _knowledge(args: dict) -> Any:
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        return {"error": "query is required"}
+    try:
+        return wrap_untrusted("search_knowledge", retrieve(query[:500], n_results=4))
+    except VectorStoreNotBuilt:
+        return {"error": "knowledge_base_not_built"}
+    except Exception:
+        logger.exception("Knowledge search failed")
+        return {"error": "knowledge_search_failed"}
+
+
+_KNOWLEDGE_TOOL = (
+    {
+        "type": "function",
+        "function": {
+            "name": "search_knowledge",
+            "description": "Search OpenShield's own library of cloud security guidance and controls.",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+        },
+    },
+    _knowledge,
+)
+
+
 def ask(
     store: WorkspaceStore,
     db: Any,
@@ -106,6 +139,11 @@ def ask(
 
     account = account_ref(AZURE, subscription_id)
     entry = {"session": session, "agent": agent["name"]}
+    if settings["binding"]:
+        # The findings an agent reads come from this scan, so its activity is listed with it.
+        latest = db.get_latest_completed_scan([account])
+        if latest:
+            entry["task"] = str(latest["scan_id"])
     enabled = {row["name"] for row in _bound(items["tools"], agent_id) if row["kind"] == "System"}
     skills = _bound(items.get("skills", []), agent_id)
     used: List[str] = []
@@ -117,6 +155,8 @@ def ask(
     ]
     custom = [row for row in _bound(items["tools"], agent_id) if row["kind"] == "Custom"]
     extra = {**external_tools.for_agent(servers, custom, role), **_skill_tool(skills, used)}
+    if settings["knowledge"] != "Off":
+        extra["search_knowledge"] = _KNOWLEDGE_TOOL
     tool_ids = {row["name"]: row["id"] for row in custom}
 
     def on_call(name: str, args: dict, duration: int, worked: bool) -> None:
@@ -126,7 +166,7 @@ def ask(
         store.record("call", actor, {**entry, **call, "status": "Success" if worked else "Failed"}, account)
 
     def refuse(name: str, args: dict) -> str:
-        if name == "use_skill":
+        if name in _LOCAL_TOOLS:
             return ""
         # A tool from outside has no known action, so only rules for all actions apply to it.
         action = _ACTIONS.get(name, "All actions")

@@ -20,12 +20,20 @@ MCP_ENV = "OPENSHIELD_MCP_SERVERS"  # {"name": {"url", "token", "tools": ["allow
 TOOLS_ENV = "OPENSHIELD_CUSTOM_TOOLS"  # {"tool_name": {"url", "token", "read_only": true}}
 TELEGRAM_TOKEN_ENV = "OPENSHIELD_TELEGRAM_TOKEN"  # nosec B105 - the name of a variable
 TELEGRAM_URL_ENV = "OPENSHIELD_TELEGRAM_API_URL"
+BROWSER_ENV = "OPENSHIELD_BROWSER_URL"
 _TELEGRAM_URL = "https://api.telegram.org"
 _MAX_RESPONSE = 1024 * 1024
 
 
 class ConnectionFailed(Exception):
     """A short reason that is safe to show: it never contains an address or key."""
+
+
+def browser_url() -> str:
+    """The operator's own shared browser, if the server has one."""
+    url = os.environ.get(BROWSER_ENV, "").strip()
+    parts = urlsplit(url)
+    return url if parts.scheme == "https" and parts.hostname and not parts.username else ""
 
 
 def configured(variable: str) -> Dict[str, dict]:

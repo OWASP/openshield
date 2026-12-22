@@ -161,7 +161,7 @@ export function AssetSync() {
 }
 
 export function Workspace() {
-  const { data, save, update, notify } = useWorkspace();
+  const { data, preview, save, update, notify } = useWorkspace();
   const [path, setPath] = useState('');
   const [open, setOpen] = useState(null);
   const [folder, setFolder] = useState(false);
@@ -170,7 +170,7 @@ export function Workspace() {
   function add(name, text, directory) {
     if (!name.trim() || /[\\/]/.test(name) || ['.', '..'].includes(name.trim())) return setError('Use a single file or folder name.');
     if (rows.some(row => row.name === name.trim())) return setError('That name already exists here.');
-    save('files', { name: name.trim(), text, directory, folder: path, time: new Date().toISOString() }, 'Added to this tab');
+    save('files', { name: name.trim(), text, directory, folder: path, time: new Date().toISOString() }, preview ? 'Added to this tab' : 'Added ' + name.trim());
     setError('');
     setFolder(false);
   }
@@ -185,7 +185,8 @@ export function Workspace() {
     catch { setError('Could not read that file.'); }
   }
   return <div className="os-stack">
-    <PageTitle title="Workspace" description="Local files stay in memory until you reload this tab.">
+    <PageTitle title="Workspace" description={preview ? 'Local files stay in memory until you reload this tab.'
+      : 'Files on this server, readable by everyone who signs in.'}>
       <Button icon={LuFolder} onClick={() => { setError(''); setFolder(true); }}>New folder</Button>
       <label className="os-btn"><LuUpload />Upload<input className="sr-only" type="file" accept=".txt,.md,.json,.csv" onChange={loadFile} /></label>
     </PageTitle>
@@ -212,9 +213,9 @@ export function Workspace() {
     {open && <Modal title={open.name} wide close={() => setOpen(null)}>
       <pre>{open.text}</pre><div className="os-row"><Copy text={open.text} />
         <Button onClick={() => {
-          update(current => ({ ...current, files: current.files.filter(f => f.id !== open.id) }), 'Removed local copy');
+          update(current => ({ ...current, files: current.files.filter(f => f.id !== open.id) }), preview ? 'Removed local copy' : 'Removed ' + open.name);
           setOpen(null);
-        }}>Remove local copy</Button></div>
+        }}>{preview ? 'Remove local copy' : 'Remove file'}</Button></div>
     </Modal>}
   </div>;
 }

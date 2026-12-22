@@ -25,6 +25,7 @@ from api.models.workspace import WorkspaceStore
 from api.rate_limit import _check_and_record
 from api.routes.reviews import ALLOW_SELF_APPROVAL_ENV
 from api.services import interception, model_profiles
+from api.services.model_pool import stored_profiles
 from api.validation import (
     VALIDATION_ERROR_MESSAGE,
     ValidationError,
@@ -151,12 +152,17 @@ def _allow_self_approval() -> bool:
     return os.environ.get(ALLOW_SELF_APPROVAL_ENV, "false").strip().lower() == "true"
 
 
+def _model_profiles() -> list:
+    items = WorkspaceStore(_store()._db).items(collections=["profiles"])
+    return model_profiles.list_profiles(stored_profiles(items))
+
+
 @investigations_bp.get("/api/model-profiles")
 @require_principal()
 @_handled
 def list_model_profiles():
     """List the server's model profiles without endpoints or credentials."""
-    return jsonify({"profiles": model_profiles.list_profiles()})
+    return jsonify({"profiles": _model_profiles()})
 
 
 @investigations_bp.post("/api/investigations")
@@ -173,7 +179,7 @@ def create_investigation():
     limits = _limits(body.get("limits"))
     profile = body.get("model_profile") or None
     if profile is not None:
-        profile = choice(profile, "model_profile", [row["id"] for row in model_profiles.list_profiles()])
+        profile = choice(profile, "model_profile", [row["id"] for row in _model_profiles()])
     request_key = request.headers.get("Idempotency-Key")
     if request_key is not None and not _REQUEST_KEY.fullmatch(request_key):
         raise ValidationError("Idempotency-Key is invalid")

@@ -26,6 +26,8 @@ const conflicts = {
   changed: 'Someone else changed this first. The current version is shown.',
   model_not_configured: 'No model is configured. Add one on the LLM page and its credentials on the server.',
   not_provided: 'This deployment does not provide that option, or always applies this protection.',
+  bot_unavailable: 'Telegram did not accept the connection. Check the token on the server.',
+  notifications_off: 'Turn on this channel and the push master switch first.',
   storage_full: 'The workspace storage limit was reached. Remove something first.',
   unknown_agent: 'That agent no longer exists.',
   change_in_progress: 'An approved change is still in progress. Wait for it to finish.',

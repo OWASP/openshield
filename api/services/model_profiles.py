@@ -8,7 +8,7 @@ to a browser, or written into the profile itself.
 import json
 import logging
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from api.services.ai_provider import TOOL_PROVIDERS, get_tool_completion
 
@@ -47,8 +47,11 @@ def _profiles() -> Dict[str, Dict[str, str]]:
     return {entry["id"]: entry for entry in entries if _valid(entry)}
 
 
-def list_profiles() -> List[Dict[str, str]]:
-    """What the console may show: no endpoint, no variable name, no key."""
+def list_profiles(stored: Iterable[Dict[str, str]] = ()) -> List[Dict[str, str]]:
+    """What the console may show: no endpoint, no variable name, no key.
+
+    ``stored`` holds profiles saved in the console. One set on the server wins if both use an ID.
+    """
     return [
         {
             "id": entry["id"],
@@ -56,12 +59,12 @@ def list_profiles() -> List[Dict[str, str]]:
             "provider": entry["provider"],
             "model": entry.get("model") or entry.get("deployment") or "Provider default",
         }
-        for entry in _profiles().values()
+        for entry in {**{row["id"]: row for row in stored}, **_profiles()}.values()
     ]
 
 
-def get_profile(profile_id: str) -> Optional[Dict[str, str]]:
-    return _profiles().get(profile_id)
+def get_profile(profile_id: str, stored: Iterable[Dict[str, str]] = ()) -> Optional[Dict[str, str]]:
+    return _profiles().get(profile_id) or next((row for row in stored if row["id"] == profile_id), None)
 
 
 def complete(profile: Dict[str, str], system: str, messages: list, tools: list) -> dict:

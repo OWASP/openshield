@@ -17,6 +17,7 @@ from api.models.finding import DatabaseManager, LostLease
 from api.models.investigation import InvestigationStore, content_sha256
 from api.models.workspace import WorkspaceStore
 from api.services import interception, model_profiles
+from api.services.model_pool import stored_profiles
 from api.services.ai_guard import clean_text
 from openshield.accounts import account_ref
 from scanner.container_connector import (
@@ -103,7 +104,9 @@ def _collect(reader: Any, operation: str, resource_id: str, purpose: str) -> Dic
 
 def _analyse(store: InvestigationStore, run: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     """Ask the chosen model to explain the evidence. Returns ``(step status, detail)``."""
-    profile = model_profiles.get_profile(run["model_profile"])
+    profile = model_profiles.get_profile(
+        run["model_profile"], stored_profiles(WorkspaceStore(store._db).items(collections=["profiles"]))
+    )
     if profile is None:
         return "gap", {"code": "model_not_configured"}
     steps = run["steps"]

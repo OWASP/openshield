@@ -312,6 +312,15 @@ BUILT_IN: Dict[str, Dict[str, dict]] = {
 }
 
 
+# The names an agent already uses for its own tools.
+RESERVED_TOOLS = {
+    *BUILT_IN["tools"],
+    *(row["name"] for row in BUILT_IN["tools"].values()),
+    "use_skill",
+    "search_knowledge",
+}
+
+
 def clean_item(collection: str, item_id: str, value: Any) -> dict:
     """Return a storable copy of ``value`` or raise ValidationError."""
     if not isinstance(value, dict):
@@ -335,7 +344,11 @@ def clean_item(collection: str, item_id: str, value: Any) -> dict:
             _fail("built-in entries keep their name")
     if collection == "tools" and not built_in and not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]{0,63}", clean["name"]):
         _fail("tool name is invalid")
-    if collection == "tools" and not built_in and clean["name"] in {*BUILT_IN["tools"], "use_skill"}:
+    if (
+        collection == "tools"
+        and not built_in
+        and clean["name"] in {*BUILT_IN["tools"], "use_skill", "search_knowledge"}
+    ):
         _fail("tool name is reserved")
     if collection == "agents":
         if clean.get("trigger") == "Scheduled" and not re.fullmatch(

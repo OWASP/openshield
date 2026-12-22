@@ -57,5 +57,5 @@ export function readConsole(value) {
   const order = value.settings.poolOrder || [];
   const place = id => order.includes(id) ? order.indexOf(id) : order.length;
   state.profiles.sort((a, b) => place(a.id) - place(b.id));
-  return { state: { ...state, settings: value.settings }, versions };
+  return { state: { ...state, settings: value.settings, connected: value.status || {} }, versions };
 }

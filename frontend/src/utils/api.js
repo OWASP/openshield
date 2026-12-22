@@ -495,6 +495,9 @@ export const api = {
   deleteConsoleItem: async (collection, id, version) =>
     apiFetch('/console/' + collection + '/' + encodeURIComponent(id) + '?version=' + version, { method: 'DELETE' }),
   saveConsolePreferences: async patch => apiFetch('/console-preferences', { method: 'PATCH', body: JSON.stringify(patch) }),
+  getConsoleServers: async (fresh, options) => (await apiFetch('/console-servers' + (fresh ? '?fresh=1' : ''), options)).servers,
+  testConsoleChannel: async id => apiFetch('/console-channels/' + encodeURIComponent(id) + '/test', { method: 'POST' }),
+  testConsoleBot: async () => (await apiFetch('/console-bot/test', { method: 'POST' })).name,
   saveConsoleSettings: async patch => apiFetch('/console-settings', { method: 'PATCH', body: JSON.stringify(patch) }),
 
   // ── Finding reviews ────────────────────────────────────────────────────────
