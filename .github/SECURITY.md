@@ -86,8 +86,10 @@ does helps reporters accurately scope their findings.
 
 ### Clarification on read-only behavior
 
-The `scanner/` component is read-only: it reads Azure configuration and does not
-modify resources. The `playbooks/cli/` scripts are separate executables that a
+Scans in `scanner/` only read cloud configuration. Two features do more, and
+both are off until requested: an approved change can write to one storage bucket
+or container where the operator enabled changes, and an attack test connects to
+the public addresses of the resources under review. The `playbooks/cli/` scripts are separate executables that a
 human operator runs manually; they do modify Azure resources. The REST API and
 sentinel components are active network services.
 
