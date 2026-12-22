@@ -31,6 +31,18 @@
         "negotiated_version": { "type": "string" },
         "cipher_suite": { "type": ["string", "null"] },
         "peer_verified": { "type": "boolean" },
+        "verification_failure": {
+          "type": ["object", "null"],
+          "required": ["category", "reason_code"],
+          "properties": {
+            "category": {
+              "enum": ["expired", "not_yet_valid", "hostname_mismatch", "untrusted_issuer", "verification_failed"]
+            },
+            "reason_code": { "type": "string" }
+          }
+        },
+        "hostname_verification": { "type": ["boolean", "null"] },
+        "trust_validation": { "type": ["boolean", "null"] },
         "evaluations": { "type": "array", "items": { "type": "object" } }
       }
     },

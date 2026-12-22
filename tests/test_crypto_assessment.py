@@ -19,6 +19,7 @@ from scanner.crypto import (
     ActiveScanRateLimitError,
     ActiveScanRateLimiter,
     ActiveScanTargetError,
+    ActiveScanTimeoutError,
     scan_tls_endpoint,
     resolve_public_addresses,
     RULES,
@@ -1430,19 +1431,23 @@ def test_error_evaluation_preserves_status_and_reason_contract():
 # ---------------------------------------------------------------------------
 
 
-def _fake_tls_probe(*, verified: bool = True):
-    cert, _, _ = _make_cert()
+def _fake_tls_probe(*, verified: bool = True, failure_category: str | None = None, cert=None):
+    cert = cert or _make_cert()[0]
     der = cert.public_bytes(serialization.Encoding.DER)
     calls = []
 
     def probe(host, port, timeout=3.0):
         calls.append((host, port, timeout))
-        return {
+        result = {
             "tls_version": "TLSv1.3",
             "cipher_suite": "TLS_AES_256_GCM_SHA384",
             "certificate_der": der,
             "verified": verified,
+            "verification_failure": None,
         }
+        if not verified:
+            result["verification_failure"] = {"category": failure_category or "untrusted_issuer"}
+        return result
 
     return probe, calls
 
@@ -1480,6 +1485,75 @@ def test_active_tls_contexts_reject_legacy_protocol_versions():
     assert verified.verify_mode == ssl.CERT_REQUIRED
     assert unverified.check_hostname is False
     assert unverified.verify_mode == ssl.CERT_NONE
+
+
+def test_active_probe_deadline_includes_dns_resolution(monkeypatch):
+    from scanner.crypto.active import probe_tls
+
+    now = [0.0]
+    calls = []
+
+    def resolver(*_args, **_kwargs):
+        now[0] = 4.0
+        return [(2, 1, 6, "", ("93.184.216.34", 443))]
+
+    monkeypatch.setattr("scanner.crypto.active._handshake", lambda *args: calls.append(args))
+    with pytest.raises(ActiveScanTimeoutError):
+        probe_tls("example.com", timeout=3.0, resolver=resolver, clock=lambda: now[0])
+    assert calls == []
+
+
+def test_active_probe_deadline_is_shared_by_addresses_and_collection_retry(monkeypatch):
+    from scanner.crypto.active import probe_tls
+
+    now = [0.0]
+    calls = []
+
+    def resolver(*_args, **_kwargs):
+        now[0] += 1.0
+        return [
+            (2, 1, 6, "", ("93.184.216.34", 443)),
+            (2, 1, 6, "", ("93.184.216.35", 443)),
+        ]
+
+    def handshake(address, port, host, context, deadline):
+        calls.append((address, context.verify_mode))
+        now[0] += 1.5
+        if context.verify_mode == ssl.CERT_REQUIRED:
+            raise ssl.SSLCertVerificationError("certificate verify failed: unable to get local issuer certificate")
+        raise OSError("simulated collection failure")
+
+    monkeypatch.setattr("scanner.crypto.active._handshake", handshake)
+    with pytest.raises(ActiveScanTimeoutError):
+        probe_tls("example.com", timeout=3.0, resolver=resolver, clock=lambda: now[0])
+    # DNS (1s) + verified handshake (1.5s) + unverified collection (1.5s)
+    # exceeds the single 3s operation deadline; no second address is attempted.
+    assert calls == [("93.184.216.34", ssl.CERT_REQUIRED), ("93.184.216.34", ssl.CERT_NONE)]
+
+
+def test_active_probe_deadline_is_not_reset_for_each_address(monkeypatch):
+    from scanner.crypto.active import probe_tls
+
+    now = [0.0]
+    calls = []
+
+    def resolver(*_args, **_kwargs):
+        now[0] += 1.0
+        return [
+            (2, 1, 6, "", ("93.184.216.34", 443)),
+            (2, 1, 6, "", ("93.184.216.35", 443)),
+            (2, 1, 6, "", ("93.184.216.36", 443)),
+        ]
+
+    def handshake(address, port, host, context, deadline):
+        calls.append(address)
+        now[0] += 1.0
+        raise OSError("simulated connection failure")
+
+    monkeypatch.setattr("scanner.crypto.active._handshake", handshake)
+    with pytest.raises(ActiveScanTimeoutError):
+        probe_tls("example.com", timeout=3.0, resolver=resolver, clock=lambda: now[0])
+    assert calls == ["93.184.216.34", "93.184.216.35"]
 
 
 def test_active_rate_limiter_is_per_key_sliding_window():
@@ -1538,7 +1612,74 @@ def test_active_tls_assessment_requires_authorization_and_uses_probe_evidence():
         rate_limiter=ActiveScanRateLimiter(limit=5, window_seconds=60),
     )
     assert _statuses(unverified)["CRYPTO-TLS-004"] == "FAIL"
+    assert unverified["tls"]["hostname_verification"] is None
+    assert unverified["tls"]["trust_validation"] is False
+    assert unverified["tls"]["verification_failure"]["category"] == "untrusted_issuer"
     assert any(item["rule_id"] == "CRYPTO-TLS-004" for item in unverified["findings"])
+
+
+def test_active_tls_expiry_hostname_mismatch_and_untrusted_issuer_are_independent():
+    def assess(category, cert=None):
+        probe, _ = _fake_tls_probe(verified=False, failure_category=category, cert=cert)
+        return scan_tls_endpoint(
+            "example.com",
+            tenant_id=API_TENANT,
+            authorization_confirmed=True,
+            reference_time=NOW_DT,
+            probe=probe,
+            rate_limiter=ActiveScanRateLimiter(limit=5, window_seconds=60),
+        )
+
+    expired_cert, _, _ = _make_cert(
+        not_before=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        not_after=datetime(2025, 1, 1, tzinfo=timezone.utc),
+    )
+    expired = assess("expired", expired_cert)
+    assert expired["tls"]["verification_failure"] == {
+        "category": "expired",
+        "reason_code": "CERTIFICATE_EXPIRED",
+    }
+    assert expired["tls"]["hostname_verification"] is None
+    assert expired["tls"]["trust_validation"] is None
+    assert _statuses(expired)["CRYPTO-TLS-004"] == "UNKNOWN"
+    assert _statuses(expired)["CRYPTO-PKI-001"] == "FAIL"
+    assert _reasons(expired)["CRYPTO-PKI-001"] == "CERTIFICATE_EXPIRED"
+
+    mismatch = assess("hostname_mismatch")
+    assert mismatch["tls"]["verification_failure"]["reason_code"] == "HOSTNAME_MISMATCH"
+    assert mismatch["tls"]["hostname_verification"] is False
+    assert mismatch["tls"]["trust_validation"] is None
+    mismatch_tls = next(item for item in mismatch["evaluations"] if item["rule_id"] == "CRYPTO-TLS-004")
+    assert mismatch_tls["status"] == "FAIL"
+    assert mismatch_tls["evidence"]["disabled"] == ["hostname_verification"]
+    assert _statuses(mismatch)["CRYPTO-PKI-001"] == "PASS"
+
+    untrusted = assess("untrusted_issuer")
+    assert untrusted["tls"]["verification_failure"]["reason_code"] == "UNTRUSTED_ISSUER"
+    assert untrusted["tls"]["hostname_verification"] is None
+    assert untrusted["tls"]["trust_validation"] is False
+    untrusted_tls = next(item for item in untrusted["evaluations"] if item["rule_id"] == "CRYPTO-TLS-004")
+    assert untrusted_tls["status"] == "FAIL"
+    assert untrusted_tls["evidence"]["disabled"] == ["trust_validation"]
+    assert _statuses(untrusted)["CRYPTO-PKI-001"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "message,category",
+    [
+        ("certificate verify failed: certificate has expired", "expired"),
+        ("certificate verify failed: certificate is not yet valid", "not_yet_valid"),
+        ("Hostname mismatch, certificate is not valid for 'example.com'", "hostname_mismatch"),
+        ("certificate verify failed: unable to get local issuer certificate", "untrusted_issuer"),
+        ("certificate verify failed: unsupported purpose", "verification_failed"),
+    ],
+)
+def test_active_certificate_failures_are_classified_without_exception_text(message, category):
+    from scanner.crypto.active import _VERIFICATION_FAILURE_REASONS, _certificate_verification_failure
+
+    failure = _certificate_verification_failure(ssl.SSLCertVerificationError(message))
+    assert failure == {"category": category, "reason_code": _VERIFICATION_FAILURE_REASONS[category]}
+    assert message not in json.dumps(failure)
 
 
 def test_active_tls_assessment_rate_limit_happens_before_probe():

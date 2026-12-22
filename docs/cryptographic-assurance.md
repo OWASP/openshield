@@ -158,13 +158,22 @@ Response contracts are `contracts/crypto_assessment.v1.json` and
   pin the already validated address rather than re-resolving the hostname.
 - No HTTP client or redirect handling is involved; only the TLS handshake and
   public peer certificate are read. No application-layer request is sent.
-- Connect/read timeouts are bounded between 1 and 10 seconds (default 3).
+- Connect/read timeouts are bounded between 1 and 10 seconds (default 3) and
+  share one monotonic operation deadline across DNS resolution, all address
+  attempts and the fallback certificate-collection handshake. A slow resolver
+  or retry cannot reset or extend that budget.
 - Per-tenant sliding-window rate limit (default 10 probes per 15 minutes);
   exceeded requests return `429` with `Retry-After`. The limiter is in-memory
   per process; multi-worker deployments should add a shared quota.
 - Peer certificate verification is attempted first. If verification fails, a
-  second unverified handshake retrieves the public leaf certificate so the
-  failure can be reported as `CRYPTO-TLS-004` rather than silently passing.
+  second unverified handshake retrieves the public leaf certificate for
+  evidence. The rejection is returned as a bounded `verification_failure`
+  category (`expired`, `not_yet_valid`, `hostname_mismatch`,
+  `untrusted_issuer` or `verification_failed`) without library exception text.
+  Expiry is reported by the PKI validity rule, not as disabled TLS controls.
+  Hostname/trust controls remain `UNKNOWN` unless that specific outcome was
+  observed; only a hostname mismatch or untrusted issuer maps to its
+  corresponding single `CRYPTO-TLS-004` failure.
 - Both verified and fallback unverified contexts require TLS 1.2 or newer.
   Endpoints that only support SSL, TLS 1.0 or TLS 1.1 fail closed instead of
   being contacted with an insecure protocol; deprecated configured protocol

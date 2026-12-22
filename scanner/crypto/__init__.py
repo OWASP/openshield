@@ -6,6 +6,7 @@ from scanner.crypto.active import (
     ActiveScanRateLimiter,
     ActiveScanRateLimitError,
     ActiveScanTargetError,
+    ActiveScanTimeoutError,
     resolve_public_addresses,
     scan_tls_endpoint,
 )
@@ -107,6 +108,7 @@ __all__ = [
     "ActiveScanRateLimitError",
     "ActiveScanRateLimiter",
     "ActiveScanTargetError",
+    "ActiveScanTimeoutError",
     "AzureFindingAdapter",
     "CryptographicAsset",
     "CryptoValidationError",

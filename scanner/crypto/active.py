@@ -52,6 +52,10 @@ class ActiveScanConnectionError(ActiveScanError):
     """The active TLS probe could not establish a handshake."""
 
 
+class ActiveScanTimeoutError(ActiveScanConnectionError):
+    """The complete active probe exceeded its configured deadline."""
+
+
 class ActiveScanRateLimitError(Exception):
     """The tenant exceeded the active assessment rate limit."""
 
@@ -100,6 +104,57 @@ class ActiveScanRateLimiter:
 
 
 DEFAULT_ACTIVE_SCAN_LIMITER = ActiveScanRateLimiter()
+
+
+class _OperationDeadline:
+    """One monotonic deadline shared by DNS, connections and collection retries."""
+
+    def __init__(self, timeout: float, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._expires_at = float(clock()) + float(timeout)
+
+    def remaining(self) -> float:
+        remaining = self._expires_at - float(self._clock())
+        if remaining <= 0:
+            raise ActiveScanTimeoutError("TLS assessment exceeded the configured timeout")
+        return remaining
+
+
+_VERIFICATION_FAILURE_REASONS = {
+    "expired": "CERTIFICATE_EXPIRED",
+    "not_yet_valid": "CERTIFICATE_NOT_YET_VALID",
+    "hostname_mismatch": "HOSTNAME_MISMATCH",
+    "untrusted_issuer": "UNTRUSTED_ISSUER",
+    "verification_failed": "CERTIFICATE_VERIFICATION_FAILED",
+}
+
+
+def _certificate_verification_failure(exc: ssl.SSLCertVerificationError) -> Dict[str, str]:
+    """Classify a certificate rejection without returning library exception text."""
+    message = str(exc).lower()
+    if "certificate has expired" in message:
+        category = "expired"
+    elif "certificate is not yet valid" in message or "not yet valid" in message:
+        category = "not_yet_valid"
+    elif any(
+        token in message for token in ("hostname mismatch", "ip address mismatch", "doesn't match", "not valid for")
+    ):
+        category = "hostname_mismatch"
+    elif any(
+        token in message
+        for token in (
+            "unable to get local issuer certificate",
+            "unable to verify the first certificate",
+            "self-signed certificate",
+            "self signed certificate",
+            "unknown ca",
+            "untrusted issuer",
+        )
+    ):
+        category = "untrusted_issuer"
+    else:
+        category = "verification_failed"
+    return {"category": category, "reason_code": _VERIFICATION_FAILURE_REASONS[category]}
 
 
 def _normalize_host(host: Any) -> str:
@@ -166,18 +221,45 @@ def _public_ip(address: Any) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     return address
 
 
+def _resolve_with_deadline(resolve: Callable[..., Any], host: str, port: int, deadline: _OperationDeadline) -> Any:
+    """Run DNS resolution on a daemon worker so a stuck resolver cannot outlive the deadline."""
+    outcome: Dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["infos"] = resolve(host, port, type=socket.SOCK_STREAM)
+        except Exception as exc:  # Resolver errors are normalised by the caller.
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, name="openshield-tls-resolver", daemon=True)
+    worker.start()
+    worker.join(deadline.remaining())
+    if worker.is_alive():
+        raise ActiveScanTimeoutError("TLS assessment exceeded the configured timeout")
+    deadline.remaining()
+    if "error" in outcome:
+        raise ActiveScanTargetError("target hostname could not be resolved") from outcome["error"]
+    return outcome.get("infos")
+
+
 def resolve_public_addresses(
     host: str,
     port: int,
     *,
     resolver: Optional[Callable[..., Any]] = None,
+    deadline: Optional[_OperationDeadline] = None,
 ) -> List[str]:
     """Resolve a target and reject any non-public address (SSRF guard)."""
     normalized_host = _normalize_host(host)
     normalized_port = _normalize_port(port)
     resolve = resolver or socket.getaddrinfo
     try:
-        infos = resolve(normalized_host, normalized_port, type=socket.SOCK_STREAM)
+        if deadline is None:
+            infos = resolve(normalized_host, normalized_port, type=socket.SOCK_STREAM)
+        else:
+            infos = _resolve_with_deadline(resolve, normalized_host, normalized_port, deadline)
+    except ActiveScanError:
+        raise
     except Exception as exc:
         raise ActiveScanTargetError("target hostname could not be resolved") from exc
     addresses: List[str] = []
@@ -198,6 +280,8 @@ def resolve_public_addresses(
             addresses.append(canonical)
     if not addresses:
         raise ActiveScanTargetError("target hostname did not resolve to any address")
+    if deadline is not None:
+        deadline.remaining()
     return addresses
 
 
@@ -216,11 +300,11 @@ def _handshake(
     port: int,
     host: str,
     context: ssl.SSLContext,
-    timeout: float,
+    deadline: _OperationDeadline,
 ) -> Dict[str, Any]:
-    raw_socket = socket.create_connection((address, port), timeout=timeout)
+    raw_socket = socket.create_connection((address, port), timeout=deadline.remaining())
     try:
-        raw_socket.settimeout(timeout)
+        raw_socket.settimeout(deadline.remaining())
         tls_socket = context.wrap_socket(raw_socket, server_hostname=host)
     except Exception:
         raw_socket.close()
@@ -231,6 +315,7 @@ def _handshake(
         certificate = tls_socket.getpeercert(binary_form=True)
     finally:
         tls_socket.close()
+    deadline.remaining()
     if not isinstance(version, str) or not version.strip() or len(version) > 64:
         raise ActiveScanConnectionError("TLS handshake did not report a valid protocol version")
     cipher_name = None
@@ -251,21 +336,28 @@ def _handshake(
     }
 
 
-def _probe_address(address: str, port: int, host: str, timeout: float) -> Dict[str, Any]:
+def _probe_address(address: str, port: int, host: str, deadline: _OperationDeadline) -> Dict[str, Any]:
     verified_context, unverified_context = _tls_contexts()
     try:
-        result = _handshake(address, port, host, verified_context, timeout)
+        result = _handshake(address, port, host, verified_context, deadline)
+        deadline.remaining()
         result["verified"] = True
+        result["verification_failure"] = None
         return result
-    except ssl.SSLCertVerificationError:
-        pass
+    except ssl.SSLCertVerificationError as exc:
+        failure = _certificate_verification_failure(exc)
+        deadline.remaining()
     except (ssl.SSLError, OSError, TimeoutError) as exc:
+        deadline.remaining()
         raise ActiveScanConnectionError("TLS connection or handshake failed") from exc
     try:
-        result = _handshake(address, port, host, unverified_context, timeout)
+        result = _handshake(address, port, host, unverified_context, deadline)
     except (ssl.SSLError, OSError, TimeoutError) as exc:
+        deadline.remaining()
         raise ActiveScanConnectionError("TLS connection or handshake failed") from exc
+    deadline.remaining()
     result["verified"] = False
+    result["verification_failure"] = failure
     return result
 
 
@@ -275,18 +367,24 @@ def probe_tls(
     *,
     timeout: float = DEFAULT_ACTIVE_TIMEOUT_SECONDS,
     resolver: Optional[Callable[..., Any]] = None,
+    clock: Optional[Callable[[], float]] = None,
 ) -> Dict[str, Any]:
-    """Connect to a validated public TLS endpoint and collect handshake evidence."""
+    """Connect to a validated public TLS endpoint within one operation deadline."""
     normalized_host = _normalize_host(host)
     normalized_port = _normalize_port(port)
     normalized_timeout = _normalize_timeout(timeout)
-    addresses = resolve_public_addresses(normalized_host, normalized_port, resolver=resolver)
+    deadline = _OperationDeadline(normalized_timeout, clock or time.monotonic)
+    addresses = resolve_public_addresses(normalized_host, normalized_port, resolver=resolver, deadline=deadline)
     last_error: Optional[ActiveScanError] = None
     for address in addresses:
         try:
-            return _probe_address(address, normalized_port, normalized_host, normalized_timeout)
+            return _probe_address(address, normalized_port, normalized_host, deadline)
+        except ActiveScanTimeoutError:
+            raise
         except ActiveScanConnectionError as exc:
             last_error = exc
+            deadline.remaining()
+    deadline.remaining()
     raise last_error or ActiveScanConnectionError("TLS connection or handshake failed")
 
 
@@ -330,6 +428,30 @@ def _validate_authorization_reference(value: Any) -> Optional[str]:
     if any(ord(char) < 32 or char == "\x7f" for char in value):
         raise ActiveScanError("authorization_reference contains unsupported control characters")
     return value.strip()
+
+
+def _verification_controls(raw_probe: Dict[str, Any], verified: bool) -> Tuple[Optional[bool], Optional[bool], Any]:
+    """Separate certificate rejection evidence from unobserved client settings."""
+    failure = raw_probe.get("verification_failure")
+    if verified:
+        if failure is not None:
+            raise ActiveScanConnectionError("active TLS probe returned inconsistent verification evidence")
+        return True, True, None
+    if failure is None:
+        category = "verification_failed"
+    else:
+        if not isinstance(failure, dict) or set(failure) - {"category", "reason_code"}:
+            raise ActiveScanConnectionError("active TLS probe returned invalid verification failure evidence")
+        category = failure.get("category")
+        if category not in _VERIFICATION_FAILURE_REASONS:
+            raise ActiveScanConnectionError("active TLS probe returned invalid verification failure evidence")
+        expected_reason = _VERIFICATION_FAILURE_REASONS[category]
+        if failure.get("reason_code") not in {None, expected_reason}:
+            raise ActiveScanConnectionError("active TLS probe returned inconsistent verification failure evidence")
+    normalized = {"category": category, "reason_code": _VERIFICATION_FAILURE_REASONS[category]}
+    hostname_verification = False if category == "hostname_mismatch" else None
+    trust_validation = False if category in {"untrusted_issuer", "verification_failed"} else None
+    return hostname_verification, trust_validation, normalized
 
 
 def scan_tls_endpoint(
@@ -376,6 +498,7 @@ def scan_tls_endpoint(
         raise ActiveScanConnectionError("peer certificate exceeds 1 MiB")
     if not isinstance(verified, bool):
         raise ActiveScanConnectionError("active TLS probe returned incomplete verification evidence")
+    hostname_verification, trust_validation, verification_failure = _verification_controls(raw_probe, verified)
 
     metadata = parse_certificate(
         bytes(certificate_der),
@@ -397,8 +520,8 @@ def scan_tls_endpoint(
         "protocol_version": version,
         "cipher_suites": [cipher_suite] if cipher_suite else None,
         "key_exchange": _key_exchange_for(version, cipher_suite),
-        "hostname_verification": verified,
-        "trust_validation": verified,
+        "hostname_verification": hostname_verification,
+        "trust_validation": trust_validation,
     }
     tls_evaluations = assess_tls(tls_config)["evaluations"]
     finalized = finalize_evaluations([*tls_evaluations, *certificate_evaluations])
@@ -411,6 +534,9 @@ def scan_tls_endpoint(
             "negotiated_version": version,
             "cipher_suite": cipher_suite,
             "peer_verified": verified,
+            "verification_failure": verification_failure,
+            "hostname_verification": hostname_verification,
+            "trust_validation": trust_validation,
             "evaluations": tls_evaluations,
         },
         "certificate": metadata,
