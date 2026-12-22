@@ -18,12 +18,12 @@ import {
   countBySeverity,
 } from '../utils/monitoring';
 
-export default function Monitoring() {
+export default function Monitoring({ account, assessed }) {
   const loadMonitoring = useCallback(async () => {
     const [scoreData, findings, scansData] = await Promise.all([
-      api.getScore(),
-      api.getFindings(),
-      api.getScans(),
+      api.getScore({ account: assessed }),
+      api.getFindings({}, { account }),
+      api.getScans({ account: assessed }),
     ]);
     const scans  = scansData.scans || [];
     const counts = countBySeverity(findings);
@@ -48,7 +48,7 @@ export default function Monitoring() {
       trend:                   buildTrend(scans),
       findingsByResourceGroup: buildResourceGroupGroups(findings),
     };
-  }, []);
+  }, [account, assessed]);
   const { status, data, retry } = usePageData(loadMonitoring);
 
   if (status === 'error') return (

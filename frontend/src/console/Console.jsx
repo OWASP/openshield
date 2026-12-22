@@ -13,6 +13,8 @@ import { Executions, Traffic, Browser, Recordings, Logs, ApprovalRecords } from 
 import { Assets, AssetSync, Workspace, CLI } from './Inventory';
 import { Findings, FindingDetail } from './Findings';
 import { Tasks, TaskDetail } from './Tasks';
+import Posture from './Posture';
+import { postureLinks } from './catalog';
 import './console.css';
 import './dashboard.css';
 import './pages.css';
@@ -50,6 +52,7 @@ export default function Console({ preview }) {
         <Route path="/function/findings/detail" element={<FindingDetail />} />
         <Route path="/function/tasks" element={<Tasks />} />
         <Route path="/function/tasks/detail" element={<TaskDetail />} />
+        {!preview && postureLinks.map(([path]) => <Route key={path} path={path} element={<Posture name={path.slice(1)} />} />)}
         <Route path="/login" element={<Access />} />
         <Route path="/setup" element={<Access setup />} />
         <Route path="*" element={<Link className="os-link" to="/dashboard">Page unavailable. Return to dashboard</Link>} />

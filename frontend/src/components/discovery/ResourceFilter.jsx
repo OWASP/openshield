@@ -35,10 +35,9 @@ const RISK_ACTIVE_STYLES = {
   CLEAN:  'bg-brand-primary text-white',
 };
 
-const RESOURCE_GROUPS = ['All', 'rg-prod', 'rg-staging', 'rg-dev'];
-const LOCATIONS = ['All', 'eastus', 'westus2', 'centralus', 'global'];
+const choices = (resources, key) => ['All', ...new Set(resources.map((r) => r[key]).filter(Boolean))];
 
-export default function ResourceFilter({ filters, onChange }) {
+export default function ResourceFilter({ resources, filters, onChange }) {
   const set = (key, val) => onChange({ ...filters, [key]: val });
 
   return (
@@ -85,7 +84,7 @@ export default function ResourceFilter({ filters, onChange }) {
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs font-medium text-text-secondary dark:text-text-dark-tertiary">Group:</span>
-          {RESOURCE_GROUPS.map((rg) => {
+          {choices(resources, 'resourceGroup').map((rg) => {
             const isActive = filters.resourceGroup === rg;
             return (
               <button
@@ -109,7 +108,7 @@ export default function ResourceFilter({ filters, onChange }) {
             onChange={(e) => set('location', e.target.value)}
             className="px-3 py-1.5 text-xs rounded-lg border border-border-light dark:border-border-dark bg-bg-primary dark:bg-bg-dark-tertiary text-text-primary dark:text-text-dark-primary focus:outline-none focus:ring-1 focus:ring-brand-primary"
           >
-            {LOCATIONS.map((l) => <option key={l} value={l}>{l === 'All' ? 'All Locations' : l}</option>)}
+            {choices(resources, 'location').map((l) => <option key={l} value={l}>{l === 'All' ? 'All Locations' : l}</option>)}
           </select>
 
           <button

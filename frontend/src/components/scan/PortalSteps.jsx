@@ -3,7 +3,7 @@ export default function PortalSteps({ steps }) {
   return (
     <div className="space-y-4">
       <p className="text-sm text-text-secondary dark:text-text-dark-secondary">
-        Follow these steps in the Azure Portal to apply the fix:
+        Follow these steps in the provider's portal to apply the fix:
       </p>
       <div className="space-y-3">
         {steps.map((step, i) => (
