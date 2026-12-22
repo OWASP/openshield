@@ -73,7 +73,7 @@ def _summary(assets: List[Dict[str, Any]]) -> Dict[str, int]:
 def _latest_cbom() -> Dict[str, Any] | None:
     accounts = requested_accounts()
     db = _get_db()
-    scan = db.get_latest_completed_scan(accounts=accounts)
+    scan = db.get_latest_completed_scan(accounts=accounts, provider="azure")
     if not scan:
         return None
     findings = db.get_findings({"scan_id": str(scan["scan_id"])}, accounts=accounts)

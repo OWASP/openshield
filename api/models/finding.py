@@ -725,19 +725,21 @@ class DatabaseManager:
             )
             return [dict(row) for row in cur.fetchall()]
 
-    def get_latest_completed_scan(self, accounts: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
-        """Return the most recently started completed scan."""
+    def get_latest_completed_scan(
+        self, accounts: Optional[List[str]] = None, provider: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Return the most recently started completed scan, optionally of one provider."""
         predicate, scope = account_predicate(accounts)
         conn = self._get_conn()
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 f"""
                 SELECT * FROM scans
-                WHERE status = 'completed'{predicate}
+                WHERE status = 'completed' AND (%s IS NULL OR provider = %s){predicate}
                 ORDER BY started_at DESC
                 LIMIT 1
                 """,  # nosec B608 - predicate is a fixed fragment
-                scope,
+                (provider, provider, *scope),
             )
             row = cur.fetchone()
             return dict(row) if row else None
@@ -1671,6 +1673,81 @@ class DatabaseManager:
             self.rollback(conn)
             raise
 
+    def record_collection(self, collection: Dict[str, Any]) -> str:
+        """Store a parsed provider collection atomically.
+
+        Returns ``created``, ``existing`` for a retry of the same scan, or
+        ``conflict`` when the scan ID belongs to a different account.
+        """
+        failed = collection["status"] == "failed"
+        message = "; ".join(f"{error['code']}: {error['message']}" for error in collection["errors"])
+        conn = self._get_conn()
+        try:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    INSERT INTO scans (scan_id, provider, subscription_id, started_at, completed_at, status,
+                                       total_findings, score, error_message, severity_contract_version,
+                                       cve_enrichment_status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL)
+                    ON CONFLICT (scan_id) DO NOTHING
+                    RETURNING scan_id
+                    """,
+                    (
+                        collection["scan_id"],
+                        collection["provider"],
+                        collection["account_id"],
+                        collection["started_at"],
+                        collection["completed_at"],
+                        collection["status"],
+                        len(collection["findings"]),
+                        None if failed else score_findings(collection["findings"]),
+                        message if failed else None,
+                        CONTRACT_VERSION,
+                    ),
+                )
+                if cur.fetchone() is None:
+                    cur.execute(
+                        "SELECT provider, subscription_id FROM scans WHERE scan_id = %s", (collection["scan_id"],)
+                    )
+                    owner = cur.fetchone()
+                    conn.rollback()
+                    same = owner["provider"] == collection["provider"] and (
+                        owner["subscription_id"] == collection["account_id"]
+                    )
+                    return "existing" if same else "conflict"
+                psycopg2.extras.execute_values(
+                    cur,
+                    """
+                    INSERT INTO findings (scan_id, finding_key, rule_id, rule_name, severity, category, resource_id,
+                                          resource_name, resource_type, description, remediation, metadata, detected_at)
+                    VALUES %s
+                    """,
+                    [
+                        (
+                            collection["scan_id"],
+                            stable_finding_key(collection["scan_id"], finding),
+                            finding["rule_id"],
+                            finding["rule_name"],
+                            finding["severity"],
+                            finding["category"],
+                            finding["resource_id"],
+                            finding["resource_name"],
+                            finding["resource_type"],
+                            finding["description"],
+                            finding["remediation"],
+                            json.dumps(finding["evidence"]),
+                            finding["detected_at"],
+                        )
+                        for finding in collection["findings"]
+                    ],
+                )
+            conn.commit()
+            return "created"
+        except Exception:
+            self.rollback(conn)
+            raise
+
     def get_account_status(self, accounts: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """Return each account's newest scan of any status, and when one last completed."""
         predicate, scope = account_predicate(accounts)
@@ -1992,7 +2069,9 @@ class DatabaseManager:
                 predicate, scope = account_predicate(accounts)
                 cur.execute(
                     "SELECT scan_id, compliance_mapping_snapshot FROM scans "
-                    f"WHERE status = 'completed'{predicate} ORDER BY started_at DESC LIMIT 1",  # nosec B608
+                    # The mapping packs cover Azure rules only.
+                    f"WHERE status = 'completed' AND provider = 'azure'{predicate} "  # nosec B608
+                    "ORDER BY started_at DESC LIMIT 1",
                     scope,
                 )
             latest_scan = cur.fetchone()
