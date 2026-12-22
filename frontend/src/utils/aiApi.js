@@ -14,10 +14,8 @@
 // If no provider key is configured all AI functions return null.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { getToken } from './api.js';
+import { API_BASE, getToken } from './api.js';
 
-const API_BASE = import.meta.env.VITE_API_URL
-  || (import.meta.env.DEV ? 'http://localhost:5000' : 'https://openshield-api.onrender.com');
 const TIMEOUT = 30000;
 
 // ── Provider settings ───────────────────────────────────────────────────────

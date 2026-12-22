@@ -11,6 +11,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 from api.auth import SHARED_SECRET_MODE, KNOWN_ROLES, WRITE_ROLES, TokenRejected, build_verifier
 from api.models.finding import DatabaseManager, get_pool_stats
+from api.ui import is_ui_request, register_ui, ui_directory
 from api.observability import (
     configure_logging,
     get_request_id,
@@ -201,6 +202,8 @@ def create_app() -> Flask:
             "subscription(s) this deployment is authorized to scan."
         )
 
+    ui = ui_directory()
+
     @app.teardown_appcontext
     def close_db(error=None):
         """Return the request's pooled database connection after the request."""
@@ -223,6 +226,8 @@ def create_app() -> Flask:
         if request.method == "OPTIONS":
             return None
         if request.path in _ALWAYS_PUBLIC:
+            return None
+        if ui is not None and is_ui_request(request.method, request.path):
             return None
         auth = request.headers.get("Authorization", "")
         # Anonymous demo reads only. A supplied token is always verified, so a
@@ -303,11 +308,20 @@ def create_app() -> Flask:
     # Routes (public)                                                      #
     # ------------------------------------------------------------------ #
 
-    @app.get("/")
-    def index():
-        return jsonify(
-            {"message": "Welcome to the OpenShield REST API", "version": "1.0.0", "docs": "/docs", "status": "online"}
-        )
+    if ui is not None:
+        register_ui(app, ui)
+    else:
+
+        @app.get("/")
+        def index():
+            return jsonify(
+                {
+                    "message": "Welcome to the OpenShield REST API",
+                    "version": "1.0.0",
+                    "docs": "/docs",
+                    "status": "online",
+                }
+            )
 
     @app.get("/health")
     def health():

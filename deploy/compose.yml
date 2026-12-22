@@ -1,0 +1,77 @@
+# Production install. See docs/deployment/self-hosted.md.
+#   ./deploy/install.sh
+name: openshield
+
+x-app: &app
+  image: ${OPENSHIELD_IMAGE:-openshield:local}
+  build: ..
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  env_file: .env
+  environment: &env
+    OPENSHIELD_ENV: production
+    DATABASE_URL: postgresql://openshield:${POSTGRES_PASSWORD:?run deploy/install.sh first}@db:5432/openshield
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: openshield
+      POSTGRES_USER: openshield
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run deploy/install.sh first}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    <<: *app
+    environment:
+      <<: *env
+      PORT: "8000"
+      ALLOWED_ORIGINS: ${SITE_ADDRESS:?run deploy/install.sh first}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/ready', timeout=5)"]
+      interval: 30s
+      timeout: 6s
+      retries: 5
+      start_period: 60s
+      start_interval: 15s
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "scanner.worker"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  proxy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?run deploy/install.sh first}
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:80:80"
+      - "${BIND_ADDRESS:-127.0.0.1}:443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  database:
+  certificates:

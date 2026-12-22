@@ -11,6 +11,7 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Finding reviews in the API and console: operators submit, admins approve or reject with a note, and the decision commits with its audit row. Nothing executes a playbook.
 - Investigations: a stored, restartable, read-only check of one Azure blob container for anonymous access, with a versioned proposal. An admin can approve the change, which the worker applies and verifies. Applying is off by default and needs its own Azure identity. See `docs/investigations.md`.
+- Self-hosted install: `deploy/install.sh` runs the console, API, worker, database and HTTPS proxy on one host, and `python -m api.token` issues sign-in tokens. The image now includes the console. See `docs/deployment/self-hosted.md`.
 - `GET /api/accounts`, `/api/worker` and `/api/activity`, and `POST /api/collections` with a versioned contract for collectors. Contabo is the first provider and has fixture validation only.
 - The console requests scans, follows them to a finding, and reopens records by URL. The posture pages now open inside the console.
 

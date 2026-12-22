@@ -7,8 +7,9 @@
 
 import { normalizeRisk, normalizeSeverity } from './severity.js';
 
-const API_BASE = import.meta.env.VITE_API_URL
-  || (import.meta.env.DEV ? 'http://localhost:5000' : 'https://openshield-api.onrender.com');
+// "same-origin" is the self-hosted build: the API serves this page.
+export const API_BASE = import.meta.env.VITE_API_URL === 'same-origin' ? window.location.origin
+  : import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000' : 'https://openshield-api.onrender.com');
 
 // Bearer tokens live in memory only, for the life of the page (issue #294).
 // They are never baked into the bundle as a Vite build-time variable and never
