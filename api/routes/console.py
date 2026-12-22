@@ -186,7 +186,10 @@ def server_states():
     states = {}
     for row in _store().items(collections=["servers"]).get("servers", []):
         if row["enabled"]:
-            state = external_tools.server_status(row["name"], fresh=fresh)
+            if row["transport"] == "HTTP":
+                state = external_tools.server_status(row["name"], fresh=fresh)
+            else:
+                state = {"state": "Not supported", "tools": [], "error": "OpenShield connects to MCP servers over HTTP"}
             tools = [{key: tool[key] for key in ("name", "description", "allowed")} for tool in state["tools"]]
             states[row["id"]] = {**state, "tools": tools}
     return jsonify({"servers": states})

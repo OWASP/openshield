@@ -20,6 +20,7 @@ import pytest
 
 from api.services import connections, external_tools, notifications
 from scanner import automation
+from tests.conftest import bearer
 from tests.test_console_workspace_postgres import PROFILE, lab, model, use  # noqa: F401 - fixtures
 
 pytestmark = pytest.mark.skipif(
@@ -318,6 +319,9 @@ def test_an_agent_calls_only_the_mcp_tools_the_operator_listed(lab, model, servi
     called = [row["body"]["params"]["name"] for row in service.seen if row["body"]["method"] == "tools/call"]
     assert called == ["lookup"] and service.seen[0]["headers"]["Authorization"] == "Bearer k"
     states = lab.client.get("/api/console-servers", headers=lab.viewer).get_json()["servers"]
+    lab.put("servers/m2", {"name": "Local", "transport": "stdio", "enabled": True})
+    listed = lab.client.get("/api/console-servers", headers=lab.viewer).get_json()["servers"]
+    assert listed["m2"]["state"] == "Not supported"
     assert states["m1"]["state"] == "Connected" and len(states["m1"]["tools"]) == 2
     assert "mcp" not in json.dumps(lab.read()["status"]) and service.url not in json.dumps(lab.read())
 
@@ -360,3 +364,11 @@ def test_traffic_is_recorded_only_while_capture_is_on(lab):  # noqa: F811
     assert (row["method"], row["path"], row["code"]) == ("GET", "/api/console", 200)
     assert "secret-value" not in json.dumps(row)
     assert lab.read(lab.operator)["records"]["traffic"] == []
+
+
+def test_an_administrator_of_one_account_sees_server_records_and_no_other_account(feed):
+    for account in ("", f"azure:{feed.accounts.a}", f"azure:{feed.accounts.b}"):
+        feed.store.record("delivery", "worker", {"title": account or "server", "status": "Sent"}, account)
+    limited = bearer("admin", "adam", subscription_id=feed.accounts.a)
+    shown = {row["title"] for row in feed.read(limited)["records"]["deliveries"]}
+    assert shown == {"server", f"azure:{feed.accounts.a}"}

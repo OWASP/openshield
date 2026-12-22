@@ -731,9 +731,11 @@ Request body:
 
 - `question` (required) — cleaned and length-capped before use.
 - `subscription_id` (optional) — falls back to `AZURE_SUBSCRIPTION_ID`; checked against `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` like `POST /api/scans/trigger`.
+- `agent` (optional): the saved agent to ask. Default `main`. `409` with code `agent_disabled` or `unknown_agent` if it cannot answer.
+- `session` (optional): groups the recorded calls of one conversation.
 - `framework` (optional) — appended to the question as a compliance-framework hint; it is never a security input.
 
-Server-side configuration: `AI_PROVIDER` (`azure_openai` default, `openai`, or `anthropic`), `AI_API_KEY`, optional `AI_MODEL`, and for Azure `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_DEPLOYMENT`. Missing key returns `503`.
+Server-side configuration: `AI_PROVIDER` (`azure_openai` default, `openai`, or `anthropic`), `AI_API_KEY`, optional `AI_MODEL`, and for Azure `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_DEPLOYMENT`. A profile saved on the LLM page is used first: see [Connect the console to your services](console-services.md). With neither, the answer is `503`.
 
 Response `200`:
 
@@ -768,6 +770,10 @@ All of these require a token, including in public demo mode.
 | `GET /api/activity` | The latest 200 stored scan, review and investigation events |
 | `POST /api/findings/<id>/reviews`, `GET /api/reviews`, `GET /api/reviews/<id>`, `POST /api/reviews/<id>/decision` | See [Remediation Gate](remediation-gate.md) |
 | `/api/investigations`, `/api/proposals`, `GET /api/model-profiles` | See [Investigations](investigations.md#api) |
+| `GET /api/console?revision=` | Saved entries, settings and records for the console pages. Entries are left out when `revision` is current |
+| `PUT`, `DELETE /api/console/<collection>/<id>` | Changes one entry. `version` must be current, otherwise `409` with code `changed` |
+| `PATCH /api/console-settings`, `PATCH /api/console-preferences` | Shared settings (admin), and the caller's own display preferences |
+| `GET /api/console-servers`, `POST /api/console-channels/<id>/test`, `POST /api/console-bot/test` | MCP connection states, one test message, and the Telegram connection test |
 | `POST /api/collections` | Stores one provider collection. `201` new, `200` repeated, `409` conflicting. See [Console integration](console-integration.md) |
 
 ## Deferred endpoints

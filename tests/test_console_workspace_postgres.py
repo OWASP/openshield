@@ -1,6 +1,8 @@
 """Saved console configuration and the agents that use it, on PostgreSQL. Models are fakes."""
 
 import os
+import re
+from pathlib import Path
 import time
 import uuid
 
@@ -156,7 +158,7 @@ def test_personal_and_shared_settings_stay_apart(lab):
     lab.settings(backoff=9)
     mine, theirs = lab.read(lab.viewer)["settings"], lab.read(lab.operator)["settings"]
     assert (mine["interval"], mine["retries"], mine["backoff"]) == (30, 4, 9)
-    assert "interval" not in theirs
+    assert theirs["interval"] == DEFAULT_SETTINGS["interval"]
 
 
 @pytest.mark.parametrize(
@@ -397,3 +399,12 @@ def test_knowledge_search_can_be_turned_off(lab, model, monkeypatch, tmp_path):
     assert "source" in search() and "error" not in search().split("\n")[2][:12]
     lab.settings(knowledge="Off")
     assert "tool_not_enabled" in search() and "search_knowledge" not in model.calls[0]["tools"]
+
+
+def test_a_new_server_returns_every_setting_the_console_starts_with(lab):
+    """A setting the server leaves out is lost in the console, which once left every table empty."""
+    source = (Path(__file__).parents[1] / "frontend/src/console/catalog.js").read_text(encoding="utf-8")
+    block = re.search(r"defaultSettings = \{(.*?)\};", source, re.S).group(1)
+    expected = set(re.findall(r"(\w+):", block))
+    assert {"interval", "pageSize", "sendKey"} <= expected
+    assert expected <= set(lab.read(lab.viewer)["settings"])

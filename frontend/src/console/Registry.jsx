@@ -119,7 +119,8 @@ export function MCP() {
       }>
         <div className="os-stack">
           <div className="os-row"><Badge>{item.transport}</Badge><Badge>{state(item)}</Badge><small>{(item.enabled && states[item.id]?.tools.filter(tool => tool.allowed).length) || 0} tools</small></div>
-          <p>{(item.enabled && (states[item.id]?.error || failed)) || item.description || 'No tools discovered.'}</p>
+          <p>{(item.enabled && (states[item.id]?.error || failed)) || item.description
+            || (item.enabled && states[item.id]?.tools.map(tool => tool.name).join(', ')) || 'No tools discovered.'}</p>
           <AgentTags item={item} />
           <div className="os-between"><Button onClick={() => setEdit(item)}>Configure</Button><RemoveItem item={item} collection="servers" /></div>
         </div>

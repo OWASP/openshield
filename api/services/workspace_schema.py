@@ -246,6 +246,9 @@ SHARED_SETTINGS: Dict[str, Check] = {
 FIXED_SETTINGS = {"requireReview": True, "withinScope": True, "interpreter": "Disabled", "proxy": "Server default"}
 
 DEFAULT_SETTINGS = {
+    "interval": 60,
+    "pageSize": 20,
+    "sendKey": "Enter",
     "capture": False,
     "recording": False,
     "concurrency": 3,

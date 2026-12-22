@@ -153,11 +153,11 @@ class WorkspaceStore:
             return self._record(cur, kind, actor, body, account)
 
     def records(self, kind: str, accounts: Optional[List[str]], limit: int = 200) -> List[dict]:
-        """Newest first. A caller limited to some accounts sees only records naming one of them."""
+        """Newest first. A caller limited to some accounts sees records of those accounts, and of the server itself."""
         with self._cursor() as cur:
             cur.execute(
                 """SELECT record_id, account, actor, created_at, body FROM workspace_records
-                   WHERE kind = %s AND (%s::text[] IS NULL OR account = ANY(%s))
+                   WHERE kind = %s AND (%s::text[] IS NULL OR account = ANY(%s) OR account = '')
                    ORDER BY created_at DESC LIMIT %s""",
                 (kind, accounts, accounts, limit),
             )

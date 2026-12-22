@@ -141,7 +141,7 @@ def for_agent(servers: List[dict], tools: List[dict], role: str) -> Dict[str, tu
     offered: Dict[str, tuple] = {}
     for server in servers:
         entry = configured(MCP_ENV).get(server["name"])
-        if entry is None:
+        if entry is None or server["transport"] != "HTTP":
             continue
         prefix = re.sub(r"[^a-zA-Z0-9]+", "_", server["name"]).strip("_")[:24]
         for tool in server_status(server["name"])["tools"]:

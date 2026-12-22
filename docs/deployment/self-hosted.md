@@ -62,6 +62,9 @@ Open **Tasks**, choose **New scan** and enter the subscription ID.
 | Scan fails | The identity's secret, tenant and `Reader` role |
 | "Not authorized for that account" | `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` |
 
+To add a model, notifications, a chat bot or MCP servers, see
+[Connect the console to your services](../console-services.md).
+
 ## Upgrade, back up, remove
 
 ```bash
