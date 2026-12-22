@@ -34,7 +34,7 @@ def _capture_openai_style(monkeypatch, message):
     """Fake an OpenAI/Azure chat-completions response and capture the request."""
     captured = {}
 
-    def fake_post(url, headers=None, json=None, timeout=None):
+    def fake_post(url, headers=None, json=None, timeout=None, **_):
         captured["url"] = url
         captured["headers"] = headers
         captured["json"] = json
@@ -165,7 +165,7 @@ def test_openai_returns_normalized_tool_call(monkeypatch):
 def test_anthropic_returns_normalized_text(monkeypatch):
     captured = {}
 
-    def fake_post(url, headers=None, json=None, timeout=None):
+    def fake_post(url, headers=None, json=None, timeout=None, **_):
         captured["url"] = url
         captured["headers"] = headers
         captured["json"] = json
@@ -186,7 +186,7 @@ def test_anthropic_returns_normalized_text(monkeypatch):
 
 
 def test_anthropic_returns_normalized_tool_call(monkeypatch):
-    def fake_post(url, headers=None, json=None, timeout=None):
+    def fake_post(url, headers=None, json=None, timeout=None, **_):
         return _Resp(
             200,
             {

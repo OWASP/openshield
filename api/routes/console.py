@@ -6,7 +6,7 @@ from functools import wraps
 
 from flask import Blueprint, g, jsonify, request
 
-from api.access import allowed_accounts, require_principal
+from api.access import allowed_accounts, covers_deployment, forbidden_account, require_principal
 from api.models.finding import DatabaseManager
 from api.models.workspace import Conflict, WorkspaceStore
 from api.services import connections, external_tools, notifications
@@ -58,8 +58,14 @@ def _handled(view):
     return wrapped
 
 
-def _refuse_role():
-    return jsonify({"error": "This role cannot perform this action"}), 403
+def _refusal(collection: str = "settings"):
+    """Return the response that refuses this change, or None."""
+    if g.user["role"] not in WRITE_ROLES.get(collection, _ADMIN):
+        return jsonify({"error": "This role cannot perform this action"}), 403
+    # Shared configuration acts on every account, for example by choosing where findings are sent.
+    if collection not in WRITE_ROLES and not covers_deployment():
+        return forbidden_account()
+    return None
 
 
 def _version(value) -> int:
@@ -94,8 +100,8 @@ def _status(items: dict) -> dict:
 def read_console():
     """Everything the console pages show. Send ``revision`` to skip unchanged items."""
     store, owner = _store(), g.user["sub"]
-    revision = store.revision(owner)
     scope = allowed_accounts()
+    revision = store.revision(owner, scope)
     body = {
         "revision": revision,
         "records": {
@@ -107,7 +113,7 @@ def read_console():
         },
     }
     if request.args.get("revision") != revision:
-        items = store.items(owner)
+        items = store.items(owner, accounts=scope)
         items.pop("settings", None)
         body |= {
             "status": _status(items),
@@ -117,17 +123,28 @@ def read_console():
     return jsonify(body)
 
 
+@console_bp.get("/api/console/files/<item_id>")
+@require_principal()
+@_handled
+def read_file(item_id: str):
+    """The text of one file. The list has names and sizes only."""
+    _target("files", item_id)
+    text = _store().file_text(item_id, allowed_accounts())
+    return jsonify({"text": text}) if text is not None else (jsonify({"error": "File not found"}), 404)
+
+
 @console_bp.put("/api/console/<collection>/<item_id>")
 @require_principal()
 @_handled
 def save_item(collection: str, item_id: str):
     _target(collection, item_id)
-    if g.user["role"] not in WRITE_ROLES.get(collection, _ADMIN):
-        return _refuse_role()
+    if refused := _refusal(collection):
+        return refused
     body = require_json_object(request.get_json(silent=True))
     reject_unknown_fields(body, {"item", "version"})
     item = clean_item(collection, item_id, body.get("item"))
-    version = _store().save(collection, item_id, item, _version(body.get("version")), g.user["sub"])
+    version = _version(body.get("version"))
+    version = _store().save(collection, item_id, item, version, g.user["sub"], accounts=allowed_accounts())
     return jsonify({"version": version})
 
 
@@ -136,15 +153,15 @@ def save_item(collection: str, item_id: str):
 @_handled
 def delete_item(collection: str, item_id: str):
     _target(collection, item_id)
-    if g.user["role"] not in WRITE_ROLES.get(collection, _ADMIN):
-        return _refuse_role()
+    if refused := _refusal(collection):
+        return refused
     if item_id in BUILT_IN.get(collection, {}):
         raise Conflict("not_provided")
     try:
         version = _version(int(request.args.get("version", "")))
     except ValueError as exc:
         raise ValidationError("version is invalid") from exc
-    _store().delete(collection, item_id, version, g.user["sub"])
+    _store().delete(collection, item_id, version, g.user["sub"], allowed_accounts())
     return jsonify({"removed": True})
 
 
@@ -170,6 +187,8 @@ def change_preferences():
 @_handled
 def change_settings():
     """Change settings that apply to everyone."""
+    if refused := _refusal():
+        return refused
     patch = _patch(SHARED_SETTINGS)
     if any(patch.get(name, fixed) != fixed for name, fixed in FIXED_SETTINGS.items()):
         raise Conflict("not_provided")
@@ -200,6 +219,8 @@ def server_states():
 @_handled
 def test_channel(item_id: str):
     """Queue one test message. The worker sends it like any other."""
+    if refused := _refusal():
+        return refused
     store = _store()
     channels = store.items(collections=["channels"]).get("channels", [])
     channel = next((row for row in channels if row["id"] == item_id), None)

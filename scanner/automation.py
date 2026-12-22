@@ -237,7 +237,7 @@ def run_agent_report(db_url: str, agent: dict, account: str, about: str) -> None
         body = f"# {agent['name']}\n\n{about}\nEnvironment: {account}\n\n{text}"
         store = WorkspaceStore(db)
         file = {"name": name, "text": body, "directory": False, "folder": REPORT_FOLDER, "time": now.isoformat()}
-        store.save("files", str(uuid.uuid4()), file, 0, f"agent:{agent['id']}")
+        store.save("files", str(uuid.uuid4()), file, 0, f"agent:{agent['id']}", account=account)
         if not any(row["name"] == REPORT_FOLDER for row in store.items(collections=["files"])["files"]):
             folder = {"name": REPORT_FOLDER, "text": "", "directory": True, "folder": "", "time": now.isoformat()}
             store.save("files", "agent-reports", folder, 0, "worker")

@@ -65,7 +65,7 @@ def get_completion(provider: str, api_key: str, prompt: str, model: str = None) 
 
 def _anthropic(api_key: str, prompt: str, model: str) -> str:
     try:
-        resp = requests.post(
+        resp = _send(
             "https://api.anthropic.com/v1/messages",
             headers={
                 "x-api-key": api_key,
@@ -95,7 +95,7 @@ def _anthropic(api_key: str, prompt: str, model: str) -> str:
 def _openai_compatible(url: str, name: str, api_key: str, prompt: str, model: str) -> str:
     """Call any OpenAI chat-completions compatible endpoint (Groq, OpenAI, xAI)."""
     try:
-        resp = requests.post(
+        resp = _send(
             url,
             headers={
                 "Authorization": f"Bearer {api_key}",
@@ -125,7 +125,7 @@ def _openai_compatible(url: str, name: str, api_key: str, prompt: str, model: st
 
 def _gemini(api_key: str, prompt: str, model: str) -> str:
     try:
-        resp = requests.post(
+        resp = _send(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
             headers={"x-goog-api-key": api_key, "content-type": "application/json"},
             json={"contents": [{"parts": [{"text": prompt}]}]},
@@ -214,13 +214,21 @@ def _normalize_openai_message(message: dict) -> dict:
     return {"type": "text", "text": message.get("content") or ""}
 
 
+def _send(url: str, headers: dict, json: dict, timeout: float):
+    """POST without following redirects, which would hand the key and the evidence to another host."""
+    resp = requests.post(url, headers=headers, json=json, timeout=timeout, allow_redirects=False)
+    if 300 <= resp.status_code < 400:
+        raise RuntimeError("The model endpoint answered with a redirect")
+    return resp
+
+
 def _post(url: str, headers: dict, payload: dict, temperature, timeout: float):
     """Send one request. Some models refuse a temperature, so try again without it."""
     if temperature is not None:
-        resp = requests.post(url, headers=headers, json={**payload, "temperature": temperature}, timeout=timeout)
+        resp = _send(url, headers, {**payload, "temperature": temperature}, timeout)
         if resp.status_code != 400 or "temperature" not in resp.text:
             return resp
-    return requests.post(url, headers=headers, json=payload, timeout=timeout)
+    return _send(url, headers, payload, timeout)
 
 
 def _openai_style_payload(system: str, messages: list, tools: list, max_tokens: int = 1024) -> dict:

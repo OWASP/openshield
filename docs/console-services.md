@@ -79,7 +79,8 @@ again by the worker just before it writes. They also apply to agent tools.
 - Asset rules block first. Then the enabled rule with the highest priority wins.
 - **Allow** and **Require approval** both keep the normal approval.
 - **Model review** asks the chosen model before an approval is recorded. It can
-  stop the change, never approve it. If the model fails, the change is stopped.
+  stop the change, never approve it. If the model fails, or model review is switched
+  off in Settings, the change is stopped.
 - OpenShield does not record regions, so a region rule blocks every change.
 - Tools from MCP servers follow only rules for "All actions".
 

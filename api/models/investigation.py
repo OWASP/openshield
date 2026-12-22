@@ -44,7 +44,7 @@ def content_sha256(content: Dict[str, Any]) -> str:
 
 _PROPOSAL_ROWS = """
     SELECT p.*, p.expires_at <= clock_timestamp() AS expired, i.current_proposal_id = p.proposal_id AS current,
-           i.provider, i.subscription_id, i.requested_by, i.status AS run_status,
+           i.provider, i.subscription_id, i.requested_by, i.refreshed_by, i.status AS run_status,
            a.decision, a.decided_by, a.note, a.decided_at, a.status AS action_status, a.reason, a.write_attempts,
            a.write_started_at, a.applied_at, a.verified_at, a.before_evidence_id, a.after_evidence_id
     FROM change_proposals p
@@ -230,6 +230,8 @@ class InvestigationStore:
                 "updated_at = CURRENT_TIMESTAMP WHERE run_id = %s",
                 (run_id,),
             )
+            if command == "refresh":
+                cur.execute("UPDATE investigations SET refreshed_by = %s WHERE run_id = %s", (actor, run_id))
             self._event(cur, run_id, command + "_requested", actor)
 
     # Steps performed by the worker
@@ -446,7 +448,7 @@ class InvestigationStore:
                     raise Refused("proposal_replaced")
                 if proposal["expired"]:
                     raise Refused("proposal_expired")
-                if proposal["requested_by"] == reviewer and not allow_self_approval:
+                if reviewer in (proposal["requested_by"], proposal["refreshed_by"]) and not allow_self_approval:
                     raise Refused("self_approval")
             cur.execute(
                 """

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Optional
 
 from flask import Flask, abort, send_from_directory
+from werkzeug.utils import safe_join
 
 UI_DIR_ENV = "OPENSHIELD_UI_DIR"
 
@@ -36,6 +37,11 @@ def ui_directory() -> Optional[Path]:
     return directory
 
 
+def _exists(directory: Path, path: str) -> bool:
+    inside = safe_join(str(directory), path)
+    return inside is not None and Path(inside).is_file()
+
+
 def is_ui_request(method: str, path: str) -> bool:
     """Console files hold no customer data. Everything under /api needs a token."""
     return method in ("GET", "HEAD") and path != "/api" and not path.startswith("/api/")
@@ -48,7 +54,7 @@ def register_ui(app: Flask, directory: Path) -> None:
         asset = path.startswith("assets/")
         # Unknown paths are console routes. A missing asset stays a 404, so an
         # old tab does not run HTML as a script after an upgrade.
-        name = path if asset or (directory / path).is_file() else "index.html"
+        name = path if asset or _exists(directory, path) else "index.html"
         response = send_from_directory(directory, name)
         for header, value in _HEADERS.items():
             response.headers[header] = value

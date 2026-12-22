@@ -262,7 +262,14 @@ def test_a_scheduled_agent_runs_once_a_day_and_saves_its_report(feed, model):  #
     assert "tool_not_enabled" in model.calls[1]["messages"][-1]["content"], "an unattended agent only reads"
     files = feed.read()["items"]["files"]
     report = next(row for row in files if row["folder"] == automation.REPORT_FOLDER)
-    assert "Two risks." in report["text"] and any(row["directory"] for row in files)
+    assert "text" not in report and any(row["directory"] for row in files)
+    path = f"/api/console/files/{report['id']}"
+    assert "Two risks." in feed.client.get(path, headers=feed.viewer).get_json()["text"]
+    # A report is about one account, so only its readers may see, open or remove it.
+    other = bearer("operator", "olga", accounts=[f"azure:{feed.accounts.b}"], tid="t")
+    assert report["id"] not in [row["id"] for row in feed.read(other)["items"]["files"]]
+    assert feed.client.get(path, headers=other).status_code == 404
+    assert feed.client.delete(f"{path}?version=1", headers=other).status_code == 409
 
 
 def test_agents_follow_their_trigger_and_can_be_turned_off(feed):

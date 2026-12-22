@@ -8,7 +8,7 @@ partial list would make every missing finding look resolved.
 import json
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +107,9 @@ def parse_collection(document: Any) -> dict:
 
     started_at = _timestamp(raw["started_at"], "started_at")
     completed_at = _timestamp(raw["completed_at"], "completed_at")
+    # Results are ordered by time, so a future one would hide every later result.
+    if completed_at > datetime.now(timezone.utc) + timedelta(minutes=5):
+        raise CollectionError("completed_at must not be in the future")
     if completed_at < started_at:
         raise CollectionError("completed_at must not be before started_at")
 

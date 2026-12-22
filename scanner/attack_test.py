@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Tuple
 
+from urllib.parse import urlsplit
+
 import requests
 
 from openshield.accounts import AWS, AZURE, GCP
@@ -93,12 +95,21 @@ def _try_port(probe: Port) -> Tuple[str, str]:
         socket.create_connection(address, timeout=_PORT_SECONDS).close()
     except ConnectionRefusedError:
         return CLOSED, "The address answered, but nothing listens on this port."
-    except OSError:
+    except TimeoutError:
         return CLOSED, "No connection from the OpenShield server. Another network may get a different result."
+    except OSError:
+        return NOT_TESTED, "The OpenShield server could not try the connection."
     return OPEN, "A connection from the internet was accepted. No login was tried."
 
 
 def _try_listing(probe: Listing) -> Tuple[str, str]:
+    try:
+        found = socket.getaddrinfo(urlsplit(probe.url).hostname, 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return NOT_TESTED, "The name did not resolve."
+    # Inside a cloud network this name can lead to a private endpoint, which outsiders cannot reach.
+    if not all(ipaddress.ip_address(row[4][0]).is_global for row in found):
+        return NOT_TESTED, "The address is not public."
     session = requests.Session()
     # Without this, requests could add credentials from the server's own settings.
     session.trust_env = False
@@ -113,6 +124,12 @@ def _try_listing(probe: Listing) -> Tuple[str, str]:
         session.close()
     if probe.marker in start:
         return OPEN, "The file list was returned without signing in. No file was opened."
+    # Azure answers 409 when public access is switched off for the whole account.
+    if response.status_code not in (200, 401, 403, 404, 409):
+        return (
+            NOT_TESTED,
+            f"The storage service answered {response.status_code}, which does not say whether it is open.",
+        )
     return CLOSED, "Listing without signing in was refused. A file may still open for someone who knows its name."
 
 

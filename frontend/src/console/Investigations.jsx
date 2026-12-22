@@ -112,7 +112,7 @@ function Proposal({ proposal, run, reload }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const { content } = proposal;
-  const ownRequest = run.requested_by === data.session?.subject && !run.self_approval_allowed;
+  const ownRequest = [run.requested_by, run.refreshed_by].includes(data.session?.subject) && !run.self_approval_allowed;
   const open = !proposal.decision && proposal.current && run.status === 'completed';
   const canCheck = canOperate(data.session) && (['verification_pending', 'failed'].includes(proposal.action_status)
     || (proposal.action_status === 'blocked' && proposal.write_attempts > 0));

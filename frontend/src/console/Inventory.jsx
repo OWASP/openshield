@@ -7,6 +7,8 @@ import {
 import { useWorkspace } from './workspace';
 import { download, exportRows, findingLink, formatDate, groupBy, matches, taskLink } from './catalog';
 import { NewTask } from './Tasks';
+import { errorText } from './live';
+import { api } from '../utils/api';
 import { Badge, Button, Card, Copy, Empty, Facts, Field, FormActions, Modal, PageTitle, Refresh, Search, Table, Tabs } from './ui';
 
 const inventoryTabs = [
@@ -167,6 +169,11 @@ export function Workspace() {
   const [folder, setFolder] = useState(false);
   const [error, setError] = useState('');
   const rows = data.files.filter(file => file.folder === path);
+  // The server lists files without their text.
+  async function read(file, then) {
+    try { then({ ...file, text: file.text ?? await api.getConsoleFile(file.id) }); }
+    catch (failure) { notify('Could not open ' + file.name + '. ' + errorText(failure)); }
+  }
   function add(name, text, directory) {
     if (!name.trim() || /[\\/]/.test(name) || ['.', '..'].includes(name.trim())) return setError('Use a single file or folder name.');
     if (rows.some(row => row.name === name.trim())) return setError('That name already exists here.');
@@ -197,11 +204,11 @@ export function Workspace() {
     </div>
     {!folder && error && <p role="alert">{error}</p>}
     <Table rows={rows} label="Files" columns={[
-      ['Name', file => <button className="os-row os-link" onClick={() => file.directory ? setPath([path, file.name].filter(Boolean).join('/')) : setOpen(file)}>
+      ['Name', file => <button className="os-row os-link" onClick={() => file.directory ? setPath([path, file.name].filter(Boolean).join('/')) : read(file, setOpen)}>
         {file.directory && <LuFolder />}{file.name}</button>],
-      ['Size', file => file.directory ? 'Folder' : new Blob([file.text]).size + ' B'],
+      ['Size', file => file.directory ? 'Folder' : (file.size ?? new Blob([file.text]).size) + ' B'],
       ['Modified', file => formatDate(file.time)],
-      ['Actions', file => file.directory ? null : <Button icon={LuDownload} onClick={() => download(file.name, file.text)}>Download</Button>],
+      ['Actions', file => file.directory ? null : <Button icon={LuDownload} onClick={() => read(file, full => download(full.name, full.text))}>Download</Button>],
     ]} />
     {folder && <Modal title="New folder" close={() => setFolder(false)}>
       <form onSubmit={e => { e.preventDefault(); add(new FormData(e.currentTarget).get('name'), '', true); }}>

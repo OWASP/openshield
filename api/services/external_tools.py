@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from api.agent.guardrails import wrap_untrusted
 from api.services.connections import MCP_ENV, TOOLS_ENV, ConnectionFailed, configured, post
+from api.services.workspace_schema import RESERVED_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +149,9 @@ def for_agent(servers: List[dict], tools: List[dict], role: str) -> Dict[str, tu
             if not tool["allowed"]:
                 continue
             name = f"{prefix}_{re.sub(r'[^a-zA-Z0-9_]+', '_', tool['name'])}"[:64]
+
+            if name in RESERVED_TOOLS:
+                name = f"mcp_{name}"
 
             def call(args: dict, entry: dict = entry, tool: str = tool["name"], name: str = name) -> Any:
                 try:

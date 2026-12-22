@@ -25,7 +25,8 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Every read, aggregate and write is limited to the caller's cloud accounts. `/api/findings`, `/api/resources`, `/api/prioritization` and `/api/drift` use the latest completed scan of each visible account.
-- Migrations `a1b4c7d9e2f3` (scan provider), `c3e5f7a9b1d2` (review decisions), `d5e7f9a1b3c4` (investigations), `e6f8a0b2c4d5` (console workspace) and `f7a9b1c3d5e6` (any provider).
+- Migrations `a1b4c7d9e2f3` (scan provider), `c3e5f7a9b1d2` (review decisions), `d5e7f9a1b3c4` (investigations), `e6f8a0b2c4d5` (console workspace), `f7a9b1c3d5e6` (any provider), `a8b0c2d4e6f7` (attack tests) and `b9c1d3e5f7a8` (report account and refresh requester).
+- Shared console settings need an administrator of every account, and a cloud change needs an account on the server's own list.
 
 ### Fixed
 

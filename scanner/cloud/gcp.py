@@ -151,6 +151,9 @@ def _project_policy(gcp: GcpClient, _region: str) -> Iterator[Any]:
             public.add(binding["role"])
         if binding["role"] in ("roles/owner", "roles/editor"):
             for member in members:
+                # Google creates this account with Editor, and removing the role can break the project.
+                if member == f"serviceAccount:{gcp.number}@cloudservices.gserviceaccount.com":
+                    continue
                 if member.startswith("serviceAccount:"):
                     basic.setdefault(member.partition(":")[2], set()).add(binding["role"])
                 elif member.startswith("user:") and member.endswith(("@gmail.com", "@googlemail.com")):

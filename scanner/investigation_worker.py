@@ -90,6 +90,9 @@ def _connect(row: Dict[str, Any], kind: str) -> Any:
     if connector is None:
         raise ReadFailed("unsupported")
     allowlist = deployment_accounts()
+    # A change needs an explicit entry. Reading also works where no list is set.
+    if allowlist is None and kind == "writer":
+        raise ReadFailed("account_not_authorized")
     if allowlist is not None and account_ref(row["provider"], row["subscription_id"]) not in allowlist:
         raise ReadFailed("account_not_authorized")
     return connector[kind](parse_target(row["provider"], row["resource_id"], row["subscription_id"]))

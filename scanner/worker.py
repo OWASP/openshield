@@ -222,6 +222,8 @@ def run_worker():
                     # The allowlist may have changed since the request.
                     if account_ref(provider, subscription_id) not in (deployment_accounts() or ()):
                         raise ScanUnavailable("This account may no longer be attack tested.")
+                    if heartbeat.lost.is_set():
+                        raise LostLease(f"Scan {scan_id} lost its lease before its attack test")
                     result["attack_report"] = attack_test.run(provider, engine, result["findings"])
 
                 # Update result with completion metadata

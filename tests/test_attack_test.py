@@ -95,13 +95,16 @@ def test_a_listing_is_anonymous_and_needs_a_real_listing(monkeypatch, tmp_path):
     netrc.write_text("machine 127.0.0.1 login someone password not-a-real-one")
     monkeypatch.setenv("NETRC", str(netrc))
     base = f"http://127.0.0.1:{server.server_port}"
+    # A private endpoint would answer here although no outsider can reach it.
+    assert attack._try_listing(attack.Listing("b", base + "/open", b"<ListBucketResult"))[0] == attack.NOT_TESTED
+    monkeypatch.setattr(attack.ipaddress, "ip_address", lambda _: SimpleNamespace(is_global=True))
     results = {
         path: attack._try_listing(attack.Listing("b", base + path, b"<ListBucketResult"))[0]
         for path in ("/open", "/closed", "/moved", "/page")
     }
     server.shutdown()
     server.server_close()
-    assert results == {"/open": "open", "/closed": "closed", "/moved": "closed", "/page": "closed"}
+    assert results == {"/open": "open", "/closed": "closed", "/moved": "not_tested", "/page": "closed"}
     assert all("Authorization" not in headers for headers in requests_seen)
     assert {headers["User-Agent"] for headers in requests_seen} == {attack.USER_AGENT}
 

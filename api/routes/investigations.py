@@ -14,6 +14,7 @@ from flask import Blueprint, g, jsonify, request
 from api.access import (
     AccountForbidden,
     allowed_accounts,
+    deployment_accounts,
     forbidden_account,
     is_allowed,
     requested_accounts,
@@ -52,6 +53,7 @@ _FIX_PHRASES = frozenset({"fix it", "fix this", "apply it", "apply this", "apply
 _POLITE_WORDS = frozenset({"yes", "ok", "okay", "please"})
 
 _REFUSALS = {
+    "account_not_listed": "OpenShield only changes accounts on the deployment's own list",
     "already_decided": "This proposal was already decided",
     "ambiguous": "More than one proposal could be meant. Choose one",
     "apply_disabled": "This deployment is not configured to change cloud settings",
@@ -63,7 +65,7 @@ _REFUSALS = {
     "proposal_mismatch": "The proposal differs from the one that was displayed",
     "proposal_replaced": "This proposal was replaced or its investigation is not complete",
     "request_key_reused": "This Idempotency-Key was used for a different investigation",
-    "self_approval": "The person who requested the investigation cannot approve its change",
+    "self_approval": "The person who requested the investigation, or asked for it again, cannot approve its change",
 }
 
 
@@ -133,7 +135,8 @@ def _detail(store: InvestigationStore, run_id: str):
     if run is None:
         return None
     return _summary(run) | {
-        "apply_available": apply_enabled(run["provider"]),
+        "apply_available": apply_enabled(run["provider"])
+        and account_ref(run["provider"], run["subscription_id"]) in (deployment_accounts() or ()),
         "self_approval_allowed": _allow_self_approval(),
     }
 
@@ -259,12 +262,20 @@ def _decide(store: InvestigationStore, proposal: dict, decision: str, note: str,
     if decision == "approved" and not proposal["decision"] and not apply_enabled(proposal["provider"]):
         raise Refused("apply_disabled")
     if decision == "approved" and not proposal["decision"]:
+        account = account_ref(proposal["provider"], proposal["subscription_id"])
+        if account not in (deployment_accounts() or ()):
+            raise Refused("account_not_listed")
+        # Refuse these before a rule spends a model call. ``decide`` checks them again under a lock.
+        if sha256 != proposal["content_sha256"]:
+            raise Refused("proposal_mismatch")
+        if g.user["sub"] in (proposal["requested_by"], proposal["refreshed_by"]) and not _allow_self_approval():
+            raise Refused("self_approval")
         interception.approve_change(
             WorkspaceStore(g.db),
             interception.resource(proposal["resource_id"], proposal["provider"], proposal["subscription_id"]),
             proposal["content"],
             actor=g.user["sub"],
-            account=account_ref(proposal["provider"], proposal["subscription_id"]),
+            account=account,
             admit=lambda profile, limit: _check_and_record(f"model:{profile}", limit, 60),
             writes=True,
         )

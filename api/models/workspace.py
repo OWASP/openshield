@@ -12,7 +12,9 @@ from api.services.workspace_schema import BUILT_IN, DEFAULT_SETTINGS, PRIVATE
 
 MAX_ITEMS = {"files": 200, "conversations": 200}
 _DEFAULT_MAX_ITEMS = 500
-MAX_STORED_BYTES = 20 * 1024 * 1024
+# Files are listed without their text. Everything else is sent whole to the console.
+MAX_BYTES = {"files": 20 * 1024 * 1024}
+_DEFAULT_MAX_BYTES = 4 * 1024 * 1024
 KEEP_DAYS = 30
 KEEP_ROWS = 5000
 
@@ -40,25 +42,35 @@ class WorkspaceStore:
             self._db.rollback(conn)
             raise
 
-    def revision(self, owner: str) -> str:
+    def revision(self, owner: str, accounts: Optional[List[str]] = None) -> str:
         """Changes whenever anything this user can see changes, deletions included."""
         with self._cursor() as cur:
             cur.execute(
                 """SELECT md5(COALESCE(string_agg(collection || '/' || item_id || '/' || version || '/' ||
                           updated_at::text, ',' ORDER BY collection, owner, item_id), '')) AS revision
-                   FROM workspace_items WHERE owner IN ('', %s)""",
-                (owner,),
+                   FROM workspace_items WHERE owner IN ('', %s)
+                     AND (%s::text[] IS NULL OR account = '' OR account = ANY(%s))""",
+                (owner, accounts, accounts),
             )
             return cur.fetchone()["revision"]
 
-    def items(self, owner: str = "", collections: Optional[Iterable[str]] = None) -> Dict[str, List[dict]]:
-        """Stored entries over the built-in ones. Each carries its ``id`` and ``version``."""
+    def items(
+        self, owner: str = "", collections: Optional[Iterable[str]] = None, accounts: Optional[List[str]] = None
+    ) -> Dict[str, List[dict]]:
+        """Stored entries over the built-in ones. Each carries its ``id`` and ``version``.
+
+        ``accounts`` hides entries about any other account. Files have a ``size`` in place of their text.
+        """
         with self._cursor() as cur:
             cur.execute(
-                """SELECT collection, item_id, body, version FROM workspace_items
+                """SELECT collection, item_id, version, CASE WHEN collection = 'files'
+                          THEN (body - 'text') || jsonb_build_object('size', octet_length(body ->> 'text'))
+                          ELSE body END AS body
+                   FROM workspace_items
                    WHERE owner IN ('', %s) AND (%s::text[] IS NULL OR collection = ANY(%s))
+                     AND (%s::text[] IS NULL OR account = '' OR account = ANY(%s))
                    ORDER BY updated_at DESC, item_id""",
-                (owner, *([list(collections) if collections else None] * 2)),
+                (owner, *([list(collections) if collections else None] * 2), accounts, accounts),
             )
             rows = cur.fetchall()
         found: Dict[str, List[dict]] = {}
@@ -72,37 +84,64 @@ class WorkspaceStore:
             ] + list(stored.values())
         return found
 
+    def file_text(self, item_id: str, accounts: Optional[List[str]]) -> Optional[str]:
+        with self._cursor() as cur:
+            cur.execute(
+                """SELECT body ->> 'text' AS text FROM workspace_items
+                   WHERE collection = 'files' AND item_id = %s
+                     AND (%s::text[] IS NULL OR account = '' OR account = ANY(%s))""",
+                (item_id, accounts, accounts),
+            )
+            row = cur.fetchone()
+        return row["text"] if row else None
+
     def settings(self, owner: str = "") -> dict:
         rows = {row["id"]: row for row in self.items(owner, ["settings"]).get("settings", [])}
         merged = {**DEFAULT_SETTINGS, **rows.get("shared", {}), **(rows.get("personal", {}) if owner else {})}
         return {name: value for name, value in merged.items() if name not in ("id", "version")}
 
-    def save(self, collection: str, item_id: str, body: dict, version: int, actor: str) -> int:
-        """Store one entry if it is still at ``version``. Zero means it was never stored."""
+    def save(
+        self,
+        collection: str,
+        item_id: str,
+        body: dict,
+        version: int,
+        actor: str,
+        *,
+        account: str = "",
+        accounts: Optional[List[str]] = None,
+    ) -> int:
+        """Store one entry if it is still at ``version``. Zero means it was never stored.
+
+        ``account`` is what a new entry is about. ``accounts`` limits which entries may be replaced.
+        """
         owner = actor if collection in PRIVATE else ""
         with self._cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"workspace:{collection}:{owner}",))
             cur.execute(
-                """SELECT COUNT(*) AS total, COALESCE(SUM(pg_column_size(body)), 0) AS bytes FROM workspace_items
+                """SELECT COUNT(*) AS total, COALESCE(SUM(octet_length(body::text)), 0) AS bytes
+                   FROM workspace_items
                    WHERE collection = %s AND owner = %s AND item_id <> %s""",
                 (collection, owner, item_id),
             )
             used = cur.fetchone()
             limit = MAX_ITEMS.get(collection, _DEFAULT_MAX_ITEMS)
-            if used["total"] >= limit or used["bytes"] + len(json.dumps(body)) > MAX_STORED_BYTES:
+            size = MAX_BYTES.get(collection, _DEFAULT_MAX_BYTES)
+            if used["total"] >= limit or used["bytes"] + len(json.dumps(body)) > size:
                 raise Conflict("storage_full")
             if version:
                 cur.execute(
                     """UPDATE workspace_items SET body = %s, version = version + 1, updated_by = %s,
                               updated_at = clock_timestamp()
-                       WHERE collection = %s AND owner = %s AND item_id = %s AND version = %s RETURNING version""",
-                    (json.dumps(body), actor, collection, owner, item_id, version),
+                       WHERE collection = %s AND owner = %s AND item_id = %s AND version = %s
+                         AND (%s::text[] IS NULL OR account = '' OR account = ANY(%s)) RETURNING version""",
+                    (json.dumps(body), actor, collection, owner, item_id, version, accounts, accounts),
                 )
             else:
                 cur.execute(
-                    """INSERT INTO workspace_items (collection, owner, item_id, body, updated_by)
-                       VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING version""",
-                    (collection, owner, item_id, json.dumps(body), actor),
+                    """INSERT INTO workspace_items (collection, owner, item_id, body, updated_by, account)
+                       VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING version""",
+                    (collection, owner, item_id, json.dumps(body), actor, account),
                 )
             row = cur.fetchone()
             if row is None:
@@ -111,13 +150,16 @@ class WorkspaceStore:
                 self._record(cur, "change", actor, {"action": "saved", "collection": collection, "item": item_id})
             return row["version"]
 
-    def delete(self, collection: str, item_id: str, version: int, actor: str) -> None:
+    def delete(
+        self, collection: str, item_id: str, version: int, actor: str, accounts: Optional[List[str]] = None
+    ) -> None:
         owner = actor if collection in PRIVATE else ""
         with self._cursor() as cur:
             cur.execute(
                 """DELETE FROM workspace_items
-                   WHERE collection = %s AND owner = %s AND item_id = %s AND version = %s""",
-                (collection, owner, item_id, version),
+                   WHERE collection = %s AND owner = %s AND item_id = %s AND version = %s
+                     AND (%s::text[] IS NULL OR account = '' OR account = ANY(%s))""",
+                (collection, owner, item_id, version, accounts, accounts),
             )
             if not cur.rowcount:
                 raise Conflict("changed")

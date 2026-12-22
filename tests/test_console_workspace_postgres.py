@@ -142,6 +142,25 @@ def test_only_an_admin_changes_shared_configuration(lab):
     assert lab.client.get("/api/console").status_code == 401
 
 
+def test_shared_configuration_needs_an_admin_of_every_account(lab, monkeypatch):
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", f"azure:{SUB},aws:123456789012")
+    one = bearer("admin", "one", accounts=[f"azure:{SUB}"], tid="t")
+    both = bearer("admin", "both", accounts=[f"azure:{SUB}", "aws:123456789012"], tid="t")
+    assert lab.put("policies/r1", RULE, headers=one).status_code == 403
+    assert lab.settings(one, readOnly=False).status_code == 403
+    assert lab.put("policies/r1", RULE, headers=both).status_code == 200
+
+
+def test_a_request_without_an_agent_follows_the_same_rules(lab, model, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    lab.put("profiles/p1", PROFILE)
+    lab.put("policies/r1", {**RULE, "target": "All actions", "match": "All resources"})
+    model.steps = [use("get_findings"), {"type": "text", "text": "done"}]
+    body = {"question": "What is open?", "subscription_id": SUB}
+    assert lab.client.post("/api/agent/query", json=body, headers=lab.viewer).status_code == 200
+    assert "policy_blocked" in model.calls[1]["messages"][-1]["content"]
+
+
 def test_conversations_are_private_to_their_owner(lab):
     chat = {"agent": "Main", "title": "Mine", "messages": [{"role": "user", "text": "private question"}]}
     assert lab.put("conversations/c1", chat, headers=lab.viewer).status_code == 200
@@ -344,7 +363,7 @@ def test_a_model_that_refuses_a_temperature_is_asked_again_without_one(monkeypat
         def json(self):
             return self._body
 
-    def post(url, headers, json, timeout):
+    def post(url, headers, json, timeout, **_):
         sent.append(json)
         if "temperature" in json:
             return Reply(400, "Unsupported parameter: temperature")

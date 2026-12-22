@@ -16,7 +16,7 @@ const rules = {
 const conflicts = {
   ...rules,
   already_decided: 'Another reviewer already decided this request. The recorded decision is shown.',
-  self_approval: 'You submitted this request, so another reviewer must approve it.',
+  self_approval: 'You made or refreshed this request, so another reviewer must approve it.',
   stale_finding: 'The latest completed scan no longer reports this finding.',
   playbook_changed: 'The playbook changed after submission. Reject this request and submit the finding again.',
   no_playbook: 'This finding has no remediation playbook to review.',
@@ -112,7 +112,7 @@ export const isFixRequest = text => /^((yes|ok|okay|please) ){0,2}(fix it|fix th
 const codes = {
   ...rules,
   account_not_authorized: 'This deployment is no longer authorized for the account.',
-  account_not_listed: 'Add this account to OPENSHIELD_AUTHORIZED_ACCOUNTS on the server before testing it.',
+  account_not_listed: 'Add this account to OPENSHIELD_AUTHORIZED_ACCOUNTS on the server first.',
   scan_in_progress: 'A scan without an attack test is already running for this account. Wait until it finishes.',
   already_private: 'The container was already private, so nothing was written.',
   apply_disabled: 'This deployment is not configured to change cloud settings.',

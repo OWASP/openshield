@@ -5,7 +5,6 @@ import os
 
 from flask import Blueprint, g, jsonify, request
 
-from api.agent.agent import run_agent
 from api.agent.runtime import AgentUnavailable, ask
 from api.models.finding import DatabaseManager
 from api.models.workspace import WorkspaceStore
@@ -42,7 +41,7 @@ def agent_query():
         subscription_id  (str, optional) -- falls back to AZURE_SUBSCRIPTION_ID env var
         account          (str, optional) -- "<provider>:<account id>", instead of subscription_id
         framework        (str, optional) -- compliance framework context
-        agent            (str, optional) -- a saved agent; its model, tools and limits apply
+        agent            (str, optional) -- a saved agent, "main" by default; its model, tools and limits apply
         session          (str, optional) -- conversation the recorded activity belongs to
 
     Returns 200 with answer, tools_used, iterations, confidence on success.
@@ -53,17 +52,14 @@ def agent_query():
     if not isinstance(question, str) or not question.strip():
         return jsonify({"error": "question is required"}), 400
 
-    agent_id = body.get("agent")
-    if agent_id is not None and not (isinstance(agent_id, str) and ITEM_ID.fullmatch(agent_id)):
+    agent_id = body.get("agent") or "main"
+    if not (isinstance(agent_id, str) and ITEM_ID.fullmatch(agent_id)):
         return jsonify({"error": "agent is invalid"}), 400
     session = body.get("session", "")
     if not isinstance(session, str) or len(session) > 64:
         return jsonify({"error": "session is invalid"}), 400
 
     fallback, problem = server_model()
-    # A saved agent may have its own model profile, so only fail without one below.
-    if problem and agent_id is None:
-        return jsonify({"error": problem}), 503
 
     tenant_id = g.user.get("tenant") or ""
     if not tenant_id:
@@ -93,31 +89,20 @@ def agent_query():
 
     try:
         db = _get_db()
-        if agent_id is None:
-            result = run_agent(
-                question=agent_question,
-                subscription_id=subscription_id,
-                cloud=cloud,
-                tenant_id=tenant_id,
-                db_conn=db,  # DatabaseManager: read tools use db.conn, scans use admit_scan
-                user_role=user_role,
-                **fallback,
-            )
-        else:
-            result = ask(
-                WorkspaceStore(db),
-                db,
-                agent_question,
-                agent_id=agent_id,
-                account=account_ref(cloud, subscription_id),
-                tenant_id=tenant_id,
-                role=user_role,
-                actor=g.user["sub"],
-                session=session,
-                fallback=fallback,
-                admit=lambda profile, limit: _check_and_record(f"model:{profile}", limit, 60),
-                max_seconds=MAX_ANSWER_SECONDS,
-            )
+        result = ask(
+            WorkspaceStore(db),
+            db,
+            agent_question,
+            agent_id=agent_id,
+            account=account_ref(cloud, subscription_id),
+            tenant_id=tenant_id,
+            role=user_role,
+            actor=g.user["sub"],
+            session=session,
+            fallback=fallback,
+            admit=lambda profile, limit: _check_and_record(f"model:{profile}", limit, 60),
+            max_seconds=MAX_ANSWER_SECONDS,
+        )
     except NoModel:
         return jsonify({"error": problem, "code": "model_not_configured"}), 503
     except AgentUnavailable as refusal:

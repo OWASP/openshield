@@ -62,6 +62,15 @@ def _tenant_is_trusted(principal: dict) -> bool:
     return bool(tenant) and _csv("OIDC_ALLOWED_TENANTS") == [tenant]
 
 
+def covers_deployment() -> bool:
+    """Whether the caller may see every account, and so may change what applies to all of them."""
+    scope = allowed_accounts()
+    if scope is None:
+        return True
+    allowlist = deployment_accounts()
+    return allowlist is not None and allowlist <= set(scope)
+
+
 def allowed_accounts() -> Optional[List[str]]:
     """Return sorted account references for this request, or None if unrestricted."""
     allowlist = deployment_accounts()

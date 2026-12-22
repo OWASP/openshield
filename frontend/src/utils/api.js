@@ -493,6 +493,7 @@ export const api = {
   // ── Console workspace ──────────────────────────────────────────────────────
   getConsole: async ({ revision, ...options } = {}) =>
     apiFetch('/console' + (revision ? '?revision=' + encodeURIComponent(revision) : ''), options),
+  getConsoleFile: async id => (await apiFetch('/console/files/' + encodeURIComponent(id))).text,
   saveConsoleItem: async (collection, id, item, version) => (await apiFetch(
     '/console/' + collection + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify({ item, version }) })).version,
   deleteConsoleItem: async (collection, id, version) =>

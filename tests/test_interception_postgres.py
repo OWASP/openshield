@@ -100,6 +100,12 @@ def test_a_rule_added_after_approval_still_stops_the_worker(lab, rules, change):
     assert (result["action_status"], result["reason"], lab.cloud.writes) == ("blocked", expected, 0)
 
 
+def test_a_required_model_review_that_is_switched_off_stops_the_change(lab, rules):  # noqa: F811
+    proposal = lab.proposal()
+    rules.policy("Model review")
+    assert code(lab.decide(proposal)) == (409, "model_review_unavailable")
+
+
 def test_without_a_matching_rule_the_change_goes_ahead(lab, rules):  # noqa: F811
     proposal = lab.proposal()
     rules.policy("Block", match="another-account")

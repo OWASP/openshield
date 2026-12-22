@@ -82,6 +82,7 @@ def lab(scoped_app, two_accounts, monkeypatch):
     )
     monkeypatch.setenv("OPENSHIELD_APPLY_CHANGES", "true")
     monkeypatch.setenv("OPENSHIELD_REMEDIATION_CLIENT_ID", "remediator")
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS", f"{two_accounts.a},{two_accounts.b}")
     monkeypatch.delenv("OPENSHIELD_MODEL_PROFILES", raising=False)
     monkeypatch.delenv("OPENSHIELD_ALLOW_SELF_APPROVAL", raising=False)
 
@@ -460,6 +461,29 @@ def test_only_an_admin_who_did_not_ask_may_approve(lab):
     same_person = bearer("admin", "olivia", subscription_id=lab.a)
     assert lab.decide(proposal, headers=same_person).get_json()["code"] == "self_approval"
     assert lab.post("/api/investigations", {"resource_id": lab.container(), "goal": "x"}, lab.viewer).status_code == 403
+
+
+def test_whoever_asked_for_a_proposal_again_may_not_approve_it(lab):
+    first = lab.proposal()
+    run_id = first["run_id"]
+    assert lab.post(f"/api/investigations/{run_id}/refresh", {}, lab.admin).status_code < 300
+    lab.work()
+    proposal = lab.get(f"/api/investigations/{run_id}").get_json()["proposals"][0]
+    assert proposal["version"] == first["version"] + 1
+    refused = lab.decide(proposal)
+    assert (refused.status_code, refused.get_json()["code"]) == (409, "self_approval")
+    lab.work()
+    assert lab.cloud.writes == 0
+
+
+def test_a_change_needs_a_listed_account(lab, monkeypatch):
+    waiting = lab.proposal()
+    monkeypatch.delenv("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS")
+    monkeypatch.delenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", raising=False)
+    refused = lab.decide(waiting)
+    assert (refused.status_code, refused.get_json()["code"]) == (409, "account_not_listed")
+    lab.work()
+    assert lab.cloud.writes == 0
 
 
 def test_a_decision_is_bound_to_the_displayed_content(lab):

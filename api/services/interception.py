@@ -118,8 +118,10 @@ def approve_change(
     """Run every check an approval must pass, including a model review if a rule asks for one."""
     policy = check_change(store, target, writes=writes)
     settings = store.settings()
-    if not (policy and policy["policy"] == "Model review" and settings.get("reviewEnabled")):
+    if not (policy and policy["policy"] == "Model review"):
         return
+    if not settings.get("reviewEnabled"):
+        raise Blocked("model_review_unavailable", policy["name"])
     notes: List[dict] = []
     try:
         pool = ModelPool(
