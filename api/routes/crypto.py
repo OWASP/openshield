@@ -10,6 +10,13 @@ from typing import Any, Dict, Optional, Tuple
 from flask import Blueprint, Response, g, jsonify, request
 
 from api.models.finding import DatabaseManager
+from api.services.crypto_assessment import (
+    active_tls_request,
+    assess_request,
+    certificate_request,
+    dependency_request,
+    source_request,
+)
 from api.services.crypto_inventory import (
     build_submitted_snapshot,
     legacy_inventory_from_db,
@@ -24,6 +31,8 @@ from api.validation import (
     reject_unknown_fields,
     require_json_object,
 )
+from scanner.crypto.active import ActiveScanConnectionError, ActiveScanRateLimitError
+from scanner.crypto.assessment import assess_snapshot, assessment_catalogue
 from scanner.crypto.inventory import (
     InventorySnapshot,
     compare_snapshots,
@@ -408,3 +417,148 @@ def compare_crypto_snapshots():
     except Exception as exc:
         logger.error("Failed to compare cryptographic snapshots: %s", exc)
         return _error("Failed to compare cryptographic snapshots", 500)
+
+
+# ---------------------------------------------------------------------------
+# PR 2: deterministic cryptographic assessment routes
+# ---------------------------------------------------------------------------
+
+
+def _auth_assessment_request(handler) -> Any:
+    try:
+        tenant_id, error = _tenant_or_403()
+        if error:
+            return error
+        body = require_json_object(request.get_json(silent=True))
+        return jsonify(handler(body, tenant_id))
+    except PermissionError as exc:
+        return _error(str(exc), 403)
+    except ActiveScanRateLimitError as exc:
+        response = jsonify({"error": str(exc), "retry_after_seconds": exc.retry_after})
+        response.status_code = 429
+        response.headers["Retry-After"] = str(exc.retry_after)
+        return response
+    except ActiveScanConnectionError as exc:
+        return _error(str(exc), 502)
+    except ValidationError:
+        return _error(VALIDATION_ERROR_MESSAGE, 400)
+    except CryptoValidationError as exc:
+        return _error(str(exc), 400)
+    except Exception as exc:
+        logger.error("Cryptographic assessment failed: %s", exc)
+        return _error("Cryptographic assessment failed", 500)
+
+
+@crypto_bp.get("/api/crypto/rules")
+def get_crypto_rules():
+    """Return the deterministic cryptographic rule catalogue."""
+    _tenant_id, error = _tenant_or_403()
+    if error:
+        return error
+    return jsonify(assessment_catalogue())
+
+
+@crypto_bp.get("/api/crypto/rules/<rule_id>")
+def get_crypto_rule(rule_id: str):
+    """Return one deterministic cryptographic rule definition."""
+    _tenant_id, error = _tenant_or_403()
+    if error:
+        return error
+    try:
+        bounded_string(rule_id, "rule_id", maximum=64)
+        from scanner.crypto.rules import RULES as rule_definitions
+
+        if rule_id not in rule_definitions:
+            return _error("Rule not found", 404)
+        return jsonify({"rule_id": rule_id, "version": "1.0", **rule_definitions[rule_id]})
+    except ValidationError:
+        return _error(VALIDATION_ERROR_MESSAGE, 400)
+
+
+@crypto_bp.post("/api/crypto/assess")
+def post_crypto_assess():
+    """Assess caller-supplied cryptographic assets in the caller's tenant scope."""
+    return _auth_assessment_request(assess_request)
+
+
+@crypto_bp.post("/api/crypto/assess/certificate")
+def post_crypto_assess_certificate():
+    """Parse and assess a public certificate without private key access."""
+    return _auth_assessment_request(certificate_request)
+
+
+@crypto_bp.post("/api/crypto/assess/source")
+def post_crypto_assess_source():
+    """Statically scan caller-supplied source files for deprecated crypto APIs."""
+    return _auth_assessment_request(source_request)
+
+
+@crypto_bp.post("/api/crypto/assess/dependencies")
+def post_crypto_assess_dependencies():
+    """Assess caller-supplied software crypto dependencies or manifests."""
+    return _auth_assessment_request(dependency_request)
+
+
+@crypto_bp.post("/api/crypto/active/tls")
+def post_crypto_active_tls():
+    """Run an explicitly authorized active TLS handshake assessment."""
+    return _auth_assessment_request(active_tls_request)
+
+
+@crypto_bp.get("/api/crypto/inventory/snapshots/<snapshot_id>/assessment")
+def assess_crypto_snapshot(snapshot_id: str):
+    """Assess a stored cryptographic inventory snapshot."""
+    try:
+        tenant_id, error = _tenant_or_403()
+        if error:
+            return error
+        bounded_string(snapshot_id, "snapshot_id", maximum=192)
+        if not _SNAPSHOT_ID_QUERY_RE.fullmatch(snapshot_id):
+            raise ValidationError("snapshot_id has an invalid format")
+        snapshot = _load_stored_snapshot(_get_db(), tenant_id, snapshot_id)
+        if snapshot is None:
+            return _error("Snapshot not found", 404)
+        return jsonify(assess_snapshot(snapshot))
+    except ValidationError:
+        return _error(VALIDATION_ERROR_MESSAGE, 400)
+    except CryptoValidationError:
+        return _error("Stored snapshot failed validation", 500)
+    except Exception as exc:
+        logger.error("Failed to assess cryptographic snapshot: %s", exc)
+        return _error("Failed to assess cryptographic snapshot", 500)
+
+
+@crypto_bp.get("/api/crypto/inventory/assessment")
+def assess_crypto_inventory():
+    """Assess the latest derived or a stored inventory snapshot."""
+    try:
+        tenant_id, error = _tenant_or_403()
+        if error:
+            return error
+        query = _validate_query({"snapshot_id", "account_id", "subscription_id", "reference_time"})
+        snapshot_id = query.get("snapshot_id")
+        if snapshot_id is not None:
+            if not _SNAPSHOT_ID_QUERY_RE.fullmatch(snapshot_id):
+                raise ValidationError("snapshot_id has an invalid format")
+        account_id = resolve_account_id(query)
+        db = _get_db()
+        if snapshot_id:
+            snapshot = _load_stored_snapshot(db, tenant_id, snapshot_id)
+            if snapshot is None or (account_id and snapshot.account_id.lower() != account_id.lower()):
+                return _error("Snapshot not found", 404)
+        else:
+            snapshot, error = _legacy_snapshot_or_error(db, tenant_id, account_id)
+            if error:
+                return error
+        reference_time = query.get("reference_time")
+        if reference_time is not None:
+            bounded_string(reference_time, "reference_time", maximum=64)
+        result = assess_snapshot(snapshot, reference_time=reference_time)
+        return jsonify(result)
+    except ValidationError:
+        return _error(VALIDATION_ERROR_MESSAGE, 400)
+    except CryptoValidationError as exc:
+        return _error(str(exc), 400)
+    except Exception as exc:
+        logger.error("Failed to assess cryptographic inventory: %s", exc)
+        return _error("Failed to assess cryptographic inventory", 500)

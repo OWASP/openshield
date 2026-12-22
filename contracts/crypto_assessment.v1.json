@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://owasp.org/openshield/contracts/crypto_assessment.v1.json",
+  "title": "OpenShield Cryptographic Assessment Response v1",
+  "type": "object",
+  "required": ["schema_version", "tenant_id", "evaluations", "findings", "summary"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "tenant_id": { "type": "string", "minLength": 1 },
+    "account_id": { "type": "string", "minLength": 1 },
+    "snapshot_id": { "type": "string" },
+    "resource_id": { "type": "string" },
+    "evaluations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule_id", "resource_id", "resource_type", "status"],
+        "properties": {
+          "rule_id": { "type": "string", "pattern": "^CRYPTO-(TLS|SSH|VPN|PKI|KEY|SW|EVID)-[0-9]{3}$" },
+          "resource_id": { "type": "string", "minLength": 1 },
+          "resource_type": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["PASS", "FAIL", "UNKNOWN", "ERROR", "NOT_APPLICABLE"] },
+          "reason_code": { "type": ["string", "null"] },
+          "reason": { "type": ["string", "null"] },
+          "evidence": { "type": "object" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule_id", "severity", "resource_id", "reason_code"],
+        "properties": {
+          "rule_id": { "type": "string", "pattern": "^CRYPTO-(TLS|SSH|VPN|PKI|KEY|SW|EVID)-[0-9]{3}$" },
+          "severity": { "enum": ["HIGH", "MEDIUM", "UNKNOWN"] },
+          "resource_id": { "type": "string", "minLength": 1 },
+          "reason_code": { "type": "string" }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["status_counts", "by_rule"],
+      "properties": {
+        "total_evaluations": { "type": "integer", "minimum": 0 },
+        "status_counts": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "by_rule": { "type": "object" }
+      }
+    }
+  }
+}

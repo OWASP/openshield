@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://owasp.org/openshield/contracts/crypto_active_tls.v1.json",
+  "title": "OpenShield Authorized Active TLS Assessment v1",
+  "type": "object",
+  "required": ["schema_version", "tenant_id", "target", "authorization", "tls", "certificate", "evaluations", "summary"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "tenant_id": { "type": "string", "minLength": 1 },
+    "account_id": { "type": "string", "minLength": 1 },
+    "target": {
+      "type": "object",
+      "required": ["host", "port"],
+      "properties": {
+        "host": { "type": "string", "minLength": 1, "maxLength": 253 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+      }
+    },
+    "authorization": {
+      "type": "object",
+      "required": ["confirmed"],
+      "properties": {
+        "confirmed": { "const": true },
+        "reference": { "type": ["string", "null"], "maxLength": 256 }
+      }
+    },
+    "tls": {
+      "type": "object",
+      "required": ["negotiated_version", "peer_verified", "evaluations"],
+      "properties": {
+        "negotiated_version": { "type": "string" },
+        "cipher_suite": { "type": ["string", "null"] },
+        "peer_verified": { "type": "boolean" },
+        "evaluations": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "certificate": {
+      "type": "object",
+      "required": ["fingerprint_sha256", "subject", "issuer", "not_before", "not_after"],
+      "properties": {
+        "fingerprint_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "subject": { "type": "string" },
+        "issuer": { "type": "string" },
+        "not_before": { "type": "string", "format": "date-time" },
+        "not_after": { "type": "string", "format": "date-time" }
+      }
+    },
+    "evaluations": { "type": "array", "items": { "type": "object" } },
+    "findings": { "type": "array", "items": { "type": "object" } },
+    "summary": { "type": "object" }
+  }
+}
