@@ -61,9 +61,12 @@ function ProposalCard({ proposal, choose }) {
 }
 
 export function Chat() {
-  const { data, preview, update, refresh, scope, assessed } = useWorkspace();
-  // The agent answers for one Azure subscription.
-  const unsupported = !preview && assessed && assessed.provider !== 'Azure';
+  const { data, preview, update, refresh, scope, assessed, known, sessionId } = useWorkspace();
+  // Without these, a question would go to another account or agent than the one shown.
+  const loading = !preview && sessionId && !(known('accounts') && known('console'));
+  // The agent answers for one account: the selected one, or the one assessed last.
+  const target = assessed || data.accounts.filter(account => account.synced)
+    .sort((a, b) => Date.parse(b.synced) - Date.parse(a.synced))[0];
   const [selected, select] = useState('');
   const [text, setText] = useState('');
   const [filter, setFilter] = useState('');
@@ -104,7 +107,7 @@ export function Chat() {
   async function send(event) {
     event.preventDefault();
     const question = text.trim();
-    if (!question || busy || unsupported) return;
+    if (!question || busy || loading) return;
     const id = thread?.id || crypto.randomUUID();
     const userMessage = { role: 'user', text: question };
     const conversation = {
@@ -128,7 +131,7 @@ export function Chat() {
         : preview ? sampleReply(question, data) : await apiFetch('/agent/query', {
         method: 'POST', signal: controller.signal, timeoutMs: 90000,
         body: JSON.stringify({
-          question, subscription_id: assessed?.accountId, session: id, agent: data.agents.find(item => item.name === agent)?.id,
+          question, account: target?.id, session: id, agent: data.agents.find(item => item.name === agent)?.id,
         }),
       });
       if (controller.signal.aborted) return;
@@ -194,7 +197,6 @@ export function Chat() {
         {busy && <p role="status">Waiting for an answer…</p>}
       </div>
       {error && <p role="alert" className="tone-error">{error}</p>}
-      {unsupported && <p className="os-info" role="status">Chat covers Azure environments. Choose an Azure environment to ask a question.</p>}
       <form className="os-compose" onSubmit={send}>
         <textarea ref={input} aria-label="Message" placeholder="Type a message, @ to reference records" value={text} maxLength={4000}
           onChange={event => {
@@ -212,7 +214,7 @@ export function Chat() {
           <Button icon={LuAtSign} aria-label="Reference records" onClick={() => setReferences(true)} />
           <small>{preview ? 'Sample summaries · Tab history only' : 'Server model · Private history'}</small>
           {busy ? <Button icon={LuSquare} onClick={() => { request.current?.abort(); setError('Stopped waiting for an answer.'); }}>Stop</Button>
-            : <Button icon={LuSend} primary type="submit" disabled={!text.trim() || unsupported}>Send</Button>}
+            : <Button icon={LuSend} primary type="submit" disabled={!text.trim() || loading}>Send</Button>}
         </div>
       </form>
     </div>

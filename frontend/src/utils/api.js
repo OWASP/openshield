@@ -449,10 +449,10 @@ export const api = {
   getScans: async (options = {}) => normalizeScans(await apiFetch('/scans', options)),
 
   // ── Trigger scan  POST /api/scans/trigger ─────────────────────────────────
-  triggerScan: async (subscriptionId, options = {}) => apiFetch('/scans/trigger', {
+  triggerScan: async (account, options = {}) => apiFetch('/scans/trigger', {
     ...options,
     method: 'POST',
-    body: JSON.stringify(subscriptionId ? { subscription_id: subscriptionId } : {}),
+    body: JSON.stringify(!account ? {} : account.includes(':') ? { account } : { subscription_id: account }),
   }),
 
   // ── Single scan  GET /api/scans/:id (falls back to list) ──────────────────

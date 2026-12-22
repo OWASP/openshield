@@ -17,6 +17,8 @@ const templates = {
 };
 const categories = ['Storage', 'Identity', 'Network', 'Database', 'Compute', 'KeyVault', 'Compliance'];
 
+const scanTarget = account => account?.provider === 'Azure' ? account.accountId : account?.id;
+
 export function NewTask({ close }) {
   const { data, save, preview, scope, refresh, notify, setScope } = useWorkspace();
   const [template, setTemplate] = useState('');
@@ -25,7 +27,7 @@ export function NewTask({ close }) {
   const [category, setCategory] = useState(categories[0]);
   const scannable = data.accounts.filter(a => preview || a.capabilities.includes('scan'));
   const initial = scannable.find(a => a.id === scope) || scannable[0];
-  const [account, setAccount] = useState((preview ? scope || initial?.id : initial?.accountId) || '');
+  const [account, setAccount] = useState((preview ? scope || initial?.id : scanTarget(initial)) || '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const requestKey = useRef(null);
@@ -50,7 +52,7 @@ export function NewTask({ close }) {
         if (requestKey.current?.target !== target) requestKey.current = { target, value: crypto.randomUUID() };
         const result = await api.triggerScan(target, { headers: { 'Idempotency-Key': requestKey.current.value } });
         notify('Scan requested · ' + result.scan_id);
-        if (scope && scope !== 'azure:' + target.toLowerCase()) setScope('');
+        if (scope && scope !== (target.includes(':') ? target : 'azure:' + target).toLowerCase()) setScope('');
         refresh();
         close();
         navigate(taskLink(result.scan_id));
@@ -108,11 +110,11 @@ export function NewTask({ close }) {
         </details>
         <p>Creates a sample task in this tab. No cloud scan will run.</p>
       </> : <>
-        <p>Request an Azure posture scan through your connected OpenShield server. The server checks your role and subscription.</p>
+        <p>Request a posture scan of an Azure, AWS or Google Cloud account through your connected OpenShield server. The server checks your role and account.</p>
         {data.worker && !data.worker.available && <WorkerNotice />}
-        <Field label="Subscription ID" value={account} onChange={e => setAccount(e.target.value)} disabled={busy}
-          list="scan-accounts" autoComplete="off" hint="Leave blank to use the deployment default." />
-        <datalist id="scan-accounts">{scannable.map(a => <option key={a.id} value={a.accountId} />)}</datalist>
+        <Field label="Account" value={account} onChange={e => setAccount(e.target.value)} disabled={busy}
+          list="scan-accounts" autoComplete="off" hint="An Azure subscription ID, aws:123456789012 or gcp:my-project. Leave blank to use the deployment default." />
+        <datalist id="scan-accounts">{scannable.map(a => <option key={a.id} value={scanTarget(a)} />)}</datalist>
       </>}
       {error && <p role="alert" className="tone-error">{error}</p>}
       <FormActions close={close} submit={preview ? 'Create task' : busy ? 'Requesting…' : 'Request scan'} disabled={busy || (preview && (!name.trim() || !account))} />
@@ -313,12 +315,14 @@ function ScanDetail() {
       onChange={value => setParams({ id, tab: value })} />
     {!preview && result?.id === id && result.error && <p role="alert">{result.error}</p>}
     {!preview && isActive(task) && <p className="os-info" role="status">{task.status === 'Queued'
-      ? 'Waiting for a scan worker.' : 'A worker is scanning this subscription.'} This page updates when the scan finishes.</p>}
+      ? 'Waiting for a scan worker.' : 'A worker is scanning this account.'} This page updates when the scan finishes.</p>}
     {!preview && task.status === 'Queued' && data.worker?.available === false && <WorkerNotice />}
     {task.status === 'Failed' && <div className="os-alert" role="alert"><p>This scan failed, so it has no results. {task.error}</p>
       <p>Findings from the last completed scan are unchanged.</p></div>}
     {!preview && finished && result?.id === id && result.rows?.length === 0 &&
       <p className="os-info" role="status">This scan completed and reported no findings.</p>}
+    {!preview && finished && task.failedRules?.length > 0 && <p className="os-alert" role="alert">
+      This result is incomplete. OpenShield could not read everything for {task.failedRules.length === 1 ? 'this check' : 'these checks'}: {task.failedRules.slice(0, 12).join(', ')}{task.failedRules.length > 12 ? ' and more' : ''}. Check the permissions of the scanning identity.</p>}
     {tab === 'Overview' && <>
       <Card title="Overview" className="os-stack">
         <p>{task.description}</p>
@@ -337,7 +341,7 @@ function ScanDetail() {
     {tab === 'Reverify' && <Card title="Verification history">
       {findings.map(f => <SettingRow key={f.id} finding={f} />)}
       {!findings.length && <Empty>{evidence ? 'No findings to verify.' : 'Findings appear after the scan completes.'}</Empty>}
-      {!preview && <p>Run a new subscription scan from Tasks to collect updated evidence.</p>}
+      {!preview && <p>Run a new scan from Tasks to collect updated evidence.</p>}
     </Card>}
   </div>;
 }

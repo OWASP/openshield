@@ -41,8 +41,8 @@ function AddAccount({ close }) {
       {error && <p role="alert">{error}</p>}
       <FormActions close={close} />
     </form> : <>
-      <p>An administrator authorises accounts on the server. An authorised Azure subscription appears here and can be scanned.
-        A Contabo account appears once it is authorised or its collector reports results.</p>
+      <p>An administrator authorises accounts on the server. Authorised Azure, AWS and Google Cloud accounts appear here and can be scanned.
+        An account of another cloud appears once it is authorised or its collector reports results.</p>
       <Link className="os-btn os-primary" to="/function/tasks">Open tasks</Link>
     </>}
   </Modal>;
@@ -136,19 +136,19 @@ export function AssetSync() {
   const [tab, setTab] = useState('Azure');
   const [adding, setAdding] = useState(false);
   const accounts = data.accounts.filter(a => a.provider === tab);
-  const supported = ['Azure', 'Contabo'].includes(tab);
+  const scannable = ['Azure', 'AWS', 'GCP'].includes(tab);
+  const clouds = [...new Set(['Azure', 'Contabo', 'AWS', 'GCP', ...data.accounts.map(a => a.provider)])];
   return <div className="os-page">
     <PageTitle title="Asset sync" description="Refresh cloud inventory from your assessment records" />
-    <Tabs label="Data source" value={tab} options={preview ? ['Azure', 'AWS', 'GCP'] : ['Azure', 'Contabo', 'AWS', 'GCP']} onChange={setTab} />
+    <Tabs label="Data source" value={tab} options={preview ? ['Azure', 'AWS', 'GCP'] : clouds} onChange={setTab} />
     <Card title="Data source status" actions={<Refresh />} className="os-stack">
       <Facts items={[['Provider', tab], ['Accounts', accounts.length],
-        ['Source', preview ? 'Sample data' : supported ? status : 'Not supported'],
+        ['Source', preview ? 'Sample data' : status],
         ['Last refresh', lastUpdate ? formatDate(lastUpdate) : 'No refresh yet']]} />
       {preview && <Button icon={LuPlus} onClick={() => setAdding(true)}>Add sample account</Button>}
-      {!preview && <p>{tab === 'Azure' ? 'Azure inventory comes from completed scans. Request a scan to collect new results.'
-        : tab === 'Contabo' ? 'Contabo results are sent by an external collector. This server cannot start a collection.'
-          : 'This server has no ' + tab + ' collector.'}</p>}
-      {!preview && tab === 'Azure' && <Button icon={LuPlus} primary onClick={() => setScanning(true)}>Request scan</Button>}
+      {!preview && <p>{scannable ? tab + ' inventory comes from completed scans. Request a scan to collect new results.'
+        : tab + ' results are sent by an external collector. This server cannot start a collection.'}</p>}
+      {!preview && scannable && <Button icon={LuPlus} primary onClick={() => setScanning(true)}>Request scan</Button>}
     </Card>
     <Table label="Sync sources" rows={accounts} empty={preview || known('accounts') ? 'No matching records.' : 'Accounts are unavailable. Sign in or retry.'} columns={[
       ['Account', 'name'], ['ID', 'id'], ['Last sync', a => a.synced ? formatDate(a.synced) : 'No sync recorded'],

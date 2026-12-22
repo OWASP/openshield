@@ -1,6 +1,6 @@
 import { api } from '../utils/api';
 
-const providers = { azure: 'Azure', contabo: 'Contabo' };
+const providers = { azure: 'Azure', aws: 'AWS', gcp: 'GCP', contabo: 'Contabo' };
 const scanStates = { pending: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed' };
 const reviewStates = { PROPOSED: 'Pending', APPROVED: 'Approved', REJECTED: 'Rejected' };
 const findingStates = { Pending: 'Submitted', Approved: 'Accepted', Rejected: 'Rejected' };
@@ -61,7 +61,7 @@ export function errorText(error) {
     case 404: return 'This record does not exist or is outside your accounts.';
     case 429: return 'Request limit reached. Try again later.';
     case 503: return 'Service unavailable. Check the server configuration.';
-    case 400: return 'Check the subscription and required fields.';
+    case 400: return 'Check the account and required fields.';
     default:
       if (error.status) return 'Request failed (HTTP ' + error.status + ').';
       return error.code === 'TIMEOUT' ? 'The OpenShield API did not answer in time.' : 'Unable to reach the OpenShield API.';
@@ -78,9 +78,10 @@ export function liveTask(scan) {
   return {
     id, name: 'Scan ' + id.slice(0, 8), started: scan.started_at, account: accountRef(scan.provider, scan.subscription_id),
     status: scanStates[scan.status] || 'Unknown', category: 'Cloud scan',
-    description: provider + (provider === 'Azure' ? ' subscription assessment' : ' collection'), goals: [],
+    description: provider + ({ Azure: ' subscription assessment', AWS: ' account assessment', GCP: ' project assessment' }[provider] || ' collection'), goals: [],
     total: scan.status === 'completed' ? scan.total_findings : null,
     completed: scan.completed_at, error: scan.error_message,
+    failedRules: scan.compliance_mapping_snapshot?._scan_rule_outcomes?.failed_rule_ids || [],
   };
 }
 
