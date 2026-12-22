@@ -13,6 +13,8 @@ x-app: &app
   env_file: .env
   environment: &env
     OPENSHIELD_ENV: production
+    # Labels finding history. Installs without Azure have no tenant ID of their own.
+    OPENSHIELD_TENANT_ID: ${OPENSHIELD_TENANT_ID:-${AZURE_TENANT_ID:-local}}
     DATABASE_URL: postgresql://openshield:${POSTGRES_PASSWORD:?run deploy/install.sh first}@db:5432/openshield
 
 services:

@@ -108,6 +108,8 @@ def test_the_production_install_has_no_default_secrets_or_public_database():
     assert [name for name, service in services.items() if "ports" in service] == ["proxy"]
     assert services["db"]["environment"]["POSTGRES_PASSWORD"].startswith("${POSTGRES_PASSWORD:?")
     assert services["api"]["environment"]["OPENSHIELD_ENV"] == "production"
+    # An install without Azure still needs a label, or finding history fails.
+    assert services["worker"]["environment"]["OPENSHIELD_TENANT_ID"].endswith(":-local}}")
     assert services["worker"]["environment"]["DATABASE_URL"] == services["api"]["environment"]["DATABASE_URL"]
     example = (ROOT / "deploy" / "env.example").read_text(encoding="utf-8")
     assert "AZURE_CLIENT_SECRET=\n" in example

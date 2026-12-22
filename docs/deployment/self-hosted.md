@@ -46,7 +46,7 @@ made under the same name.
 | --- | --- |
 | `viewer` | Read, and ask questions in Chat |
 | `operator` | Also request scans, investigations and reviews |
-| `admin` | Also approve or reject |
+| `admin` | Also approve or reject, and request [attack tests](../attack-test.md) |
 
 To revoke tokens, change `JWT_SECRET` in `deploy/.env` and run the install
 script again. This signs everyone out. For a larger team, use an identity
@@ -63,6 +63,7 @@ subscription ID, `aws:<account id>` or `gcp:<project id>`.
 | Scan stays queued | `docker compose -f deploy/compose.yml logs worker` |
 | Scan fails | The identity's secret, tenant and `Reader` role |
 | "Not authorized for that account" | `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS`, `OPENSHIELD_AUTHORIZED_ACCOUNTS` |
+| `FAIL` during install | The message names the setting or role to correct |
 | "This result is incomplete" | The identity's read permissions |
 
 To add a model, notifications, a chat bot or MCP servers, see
