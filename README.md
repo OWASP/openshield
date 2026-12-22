@@ -149,16 +149,19 @@ recording shows the standalone CLI help and scan options.
 
 ![OpenShield terminal session showing the CLI help and scan options](docs/assets/demo/cli-help.gif)
 
-Install the standalone Azure scanner with Python 3.11 or later once the
-v0.4.0 package is published:
+The standalone CLI in this checkout supports Azure, AWS, Contabo and Google
+Cloud. Install it from a reviewed checkout with Python 3.11 or later.
 
 ```sh
-python -m pip install owasp-openshield==0.4.0
+python -m pip install .
 openshield --version
+openshield scan --help
+openshield scopes --help
 ```
 
 The dashboard, API, AI agent, and MCP server use separate repository deployments.
-See the [CLI guide](docs/cli.md) for Azure authentication and exit codes.
+See the [CLI guide](docs/cli.md) for provider authentication, coverage, exit codes
+and the distinction between inventory and assessed resources.
 
 ## Live Demo
 
@@ -209,7 +212,7 @@ openshield/
 ├── playbooks/             # Remediation playbooks
 │   ├── arm/               # Reserved for future ARM templates
 │   ├── terraform/         # Reserved for future Terraform fixes
-│   └── cli/               # Azure CLI scripts
+│   └── cli/               # Azure scripts and shared cloud playbook
 ├── api/                   # Flask REST API
 │   ├── routes/
 │   └── models/
