@@ -81,6 +81,7 @@ export function liveTask(scan) {
     description: provider + ({ Azure: ' subscription assessment', AWS: ' account assessment', GCP: ' project assessment' }[provider] || ' collection'), goals: [],
     total: scan.status === 'completed' ? scan.total_findings : null,
     completed: scan.completed_at, error: scan.error_message,
+    attack: scan.attack_report || null,
     failedRules: scan.compliance_mapping_snapshot?._scan_rule_outcomes?.failed_rule_ids || [],
   };
 }
@@ -91,7 +92,7 @@ const runStates = {
 const issues = { open: 'Open issue', closed: 'Verified fixed', none: 'No issue found', unknown: 'Not determined' };
 
 export function liveRun(row) {
-  const container = row.resource_id.split('/').at(-1);
+  const container = row.resource_id.split(/[/:]/).at(-1);
   const waiting = row.status === 'completed' && Boolean(row.current_proposal_id) && !row.action_status;
   return {
     id: String(row.run_id), name: 'Investigate ' + container, started: row.created_at,
@@ -111,10 +112,12 @@ export const isFixRequest = text => /^((yes|ok|okay|please) ){0,2}(fix it|fix th
 const codes = {
   ...rules,
   account_not_authorized: 'This deployment is no longer authorized for the account.',
+  account_not_listed: 'Add this account to OPENSHIELD_AUTHORIZED_ACCOUNTS on the server before testing it.',
+  scan_in_progress: 'A scan without an attack test is already running for this account. Wait until it finishes.',
   already_private: 'The container was already private, so nothing was written.',
   apply_disabled: 'This deployment is not configured to change cloud settings.',
-  confirmed_after_uncertain_write: 'Azure did not confirm the change, but reading it back showed it was made.',
-  inconclusive: 'Azure did not report a recognised access level.',
+  confirmed_after_uncertain_write: 'The provider did not confirm the change, but reading it back showed it was made.',
+  inconclusive: 'The provider did not report a recognised access level.',
   internal_error: 'The step failed on the server. See the worker log.',
   model_call_limit: 'The model used all its calls without an answer. The checks are complete.',
   model_no_answer: 'The model returned no answer. The checks are complete.',
@@ -122,15 +125,15 @@ const codes = {
   model_unavailable: 'The model could not be reached. The checks are complete.',
   no_model_selected: 'No model was selected.',
   not_allowed: 'This operation is not on the list of changes OpenShield may apply.',
-  not_found: 'Azure reports that this container or account does not exist.',
+  not_found: 'This container, bucket or account does not exist.',
   nothing_to_change: 'The check found nothing to fix.',
   outcome_unknown: 'The change may have been made. It could not be read back. Check again before doing anything else.',
-  permission_denied: 'Azure refused access. Give the OpenShield identity the required role on this storage account, then try again.',
+  permission_denied: 'The provider refused access. Give the OpenShield identity the required role, then try again.',
   proposal_expired: 'The proposal expired before it was applied. Collect the evidence again.',
   proposal_mismatch: 'The stored proposal does not match what was approved.',
-  provider_rejected: 'Azure rejected the change.',
-  provider_unavailable: 'Azure did not respond after repeated attempts. Try again later.',
-  rate_limited: 'Azure limited the request rate. Try again later.',
+  provider_rejected: 'The provider rejected the change.',
+  provider_unavailable: 'The provider did not respond after repeated attempts. Try again later.',
+  rate_limited: 'The provider limited the request rate. Try again later.',
   retry_limit: 'The step used all its attempts.',
   still_public: 'A fresh check still shows anonymous access. The issue stays open.',
   target_changed: 'The container changed after the proposal was made, so nothing was written. Collect the evidence again.',

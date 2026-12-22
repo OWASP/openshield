@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { LuArchive, LuArrowLeft, LuArrowUpDown, LuPause, LuPencil, LuPin, LuPlay, LuPlus, LuSearch, LuSettings2, LuTags } from 'react-icons/lu';
 import { api } from '../utils/api';
-import { formatDate, matches, taskLink, unique } from './catalog';
+import { findingLink, formatDate, matches, taskLink, unique } from './catalog';
 import { pollScan } from '../utils/scanPolling';
 import { errorText, isActive, liveFinding, liveTask } from './live';
 import { useWorkspace } from './workspace';
@@ -30,6 +30,7 @@ export function NewTask({ close }) {
   const [account, setAccount] = useState((preview ? scope || initial?.id : scanTarget(initial)) || '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [attack, setAttack] = useState(false);
   const requestKey = useRef(null);
   const navigate = useNavigate();
   function applyTemplate(value) {
@@ -49,8 +50,9 @@ export function NewTask({ close }) {
       try {
         // Resending the same account reuses its key, so a lost response cannot start a second scan.
         const target = account.trim();
-        if (requestKey.current?.target !== target) requestKey.current = { target, value: crypto.randomUUID() };
-        const result = await api.triggerScan(target, { headers: { 'Idempotency-Key': requestKey.current.value } });
+        const wanted = target + (attack ? ' attack' : '');
+        if (requestKey.current?.wanted !== wanted) requestKey.current = { wanted, value: crypto.randomUUID() };
+        const result = await api.triggerScan(target, { attackTest: attack, headers: { 'Idempotency-Key': requestKey.current.value } });
         notify('Scan requested · ' + result.scan_id);
         if (scope && scope !== (target.includes(':') ? target : 'azure:' + target).toLowerCase()) setScope('');
         refresh();
@@ -115,6 +117,11 @@ export function NewTask({ close }) {
         <Field label="Account" value={account} onChange={e => setAccount(e.target.value)} disabled={busy}
           list="scan-accounts" autoComplete="off" hint="An Azure subscription ID, aws:123456789012 or gcp:my-project. Leave blank to use the deployment default." />
         <datalist id="scan-accounts">{scannable.map(a => <option key={a.id} value={scanTarget(a)} />)}</datalist>
+        {data.session?.role === 'admin' && <>
+          <label className="os-check"><input type="checkbox" checked={attack} disabled={busy} onChange={e => setAttack(e.target.checked)} />
+            Attack test: I am authorized to test this account</label>
+          {attack && <p className="os-info">Tries from the internet to reach what the scan finds exposed. It opens connections and asks for file lists without signing in. It does not log in, open files or change anything.</p>}
+        </>}
       </>}
       {error && <p role="alert" className="tone-error">{error}</p>}
       <FormActions close={close} submit={preview ? 'Create task' : busy ? 'Requesting…' : 'Request scan'} disabled={busy || (preview && (!name.trim() || !account))} />
@@ -303,15 +310,17 @@ function ScanDetail() {
   if (scope && task.account !== scope) return <>{back}<OtherScope show={() => setScope('')} /></>;
   const findings = !preview && result?.id === id && result.rows ? result.rows : data.findings.filter(f => f.scanId === id);
   const events = data.activity.filter(event => event.task === id);
+  const attackResult = !preview && finished && task.attack;
   const evidence = preview || finished;
   const resources = preview ? data.assets.filter(a => a.account === task.account && (task.rules?.length ? task.rules.includes(a.category) : task.category === a.category))
     : [...new Map(findings.map(f => [f.resourceId, { id: f.resourceId, name: f.resourceName, category: f.category, resourceGroup: f.resourceGroup }])).values()];
   const report = ['# ' + task.name, task.description, ...task.goals.map(g => (g.done ? '[x] ' : '[ ] ') + g.text),
+    ...(attackResult ? attackText(attackResult) : []),
     ...findings.map(f => '## ' + f.severity + ' · ' + f.ruleName + '\n' + f.resourceName + '\n' + f.remediation)].join('\n\n');
   return <div className="os-stack">
     {back}
     <PageTitle title={task.name} description={task.account}><Badge>{task.status}</Badge><TaskControls task={task} detail /></PageTitle>
-    <Tabs options={['Overview', 'Sessions', 'Findings', 'Scope', 'Report', 'Reverify']} label="Task details" value={tab}
+    <Tabs options={['Overview', ...(attackResult ? ['Attack test'] : []), 'Sessions', 'Findings', 'Scope', 'Report', 'Reverify']} label="Task details" value={tab}
       onChange={value => setParams({ id, tab: value })} />
     {!preview && result?.id === id && result.error && <p role="alert">{result.error}</p>}
     {!preview && isActive(task) && <p className="os-info" role="status">{task.status === 'Queued'
@@ -334,6 +343,7 @@ function ScanDetail() {
       </Card>
       {preview && <Goals task={task} />}
     </>}
+    {tab === 'Attack test' && attackResult && <AttackResult report={attackResult} findings={findings} />}
     {tab === 'Sessions' && <Table rows={events} columns={[[ 'Time', e => formatDate(e.time)], ['Type', 'type'], ['Event', 'message']]} empty="No session events for this task." />}
     {tab === 'Findings' && (evidence ? <FindingTable rows={findings} grouped /> : <Empty>Findings appear after the scan completes.</Empty>)}
     {tab === 'Scope' && <Table rows={resources} columns={[[ 'Resource', 'name'], ['Resource group', 'resourceGroup'], ['Category', 'category']]} />}
@@ -344,6 +354,39 @@ function ScanDetail() {
       {!preview && <p>Run a new scan from Tasks to collect updated evidence.</p>}
     </Card>}
   </div>;
+}
+
+const outcomes = { open: ['Reached', 'critical'], closed: ['Not reached', 'success'], not_tested: ['Not tested', 'medium'] };
+
+const attackText = report => report.routes.map(route => '## ATTACK ROUTE · ' + route.severity + ' · ' + route.title + '\n'
+  + route.steps.map((step, index) => index + 1 + '. ' + step).join('\n') + '\n' + route.note + '\nCause: ' + route.cause + '\nFix: ' + route.fix);
+
+function AttackResult({ report, findings }) {
+  const link = row => {
+    const finding = findings.find(item => item.ruleId === row.rule_id && item.resourceId === row.resource_id);
+    return finding ? <Link className="os-link" to={findingLink(finding.id)}>{row.rule_name || 'Open the finding to fix it'}</Link> : row.rule_name || row.cause;
+  };
+  return <>
+    {report.routes.map(route => <Card key={route.title + route.steps[1]} title={route.title} className="os-stack" actions={<Badge>{route.severity}</Badge>}>
+      <ol className="os-list">{route.steps.map(step => <li key={step}>{step}</li>)}</ol>
+      <p>{route.note}</p>
+      <Facts items={[['Cause', route.cause], ['Fix', route.fix]]} />
+      <div>{link(route)}</div>
+    </Card>)}
+    {!report.routes.length && <p className="os-info" role="status">No attack route was confirmed. This covers only the tests listed below.</p>}
+    <Card title="Tests">
+      <Table label="Attack tests" rows={report.tests.map((row, index) => ({ ...row, id: index }))} empty="The scan found nothing that this test covers." columns={[
+        ['Result', row => <Badge tone={outcomes[row.outcome][1]}>{outcomes[row.outcome][0]}</Badge>],
+        ['Asset', row => row.asset || row.resource_name], ['Target', row => row.target || 'None'], ['Finding', link], ['Detail', 'detail'],
+      ]} />
+    </Card>
+    <Card title="Possible backdoors">
+      <p>Access that an intruder could use to come back. Confirm that each one is yours.</p>
+      <Table label="Possible backdoors" rows={report.persistence.map((row, index) => ({ ...row, id: index }))} empty="The scan reported none of the access it checks for." columns={[
+        ['Severity', row => <Badge>{row.severity}</Badge>], ['Resource', 'resource_name'], ['Finding', link], ['What to do', 'detail'],
+      ]} />
+    </Card>
+  </>;
 }
 
 function SettingRow({ finding }) {

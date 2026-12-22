@@ -183,7 +183,7 @@ export function Chat() {
         {!thread && <div className="os-empty">
           <LuBot size={36} />
           <h2>Start a conversation with {agent}</h2>
-          <p>{preview ? 'Explore sample findings and task summaries.' : 'Ask about ' + (assessed ? 'Azure ' + assessed.name : 'your Azure posture') + '. Each question runs independently.'}</p>
+          <p>{preview ? 'Explore sample findings and task summaries.' : 'Ask about ' + (assessed ? assessed.provider + ' ' + assessed.name : 'your cloud accounts') + '. Each question runs independently.'}</p>
           <Button onClick={() => { setText('Summarise critical findings'); input.current.focus(); }}>Summarise critical findings</Button>
         </div>}
         {thread?.messages.map((message, i) => <div key={i} className={'os-message' + (message.role === 'user' ? ' mine' : '')}>

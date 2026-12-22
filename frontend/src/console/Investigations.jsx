@@ -10,14 +10,15 @@ import { OtherScope } from './Findings';
 
 const containers = '/blobServices/default/containers/';
 const storageAccount = /^\/subscriptions\/[^/]+\/resourceGroups\/[^/]+\/providers\/Microsoft\.Storage\/storageAccounts\/[^/]+/i;
+const bucketId = /^(arn:aws[a-z-]*:s3:::|\/\/storage\.googleapis\.com\/)([^/]+)$/;
 const canOperate = session => ['operator', 'admin'].includes(session?.role);
 
 export function InvestigateButton({ finding }) {
   const { data, preview } = useWorkspace();
   const [open, setOpen] = useState(false);
-  if (preview || !canOperate(data.session) || !storageAccount.test(finding.resourceId || '')) return null;
+  if (preview || !canOperate(data.session) || !(storageAccount.test(finding.resourceId || '') || bucketId.test(finding.resourceId || ''))) return null;
   return <>
-    <Button icon={LuSearch} onClick={() => setOpen(true)}>Investigate container</Button>
+    <Button icon={LuSearch} onClick={() => setOpen(true)}>{bucketId.test(finding.resourceId) ? 'Investigate bucket' : 'Investigate container'}</Button>
     {open && <NewInvestigation finding={finding} close={() => setOpen(false)} />}
   </>;
 }
@@ -25,6 +26,7 @@ export function InvestigateButton({ finding }) {
 export function NewInvestigation({ close, finding }) {
   const { data, notify, refresh, scope, setScope } = useWorkspace();
   const [account] = useState(storageAccount.exec(finding?.resourceId || '')?.[0] || '');
+  const bucket = bucketId.exec(finding?.resourceId || '')?.[2];
   const [profiles, setProfiles] = useState([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -41,7 +43,8 @@ export function NewInvestigation({ close, finding }) {
     if (busy) return;
     const form = new FormData(event.currentTarget);
     const body = {
-      resource_id: form.get('account').trim().replace(/\/$/, '') + containers + form.get('container').trim(),
+      ...(bucket ? { account: finding.account, resource_id: finding.resourceId }
+        : { resource_id: form.get('account').trim().replace(/\/$/, '') + containers + form.get('container').trim() }),
       goal: form.get('goal').trim(), model_profile: form.get('profile') || null,
       limits: { minutes: Number(form.get('minutes')), attempts: Number(form.get('attempts')), model_calls: Number(form.get('model_calls')) },
       ...(finding ? { finding_id: Number(finding.id) } : {}),
@@ -63,16 +66,16 @@ export function NewInvestigation({ close, finding }) {
       setBusy(false);
     }
   }
-  return <Modal title="Investigate a blob container" close={close}>
+  return <Modal title={bucket ? 'Investigate a bucket' : 'Investigate a blob container'} close={close}>
     <form onSubmit={submit}>
-      <p>Reads one Azure container and its storage account to check anonymous access. Nothing is changed.</p>
+      <p>{bucket ? 'Reads the settings of ' + bucket + ' to check public access.' : 'Reads one Azure container and its storage account to check anonymous access.'} Nothing is changed.</p>
       {data.worker?.available === false && <p className="os-info" role="status">No worker is available. The run stays queued until one starts.</p>}
-      <Field label="Storage account resource ID" name="account" required maxLength={400} defaultValue={account} autoComplete="off"
+      {!bucket && <><Field label="Storage account resource ID" name="account" required maxLength={400} defaultValue={account} autoComplete="off"
         hint="In the Azure portal: storage account, Overview, JSON View." />
       <Field label="Container name" name="container" required maxLength={63} autoComplete="off"
-        defaultValue={finding?.resourceId?.split(/\/containers\//i)[1] || ''} />
+        defaultValue={finding?.resourceId?.split(/\/containers\//i)[1] || ''} /></>}
       <Field label="Goal"><textarea name="goal" required maxLength={1000}
-        defaultValue="Check whether this container allows anonymous access and propose a fix." /></Field>
+        defaultValue={'Check whether this ' + (bucket ? 'bucket' : 'container') + ' allows anonymous access and propose a fix.'} /></Field>
       <Field label="Model analysis" hint={profiles.length ? 'The checks and proposal never depend on a model.' : 'No model profile is configured on the server.'}>
         <select name="profile"><option value="">None, checks only</option>
           {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} · {profile.model}</option>)}</select>
@@ -94,8 +97,10 @@ export function List({ title, items }) {
 
 export function ProposalFacts({ proposal }) {
   const { content } = proposal;
+  const { target } = content;
   return <Facts items={[
-    ['Container', content.target.container], ['Storage account', content.target.account], ['Resource group', content.target.group],
+    ...(target.provider === 'azure' ? [['Container', target.container], ['Storage account', target.account], ['Resource group', target.group]]
+      : [['Bucket', target.container], ['Account', target.account]]),
     ['Observed anonymous access', content.observed.public_access], ['Proposed anonymous access', 'None (private)'],
     ['Version', proposal.version], ['Expires', formatDate(proposal.expires_at)],
   ]} />;
@@ -147,7 +152,7 @@ function Proposal({ proposal, run, reload }) {
       {ownRequest && <p>You requested this investigation, so another admin must approve the change. You can still reject it.</p>}
       <Field label="Decision note" hint="Required. Stored with the decision.">
         <textarea value={note} maxLength={2000} onChange={event => setNote(event.target.value)} /></Field>
-      <p>Approving changes the live container <strong>{content.target.container}</strong>. The worker checks that it has not changed first.</p>
+      <p>Approving changes the live {content.target.provider === 'azure' ? 'container' : 'bucket'} <strong>{content.target.container}</strong>. The worker checks that it has not changed first.</p>
       <div className="os-row">
         <Button disabled={!!busy || !note.trim()} onClick={() => decide('rejected')}>{busy === 'rejected' ? 'Recording…' : 'Reject'}</Button>
         <Button primary disabled={!!busy || !note.trim() || ownRequest || proposal.expired || !run.apply_available} onClick={() => decide('approved')}>

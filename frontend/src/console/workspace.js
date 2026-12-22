@@ -127,7 +127,11 @@ export function useConsoleData(preview) {
       await server.queue;
       const { writes } = server;
       options.revision = server.revision;
-      const results = await Promise.all(sources.map(request));
+      // Without a session, one refused request answers for all of them.
+      const first = signedIn ? null : await request(sources[0]);
+      const refused = first?.failure?.status === 401;
+      const results = refused ? sources.map(source => ({ ...first, ...source }))
+        : await Promise.all(sources.map((source, index) => (index === 0 && first) || request(source)));
       if (controller.signal.aborted) return;
       const time = new Date().toISOString();
       const done = results.filter(result => !result.failure);
@@ -146,7 +150,7 @@ export function useConsoleData(preview) {
       const blocked = denied || expired;
       if (expired) api.clearToken();
 
-      const traffic = results.map(({ path, failure, duration }) => ({
+      const traffic = (refused ? [first] : results).map(({ path, failure, duration }) => ({
         id: crypto.randomUUID(), time, method: 'GET', path, duration, account: scope,
         code: failure ? failure.status || 'Offline' : 200, status: failure ? 'Failed' : 'Success',
       }));

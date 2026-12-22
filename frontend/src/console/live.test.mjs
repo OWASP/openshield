@@ -12,6 +12,8 @@ assert.equal(live.liveTask({ ...scan, status: 'failed' }).total, null, 'a failed
 assert.equal(live.liveTask({ ...scan, status: 'completed' }).total, 0, 'an empty scan reports zero');
 assert.equal(live.liveTask(scan).account, 'contabo:c-1');
 assert.deepEqual(live.liveTask(scan).failedRules, []);
+assert.equal(live.liveTask(scan).attack, null);
+assert.deepEqual(live.liveTask({ ...scan, attack_report: { routes: [] } }).attack, { routes: [] });
 const partial = { ...scan, provider: 'aws', compliance_mapping_snapshot: { _scan_rule_outcomes: { failed_rule_ids: ['AWS-S3-001'] } } };
 assert.deepEqual(live.liveTask(partial).failedRules, ['AWS-S3-001']);
 assert.equal(live.liveTask(partial).description, 'AWS account assessment');
