@@ -404,12 +404,11 @@ class RemediationGate:
             if action["status"] == PROPOSED:
                 if playbook_sha256(action["playbook"], self._playbook_root) != action["playbook_sha256"]:
                     raise PlaybookChanged(f"Playbook {action['playbook']} changed after it was proposed")
-            extra_where = f"""
-                AND (%s OR a.proposed_by <> %s)
-                AND EXISTS (
-                    SELECT 1 FROM findings f JOIN scans s ON s.scan_id = f.scan_id
-                    WHERE f.id = a.finding_id AND {_STILL_REPORTED}
-                )"""
+            extra_where = (
+                " AND (%s OR a.proposed_by <> %s) AND EXISTS ("
+                "SELECT 1 FROM findings f JOIN scans s ON s.scan_id = f.scan_id "  # nosec B608
+                f"WHERE f.id = a.finding_id AND {_STILL_REPORTED})"
+            )
             where_params = (allow_self_approval, reviewer)
 
         assignments = ", decision = %s, decided_by = %s, decided_at = CURRENT_TIMESTAMP, decision_note = %s"

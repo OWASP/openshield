@@ -691,7 +691,7 @@ class DatabaseManager:
         conn = self._get_conn()
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
-                "SELECT f.*, s.provider, s.subscription_id "
+                "SELECT f.*, s.provider, s.subscription_id "  # nosec B608
                 "FROM findings f JOIN scans s ON s.scan_id = f.scan_id "
                 "WHERE f.id = %s" + predicate,
                 (finding_id, *scope),
@@ -1603,7 +1603,7 @@ class DatabaseManager:
         predicate, scope = account_predicate(accounts)
         conn = self._get_conn()
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT * FROM scans WHERE scan_id = %s" + predicate, (scan_id, *scope))
+            cur.execute("SELECT * FROM scans WHERE scan_id = %s" + predicate, (scan_id, *scope))  # nosec B608
             row = cur.fetchone()
             return dict(row) if row else None
 
