@@ -42,30 +42,48 @@ openshield scan --provider aws --profile client-audit --account-id 123456789012 
 openshield scan --provider aws --profile client-audit --region eu-west-1 --region us-east-1
 ```
 
-Use the AWS SDK credential chain or an approved profile. STS identifies the current account. `--account-id` verifies it before inventory. Scan each additional account with an appropriate profile. Scope discovery also calls [Organizations ListAccounts](https://docs.aws.amazon.com/organizations/latest/APIReference/API_ListAccounts.html). A denial leaves the caller's account visible with incomplete discovery. This permission is optional for a scan.
+Use the AWS SDK credential chain or a client-approved profile. STS identifies the active account. Pin the expected ID with `--account-id` to catch a wrong profile before inventory. Scope discovery also calls [Organizations ListAccounts](https://docs.aws.amazon.com/organizations/latest/APIReference/API_ListAccounts.html). A denial keeps the caller's account visible with incomplete discovery. The scan itself needs no Organizations access. Select a suitable profile and run a separate scan for each authorized account.
 
-The default scan enumerates all enabled regions. Repeating `--region` limits regional checks. IAM and general-purpose S3 bucket checks run once across the account even when regions are selected. Review `coverage.regions` and `coverage.excluded_regions`. [Resource Groups Tagging API](https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_GetResources.html) provides additional type counts for tagged or previously tagged resources. It cannot enumerate every untagged service.
+OpenShield reads IAM, general-purpose S3 buckets, Route 53 hosted zones and domains, and CloudFront once per account. Route 53 Domains uses its commercial `us-east-1` endpoint. Regional checks run in all enabled regions by default. Repeat `--region` to limit them. Check `coverage.regions` and `coverage.excluded_regions` in the report.
 
-The following API actions describe the current read surface. Scope each permission to the resources and regions that the client approves wherever the service allows it.
+Service APIs supply the configuration checks. The CLI also calls [Resource Explorer ListResources](https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListResources.html) with account and region filters and the existing default view. This can surface untagged resources. A restricted or stale view can omit assets. An unavailable view produces `RESOURCE_EXPLORER_UNAVAILABLE`. The CLI never creates a view or enables a service. [Resource Groups Tagging](https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_GetResources.html) adds currently or previously tagged resources. Additional ARNs are deduplicated and marked with `attributes.discovered_by`. They carry no assumed pass or fail decision. Native collection continues if either discovery API fails.
 
-| Area | API actions |
+#### AWS read permissions
+
+Restrict permissions to approved resources and regions wherever supported. Use a separate role for changes. The table identifies the reads performed by the CLI. In particular, [AWS authorizes ListResources with `resource-explorer-2:Search`](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsresourceexplorer.html). The `resource-explorer-2:Operation` condition can restrict that permission to `ListResources`.
+
+| Area | IAM actions |
 | --- | --- |
-| Scope and IAM | `sts:GetCallerIdentity`, `iam:GetAccountSummary`, `iam:ListUsers`, `iam:GetLoginProfile`, `iam:ListMFADevices`, `iam:ListAttachedUserPolicies`, optional `organizations:ListAccounts` |
-| Buckets | `s3:ListAllMyBuckets`, `s3:GetBucketPublicAccessBlock`, `s3:GetBucketPolicyStatus`, `s3:GetBucketAcl`, `s3:GetBucketVersioning` |
-| Compute and networking | `ec2:DescribeRegions`, `ec2:DescribeSecurityGroups`, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeVpcs`, `ec2:DescribeFlowLogs`, `tag:GetResources` |
-| Data and clusters | `rds:DescribeDBInstances`, `rds:DescribeDBClusters`, `eks:ListClusters`, `eks:DescribeCluster` |
-| Audit and keys | `cloudtrail:DescribeTrails`, `cloudtrail:GetTrailStatus`, `kms:ListKeys`, `kms:DescribeKey`, `kms:GetKeyRotationStatus`, `secretsmanager:ListSecrets` |
+| Scope and discovery | `sts:GetCallerIdentity`, optional `organizations:ListAccounts` for scope discovery, `ec2:DescribeRegions`, `resource-explorer-2:Search`, `tag:GetResources` |
+| Identity | `iam:GetAccountSummary`, `iam:ListRoles`, `iam:ListUsers`, `iam:GetLoginProfile`, `iam:ListMFADevices`, `iam:ListAttachedUserPolicies` |
+| S3 | `s3:ListAllMyBuckets`, `s3:GetBucketPublicAccessBlock`, `s3:GetBucketPolicyStatus`, `s3:GetBucketAcl`, `s3:GetBucketVersioning` |
+| Compute and management | `ec2:DescribeInstances`, `ec2:DescribeImages`, `ec2:DescribeLaunchTemplates`, `autoscaling:DescribeAutoScalingGroups`, `cloudformation:ListStacks`, `ssm:DescribeInstanceInformation`, `ssm:DescribeInstancePatchStates` |
+| Network | `ec2:DescribeSecurityGroups`, `ec2:DescribeVpcs`, `ec2:DescribeFlowLogs`, `ec2:DescribeAddresses`, `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces`, `ec2:DescribeRouteTables`, `ec2:DescribeInternetGateways`, `ec2:DescribeNatGateways`, `ec2:DescribeNetworkAcls`, `ec2:DescribeVpcEndpoints`, `ec2:DescribeVpcPeeringConnections` |
+| Load balancing, edge and DNS | `elasticloadbalancing:DescribeLoadBalancers`, `elasticloadbalancing:DescribeTargetGroups`, `elasticloadbalancing:DescribeTargetHealth`, `route53:ListHostedZones`, `route53domains:ListDomains`, `cloudfront:ListDistributions` |
+| Storage and recovery | `ec2:DescribeVolumes`, `ec2:DescribeSnapshots`, `elasticfilesystem:DescribeFileSystems`, `backup:ListBackupPlans`, `backup:ListBackupVaults`, `backup:ListProtectedResources` |
+| Data services | `rds:DescribeDBInstances`, `rds:DescribeDBClusters`, `redshift:DescribeClusters`, `elasticache:DescribeReplicationGroups`, `elasticache:DescribeCacheClusters`, `dynamodb:ListTables` |
+| Containers and applications | `eks:ListClusters`, `eks:DescribeCluster`, `ecs:ListClusters`, `ecs:ListServices`, `ecr:DescribeRepositories`, `lambda:ListFunctions`, `sqs:ListQueues`, `sns:ListTopics`, `apigateway:GET` on the `/restapis` and `/apis` collections |
+| Audit and keys | `cloudtrail:DescribeTrails`, `cloudtrail:GetTrailStatus`, `logs:DescribeLogGroups`, `kms:ListKeys`, `kms:DescribeKey`, `kms:GetKeyRotationStatus`, `secretsmanager:ListSecrets` |
 
 ### Contabo
 
 ```sh
 openshield scopes --provider contabo
-openshield scan --provider contabo --format json
+openshield scan --provider contabo --customer-id 12345 --format json
 ```
 
-Inject `CONTABO_ACCESS_TOKEN` through the runtime secret store. Alternatively provide `CONTABO_CLIENT_ID`, `CONTABO_CLIENT_SECRET`, `CONTABO_API_USER` and `CONTABO_API_PASSWORD` for the [Contabo API](https://api.contabo.com/) token exchange. Scope discovery reads the customer ID from visible users. A scan uses the authenticated customer and rejects inconsistent customer IDs. Permit list access for users, firewalls, compute instances, snapshots, object storage allocations, private networks, virtual IPs and DNS zones.
+Supply `CONTABO_ACCESS_TOKEN` through the runtime secret store. Alternatively set `CONTABO_CLIENT_ID`, `CONTABO_CLIENT_SECRET`, `CONTABO_API_USER` and `CONTABO_API_PASSWORD` for the [Contabo API](https://api.contabo.com/) token exchange. Scope discovery reads `GET /v1/me/accounts`. The visible user list can identify the active customer if account discovery is restricted. The CLI never switches customers. Use credentials for the target customer and `--customer-id` to reject a mismatch.
 
-[Contabo Object Storage](https://docs.contabo.com/docs/storage/object-storage/) uses separate S3 credentials. If storage allocations exist, supply `CONTABO_S3_CREDENTIALS` through a secret store as a JSON object in the form `{"<objectStorageId>":{"access_key_id":"<key>","secret_access_key":"<secret>"}}`. Each entry must correspond to the named allocation. Grant bucket listing, bucket ACL and versioning reads. The scanner uses a fixed set of Contabo storage endpoints and explicit keys. It never falls back to an AWS profile for Contabo. Missing keys produce `S3_CREDENTIALS_REQUIRED`. An unsupported endpoint or a denied read leaves a coverage gap.
+Grant read access to these Contabo API collections under `/v1`. The role must also be able to see the approved resources. Tag restrictions can hide resources even when a list request succeeds.
+
+| Area | Paths |
+| --- | --- |
+| Access | `users`, `roles`, `me/accounts` for discovery |
+| Compute and storage | `compute/instances`, `compute/instances/{instanceId}/snapshots` where supported, `compute/images?standardImage=false`, `object-storages` |
+| Network and DNS | `firewalls`, `private-networks`, `vips`, `domains`, `dns/zones`, `dns/zones/{zoneName}/records` |
+| Organization | `tags`, `tags/{tagId}/assignments` |
+
+[Contabo Object Storage](https://docs.contabo.com/docs/storage/object-storage/) requires separate S3 credentials. Supply `CONTABO_S3_CREDENTIALS` through a secret store as a JSON object of the form `{"<objectStorageId>":{"access_key_id":"<key>","secret_access_key":"<secret>"}}`. Use the credentials for each named allocation. Permit bucket listing and reads of ACLs, policy and versioning. The scanner uses explicit keys and a fixed list of Contabo endpoints. It never falls back to an AWS profile. Missing credentials produce `S3_CREDENTIALS_REQUIRED`. A truncated allocation list marks the bucket checks incomplete while keeping verified results.
 
 ### Google Cloud
 
@@ -87,11 +105,27 @@ For example, an inbound rule allowing TCP ports 20–25 from all IPv4 or IPv6 ad
 | Provider | Current checks and boundaries |
 | --- | --- |
 | Azure | Existing manifest, subscription rules and legacy playbook links. Resource Graph and SDK rules can see different sets of resources. |
-| AWS | Root MFA flag, console-user MFA, direct AdministratorAccess, bucket versioning, ACLs, policy and public blocks, security group SSH/RDP grants, VPC flow logs, EC2 metadata tokens, EBS/RDS encryption, RDS public instances and backup retention, EKS public endpoint ranges, eligible KMS key rotation, Secrets Manager rotation and active regional CloudTrail coverage. |
-| Contabo | Enabled-user TOTP, active firewall SSH/RDP grants, firewall assignment, instance snapshot presence, bucket ACLs and versioning. Private networks, virtual IPs and DNS zones are inventory only. |
+| AWS | 25 default checks. Root MFA and access keys, user MFA and direct administrator policies, wildcard trust grants, S3 public access controls and versioning, SSH/RDP grants, subnet public IPv4 defaults, flow logs, CloudFront HTTPS, domain locks, EC2 metadata tokens, reported patch counts, EBS snapshots, EBS/EFS/RDS/Redshift/ElastiCache encryption, public databases, RDS backups, cache TLS, ECR tag immutability, EKS endpoint ranges, KMS and secret rotation, CloudTrail logging. |
+| Contabo | 10 default checks. Enabled-user TOTP and explicit administrator grants, firewall SSH/RDP grants and assignment, snapshot presence, domain locks, bucket ACLs, unconditional public policy grants and versioning. |
 | Google Cloud | Direct public project bindings, active user-managed service account keys, VPC firewall SSH/RDP grants, instance IP forwarding, subnet flow logs, bucket versioning, uniform access and local public access prevention, Cloud SQL backups, public IPv4 and TLS, GKE legacy authorization and public IP endpoint ranges, KMS rotation and Secret Manager rotation notifications. Other visible asset types appear as inventory only. |
 
 These are configuration checks. A firewall grant alone cannot establish effective reachability. Review rule priority, attachments and guest firewalls. Bucket policy inheritance, centralized AWS root management, central flow logging and secret rotation handlers require context. A snapshot alone cannot prove recoverability. The CLI does not inspect guest operating systems, objects or secret values.
+
+### Server inventory and recovery evidence
+
+For AWS and Contabo, `coverage.resource_counts` counts inventory rows by type. `coverage.servers.discovered` counts servers returned by the primary compute API. `coverage.servers.with_findings` counts distinct servers affected by direct or linked findings. A server with no linked findings may still have unassessed components. Each server entry has `related_resource_ids`. A shared resource produces one finding per violated control with all associated servers in `metadata.related_server_ids`.
+
+- **AWS** links non-terminated EC2 instances to visible images, interfaces, Elastic IPs, security groups, VPCs, subnets, network ACLs, [explicit or main route tables](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-route-tables.html), gateways, Auto Scaling groups, Classic Load Balancers, instance-type target groups and their load balancers. Disk links include attached EBS volumes, owned snapshots and [AWS Backup protected resources](https://docs.aws.amazon.com/aws-backup/latest/devguide/API_ListProtectedResources.html) for instances or volumes. Missing expected attachments produce `ATTACHMENT_NOT_IN_INVENTORY`. The [last Systems Manager patch operation](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_InstancePatchState.html) supplies missing and failed patch counts for managed EC2 nodes. Review the operation time. The report distinguishes `reported`, `unknown` and `not_observed` patch evidence. The scanner never runs a patch command.
+- **Contabo** links visible instances to active [provider firewalls](https://docs.contabo.com/docs/network-services/firewall/), virtual IPs, private networks, custom images, tags and snapshots. Check product eligibility before acting on a firewall finding. Known dedicated products are excluded from that check. Known dedicated, Storage VPS and VDS or Max Performance VPS products are excluded from the snapshot check. Servers outside the instance API and guest settings require separate evidence.
+
+`BAK-008` looks for at least one completed AWS EBS snapshot per volume or an unexpired Contabo snapshot per eligible instance. Add `--max-snapshot-age-days 7` to either scan to select `BAK-009` with a seven-day limit. Choose the limit from the client's recovery policy. The check is inapplicable without a current snapshot. An invalid timestamp or denied read cannot earn a pass. [Contabo Auto Backup](https://docs.contabo.com/docs/servers-hosting/vps-auto-backup/) is a separate service. Snapshot presence and backup timestamps alone cannot establish whether restoration works.
+
+### Client validation
+
+1. Have the client select an approved account or customer and compare the reported resource counts with its console inventory for the same scope and time. Investigate missing regions, restricted views, tag filters and denied calls.
+2. Pick a known server in each environment. Match its attached disks and network controls to the resource IDs in the report. Confirm the last patch and recovery evidence where available.
+3. Inspect `coverage.gaps`, `coverage.unsupported`, `UNKNOWN` and `ERROR` alongside findings. A known SSH grant remains a finding even if a second permission is malformed. A port without enough evidence remains unknown.
+4. Preview remediation for a verified finding, have the client review the action, then rescan after any approved change. Keep reports in the client's approved storage.
 
 ## Output and exit status
 
@@ -112,7 +146,7 @@ The scanner never executes a playbook. Existing Azure findings still point to th
 python -m playbooks.cli.fix_cloud STOR-011 aws://123456789012/s3/bucket/example-bucket --profile client-audit
 ```
 
-Manual steps are required for changes such as access restrictions, MFA enrollment and data migration. For supported changes only, an authorized operator can run the reviewed command with `--apply` and a separate change identity. This can affect access, compatibility or cost. Confirm the account, project or customer, the exact target, a rollback plan and the change window first. The playbook can enable bucket versioning on AWS, Contabo and Google Cloud, set AWS bucket public access blocks, require EC2 metadata tokens, enable eligible AWS KMS rotation or request a Contabo snapshot. A successful request still requires a rescan and service verification.
+Manual steps are required for changes such as access restrictions, MFA enrollment and data migration. For supported changes only, an authorized operator can run the reviewed command with the full `--apply` flag and a separate change identity. Abbreviations are rejected. This can affect access, compatibility or cost. Confirm the account, project or customer, the exact target, a rollback plan and the change window first. The playbook can enable bucket versioning on AWS, Contabo and Google Cloud, set AWS bucket public access blocks, require EC2 metadata tokens, enable eligible AWS KMS rotation or request a Contabo snapshot. A successful request still requires a rescan and service verification.
 
 Keep secrets out of command arguments and the repository. Treat reports as sensitive because they include identifiers and configuration evidence. The scanner prints results locally and does not upload them to the hosted OpenShield API.
 

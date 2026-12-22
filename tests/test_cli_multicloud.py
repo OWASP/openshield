@@ -62,6 +62,13 @@ def test_provider_output(providers, capsys, provider, flags, expected) -> None:
         ["--provider", "aws", "--account-id", "wrong"],
         ["--provider", "aws", "--region", "unrelated"],
         ["--provider", "aws", "--profile", " "],
+        ["--provider", "aws", "--customer-id", "test"],
+        ["--provider", "contabo", "--customer-id", "../test"],
+        ["--provider", "contabo", "--max-snapshot-age-days", "0"],
+        ["--provider", "aws", "--max-snapshot-age-days", "-1"],
+        ["--provider", "aws", "--max-snapshot-age-days", "3.5"],
+        ["--provider", "gcp", "--max-snapshot-age-days", "7"],
+        ["--max-snapshot-age-days", "7"],
         ["--provider", "gcp", "--project-id", "../../unrelated"],
         ["--provider", "gcp", "--project-id", ""],
         ["--region", "us-east-1"],
@@ -78,6 +85,22 @@ def test_mixed_target_options_rejected_before_authentication(monkeypatch, capsys
 def test_invalid_id_is_not_echoed(capsys) -> None:
     assert cli.main(["scan", "--subscription-id", "private", "--format", "json"]) == 2
     assert "private" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("provider,flags", [("aws", []), ("contabo", ["--customer-id", "test"])])
+def test_snapshot_policy_is_opt_in(providers, capsys, provider, flags):
+    args = ["scan", "--provider", provider, "--format", "json", *flags]
+    assert cli.main(args) == 0
+    assert "BAK-009" not in json.loads(capsys.readouterr().out)["coverage"]["control_ids"]
+    assert cli.main([*args, "--max-snapshot-age-days", "7"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["coverage"]["max_snapshot_age_days"] == 7
+    assert "BAK-009" in report["coverage"]["control_ids"]
+
+
+def test_wrong_customer_stops_before_server_inventory(providers, capsys):
+    assert cli.main(["scan", "--provider", "contabo", "--customer-id", "other", "--format", "json"]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "scope_unavailable"
 
 
 def test_wrong_aws_account_stops_before_inventory(monkeypatch, capsys) -> None:

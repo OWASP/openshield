@@ -37,10 +37,20 @@ def _report(result: dict, output_format: str) -> None:
             f"  [{finding.get('severity', 'UNKNOWN')}] {finding.get('rule_id', 'UNKNOWN')}: "
             f"{finding.get('resource_id', finding.get('resource_name', 'unknown resource'))}"
         )
+        related = finding.get("metadata", {}).get("related_server_ids", []) if "coverage" in result else []
+        if related and related != [finding.get("resource_id")]:
+            print("    Related servers: " + ", ".join(related))
     print("Failed rules: " + (", ".join(result["failed_rule_ids"]) or "none"))
     if "coverage" in result:
         coverage = result["coverage"]
         print(f"Inventory entries: {len(result['inventory'])}")
+        if "servers" in coverage:
+            servers = coverage["servers"]
+            print(f"Servers: {servers['discovered']} discovered, {servers['with_findings']} with linked findings")
+            if servers.get("patch_evidence"):
+                print("Patch evidence: " + ", ".join(f"{k}={v}" for k, v in servers["patch_evidence"].items()))
+        if "max_snapshot_age_days" in coverage:
+            print(f"Snapshot age limit: {coverage['max_snapshot_age_days']} days")
         print(f"Selected controls: {len(coverage['control_ids'])}")
         print("Evaluations: " + ", ".join(f"{k}={v}" for k, v in coverage["evaluations"].items()))
         for key in ("regions", "excluded_regions"):
@@ -117,11 +127,13 @@ def _scan(args: argparse.Namespace) -> dict:
         client = aws.connect(args.profile)
         if args.account_id and args.account_id != client.account:
             raise ScopeUnavailable
-        return ScanEngine(inventory=client.inventory(args.region)).run_scan()
+        return ScanEngine(inventory=client.inventory(args.region, args.max_snapshot_age_days)).run_scan()
     if args.provider == "contabo":
         from scanner import contabo_client as contabo
 
-        return ScanEngine(inventory=contabo.connect().inventory()).run_scan()
+        return ScanEngine(
+            inventory=contabo.connect().inventory(args.customer_id, args.max_snapshot_age_days)
+        ).run_scan()
     if args.provider == "gcp":
         from scanner import gcp_client as gcp
 
@@ -142,8 +154,7 @@ def _scopes(args: argparse.Namespace) -> Iterator[str]:
         from scanner import contabo_client as contabo
 
         client = contabo.connect()
-        for user in client.records("users"):
-            yield contabo.resource_key(user["customerId"])
+        yield from client.customers()
     else:
         from azure.identity import DefaultAzureCredential
 
@@ -193,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
     scan = commands.add_parser("scan", help="Scan one cloud scope")
     _common_options(scan, required=False)
     scan.add_argument("--account-id", help="Require this AWS account ID before scanning")
+    scan.add_argument("--customer-id", help="Require this Contabo customer ID before scanning")
+    scan.add_argument("--max-snapshot-age-days", help="Check AWS EBS and Contabo snapshot freshness against this limit")
     scan.add_argument("--region", action="append", help="AWS region (repeatable, defaults to all enabled regions)")
     scan.add_argument("--project-id", help="Google Cloud project ID or number (defaults to the ADC project)")
     scan.add_argument(
@@ -211,6 +224,10 @@ def main(argv: list[str] | None = None) -> int:
             and args.provider != "gcp"
             or args.subscription_id is not None
             and args.provider not in (None, "azure")
+            or args.customer_id is not None
+            and args.provider != "contabo"
+            or args.max_snapshot_age_days is not None
+            and args.provider not in ("aws", "contabo")
         ):
             return _failure(args, "invalid_configuration", "Cloud target options must match --provider.")
         if args.provider in (None, "azure"):
@@ -224,6 +241,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
         if args.account_id is not None and not re.fullmatch(r"[0-9]{12}", args.account_id):
             return _failure(args, "invalid_configuration", "Provide a twelve-digit AWS account ID.")
+        if args.customer_id is not None and not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", args.customer_id):
+            return _failure(args, "invalid_configuration", "Provide a valid Contabo customer ID.")
+        if args.max_snapshot_age_days is not None:
+            if not re.fullmatch(r"[1-9][0-9]{0,5}", args.max_snapshot_age_days):
+                return _failure(args, "invalid_configuration", "Use a positive whole number of snapshot age days.")
+            args.max_snapshot_age_days = int(args.max_snapshot_age_days)
         if args.project_id is not None:
             from scanner.gcp_client import PROJECT_ID
 
