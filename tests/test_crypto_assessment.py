@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
@@ -1148,6 +1149,29 @@ def test_assessment_routes_require_verified_tenant(app_no_tenant_inject, auth_he
         assert response.status_code == 403, path
 
 
+def test_assessment_route_does_not_echo_internal_exception_details(client, auth_headers, monkeypatch):
+    secret_detail = "internal database password and stack details"
+    body = {"account_id": ACCOUNT, "assets": [{"asset_type": "tls_configuration"}]}
+
+    def forbidden(*_args):
+        raise PermissionError(secret_detail)
+
+    monkeypatch.setattr("api.routes.crypto.assess_request", forbidden)
+    forbidden_response = client.post("/api/crypto/assess", headers=auth_headers, json=body)
+    assert forbidden_response.status_code == 403
+    assert secret_detail not in forbidden_response.get_data(as_text=True)
+    assert forbidden_response.get_json()["error"] == "The requested tenant or account scope is not permitted"
+
+    def invalid(*_args):
+        raise CryptoValidationError(secret_detail)
+
+    monkeypatch.setattr("api.routes.crypto.assess_request", invalid)
+    invalid_response = client.post("/api/crypto/assess", headers=auth_headers, json=body)
+    assert invalid_response.status_code == 400
+    assert secret_detail not in invalid_response.get_data(as_text=True)
+    assert invalid_response.get_json()["error"] == "Invalid request parameters"
+
+
 def test_certificate_route_assesses_public_cert_and_rejects_private_key(client, auth_headers):
     _, _, pem = _make_cert()
     response = client.post(
@@ -1444,6 +1468,18 @@ def test_active_target_resolution_blocks_private_and_mixed_addresses():
         resolve_public_addresses("example.com", 443, resolver=lambda *args, **kwargs: [])
     with pytest.raises(ActiveScanTargetError):
         resolve_public_addresses("example.com", 443, resolver=lambda *args, **kwargs: [None])
+
+
+def test_active_tls_contexts_reject_legacy_protocol_versions():
+    from scanner.crypto.active import _tls_contexts
+
+    verified, unverified = _tls_contexts()
+    assert verified.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert unverified.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert verified.check_hostname is True
+    assert verified.verify_mode == ssl.CERT_REQUIRED
+    assert unverified.check_hostname is False
+    assert unverified.verify_mode == ssl.CERT_NONE
 
 
 def test_active_rate_limiter_is_per_key_sliding_window():

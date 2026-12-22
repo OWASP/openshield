@@ -203,7 +203,9 @@ def resolve_public_addresses(
 
 def _tls_contexts() -> Tuple[ssl.SSLContext, ssl.SSLContext]:
     verified = ssl.create_default_context()
+    verified.minimum_version = ssl.TLSVersion.TLSv1_2
     unverified = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    unverified.minimum_version = ssl.TLSVersion.TLSv1_2
     unverified.check_hostname = False
     unverified.verify_mode = ssl.CERT_NONE
     return verified, unverified

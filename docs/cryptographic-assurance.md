@@ -165,6 +165,10 @@ Response contracts are `contracts/crypto_assessment.v1.json` and
 - Peer certificate verification is attempted first. If verification fails, a
   second unverified handshake retrieves the public leaf certificate so the
   failure can be reported as `CRYPTO-TLS-004` rather than silently passing.
+- Both verified and fallback unverified contexts require TLS 1.2 or newer.
+  Endpoints that only support SSL, TLS 1.0 or TLS 1.1 fail closed instead of
+  being contacted with an insecure protocol; deprecated configured protocol
+  metadata remains detectable through the deterministic TLS rules.
 - Active results include limitations: only the negotiated handshake and leaf
   certificate are inspected; the full set of supported protocol versions or
   cipher suites is not enumerated.

@@ -73,8 +73,8 @@ def _error(message: str, status: int):
 def _tenant_or_403() -> Tuple[Optional[str], Any]:
     try:
         return resolve_tenant_id(), None
-    except PermissionError as exc:
-        return None, _error(str(exc), 403)
+    except PermissionError:
+        return None, _error("A valid tenant context is required", 403)
 
 
 def _validate_query(allowed: set[str]) -> Dict[str, str]:
@@ -301,10 +301,10 @@ def create_crypto_snapshot():
         db = _get_db()
         inserted = db.save_crypto_snapshot(snapshot.to_dict())
         return jsonify({"created": bool(inserted), "snapshot": snapshot.to_dict()}), (201 if inserted else 200)
-    except PermissionError as exc:
-        return _error(str(exc), 403)
-    except CryptoValidationError as exc:
-        return _error(str(exc), 400)
+    except PermissionError:
+        return _error("The requested tenant or account scope is not permitted", 403)
+    except CryptoValidationError:
+        return _error("The snapshot payload is invalid", 400)
     except ValidationError:
         return _error(VALIDATION_ERROR_MESSAGE, 400)
     except Exception as exc:
@@ -431,19 +431,21 @@ def _auth_assessment_request(handler) -> Any:
             return error
         body = require_json_object(request.get_json(silent=True))
         return jsonify(handler(body, tenant_id))
-    except PermissionError as exc:
-        return _error(str(exc), 403)
+    except PermissionError:
+        return _error("The requested tenant or account scope is not permitted", 403)
     except ActiveScanRateLimitError as exc:
-        response = jsonify({"error": str(exc), "retry_after_seconds": exc.retry_after})
+        response = jsonify(
+            {"error": "Active TLS assessment rate limit exceeded", "retry_after_seconds": exc.retry_after}
+        )
         response.status_code = 429
         response.headers["Retry-After"] = str(exc.retry_after)
         return response
-    except ActiveScanConnectionError as exc:
-        return _error(str(exc), 502)
+    except ActiveScanConnectionError:
+        return _error("The TLS endpoint could not be reached", 502)
     except ValidationError:
         return _error(VALIDATION_ERROR_MESSAGE, 400)
-    except CryptoValidationError as exc:
-        return _error(str(exc), 400)
+    except CryptoValidationError:
+        return _error(VALIDATION_ERROR_MESSAGE, 400)
     except Exception as exc:
         logger.error("Cryptographic assessment failed: %s", exc)
         return _error("Cryptographic assessment failed", 500)
@@ -557,8 +559,8 @@ def assess_crypto_inventory():
         return jsonify(result)
     except ValidationError:
         return _error(VALIDATION_ERROR_MESSAGE, 400)
-    except CryptoValidationError as exc:
-        return _error(str(exc), 400)
+    except CryptoValidationError:
+        return _error(VALIDATION_ERROR_MESSAGE, 400)
     except Exception as exc:
         logger.error("Failed to assess cryptographic inventory: %s", exc)
         return _error("Failed to assess cryptographic inventory", 500)
