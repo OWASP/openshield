@@ -29,11 +29,36 @@ The dashboard never embeds a token (see [authentication and containment](securit
 
 `POST /api/scans/trigger` also checks `subscription_id` against `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS`, a comma-separated allowlist. A valid `operator`/`admin` token can otherwise trigger a scan against *any* subscription_id — role alone doesn't say which subscription a caller is entitled to. Left unset, every subscription_id is accepted (matches historical behavior); the API logs a loud startup warning when it's unset. This is a single-tenant containment boundary, not a substitute for real per-tenant authorization — see issue #294 for the remaining tenant-ownership scope this is a stopgap for.
 
+### Account scope
+
+`api/access.py` decides which cloud accounts a request may use, from the
+verified token and server configuration only. It applies to lists, details,
+aggregates and writes. An account is written `<provider>:<account id>`; a bare
+ID means Azure.
+
+- The token claims `subscription_id` or `accounts` (a list of references) limit
+  the caller to those accounts. An empty list grants none.
+- `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` and `OPENSHIELD_AUTHORIZED_ACCOUNTS`
+  limit the deployment. They also apply to tokens without an account claim.
+- An OIDC token without an account claim is accepted only for the deployment's
+  own tenant. Otherwise it has no accounts.
+- `OPENSHIELD_PUBLIC_DEMO_ACCOUNTS` limits what anonymous demo readers see.
+- With none of these set, a `shared_secret` deployment is unrestricted.
+
+Read routes accept `?account=azure:<id>` or `?subscription_id=<id>`, not both.
+Naming an account outside the caller's scope returns `403`. A record in another
+account returns `404`.
+
+Without a selection, findings, resources, prioritization and drift use the
+latest completed scan of each visible account. Score and compliance describe
+one scan, the most recent.
+
 ## Input limits
 
 - Request bodies are limited to 2 MiB.
 - Scan and subscription identifiers use canonical UUID format.
-- Finding filters accept only `severity`, `category`, `rule_id`, and `scan_id`;
+- Finding filters accept only `severity`, `category`, `rule_id`, `scan_id`, and
+  the account selectors;
   unknown or repeated parameters return `400`.
 - AI routes accept a supported provider, an API key of at most 4,096 characters,
   an optional model identifier of at most 128 characters, questions of at most
@@ -731,6 +756,18 @@ Response `200`:
 - Rate limited to 20 requests/min per caller (`429` beyond that).
 
 ---
+
+## Workspace endpoints
+
+All of these require a token, including in public demo mode.
+
+| Route | Returns |
+|---|---|
+| `GET /api/accounts` | Visible accounts with provider, capabilities, latest status and error, last completed time, and the caller's role |
+| `GET /api/worker` | `available` and `last_seen_at` for the scan worker |
+| `GET /api/activity` | The latest 200 stored scan and review events |
+| `POST /api/findings/<id>/reviews`, `GET /api/reviews`, `GET /api/reviews/<id>`, `POST /api/reviews/<id>/decision` | See [Remediation Gate](remediation-gate.md) |
+| `POST /api/collections` | Stores one provider collection. `201` new, `200` repeated, `409` conflicting. See [Console integration](console-integration.md) |
 
 ## Deferred endpoints
 
