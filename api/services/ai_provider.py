@@ -23,7 +23,8 @@ PROVIDERS = ("anthropic", "groq", "gemini", "openai", "xai")
 
 # Providers that expose native tool-use. Azure OpenAI is the in-tenant default;
 # openai and anthropic let an operator bring their own GPT / Claude key.
-TOOL_PROVIDERS = ("azure_openai", "openai", "anthropic")
+# openai_compatible is a self-hosted server that speaks the same protocol.
+TOOL_PROVIDERS = ("azure_openai", "openai", "anthropic", "openai_compatible")
 
 DEFAULT_MODELS = {
     "anthropic": "claude-3-5-haiku-20241022",
@@ -159,6 +160,7 @@ def get_tool_completion(
     azure_endpoint: str = None,
     azure_deployment: str = None,
     api_version: str = "2024-10-21",
+    base_url: str = None,
 ) -> dict:
     """Run one native tool-use turn and return a normalized result.
 
@@ -173,8 +175,8 @@ def get_tool_completion(
     provider = provider.lower().strip()
     if provider not in TOOL_PROVIDERS:
         raise ValueError(f"Unsupported tool-use provider '{provider}'. Choose from: {', '.join(TOOL_PROVIDERS)}")
-    # azure_openai supports Managed Identity (empty api_key); all other providers require a key.
-    if provider != "azure_openai" and (not api_key or not api_key.strip()):
+    # azure_openai supports Managed Identity and a self-hosted server may have no key.
+    if provider not in ("azure_openai", "openai_compatible") and (not api_key or not api_key.strip()):
         raise ValueError("api_key is required and cannot be empty")
 
     with LLM_PROVIDER_LATENCY_SECONDS.labels(provider=provider).time():
@@ -182,6 +184,11 @@ def get_tool_completion(
             return _azure_openai_tools(api_key, system, messages, tools, azure_endpoint, azure_deployment, api_version)
         if provider == "openai":
             return _openai_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["openai"])
+        if provider == "openai_compatible":
+            if not base_url or not model:
+                raise ValueError("openai_compatible requires base_url and model")
+            url = f"{base_url.rstrip('/')}/chat/completions"
+            return _openai_tools(api_key, system, messages, tools, model, url=url, name="Self-hosted model")
         return _anthropic_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["anthropic"])
 
 
@@ -240,27 +247,32 @@ def _azure_openai_tools(api_key, system, messages, tools, endpoint, deployment, 
         raise RuntimeError(f"Azure OpenAI request failed: {exc}") from exc
 
 
-def _openai_tools(api_key, system, messages, tools, model):
+def _openai_tools(
+    api_key, system, messages, tools, model, *, url="https://api.openai.com/v1/chat/completions", name="OpenAI"
+):
     payload = _openai_style_payload(system, messages, tools)
     payload["model"] = model
     try:
         resp = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
+            url,
+            headers={
+                **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
+                "content-type": "application/json",
+            },
             json=payload,
             timeout=30,
         )
         if resp.status_code == 401:
-            raise ValueError("Invalid OpenAI API key")
+            raise ValueError(f"Invalid {name} API key")
         if resp.status_code == 429:
-            raise RuntimeError("OpenAI rate limit reached, try again later")
+            raise RuntimeError(f"{name} rate limit reached, try again later")
         resp.raise_for_status()
         return _normalize_openai_message(resp.json()["choices"][0]["message"])
     except (ValueError, RuntimeError):
         raise
     except requests.exceptions.RequestException as exc:
-        logger.error("OpenAI request failed: %s", exc)
-        raise RuntimeError(f"OpenAI request failed: {exc}") from exc
+        logger.error("%s request failed: %s", name, exc)
+        raise RuntimeError(f"{name} request failed: {exc}") from exc
 
 
 def _anthropic_tools(api_key, system, messages, tools, model):
