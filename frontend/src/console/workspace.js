@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../utils/api';
 import { emptyWorkspace, tools } from './catalog';
 import { accountsFrom, assessedAccount, errorText, isActive, snapshot, sources, withReview } from './live';
 import { createPreview } from './preview';
+import { changes, readConsole } from './sync';
 
 export const WorkspaceContext = createContext(null);
 export const useWorkspace = () => useContext(WorkspaceContext);
@@ -46,7 +47,8 @@ function liveView(data) {
     ...data,
     accounts: data.session ? data.accounts : accountsFrom(data),
     findings: data.findings.map(finding => withReview(finding, reviews.get(finding.id))),
-    activity: [...data.events, ...data.activity].sort((a, b) => Date.parse(b.time) - Date.parse(a.time)),
+    traffic: data.serverTraffic?.length ? data.serverTraffic : data.traffic,
+    activity: [...data.events, ...(data.edits || []), ...data.activity].sort((a, b) => Date.parse(b.time) - Date.parse(a.time)),
   };
 }
 
@@ -60,7 +62,14 @@ function scoped(data, account) {
 }
 
 export function useConsoleData(preview) {
-  const [data, setData] = useState(() => initialData(preview));
+  const [data, showData] = useState(() => initialData(preview));
+  // The newest state, readable outside a render so a change can be compared with what it replaced.
+  const latest = useRef(data);
+  const setData = useCallback(change => {
+    latest.current = typeof change === 'function' ? change(latest.current) : change;
+    showData(latest.current);
+  }, []);
+  const stored = useRef({ revision: '', versions: new Map(), queue: Promise.resolve(), writes: 0, session: 0 });
   const [scope, chooseScope] = useState(() => savedScope(preview));
   const [sessionId, setSessionId] = useState(0);
   const [updated, setUpdated] = useState({});
@@ -104,6 +113,7 @@ export function useConsoleData(preview) {
   useEffect(() => {
     if (preview) return;
     const controller = new AbortController();
+    const server = stored.current;
     const options = { signal: controller.signal, timeoutMs: 12000, account: scope };
     let timer;
     async function request(source) {
@@ -113,6 +123,9 @@ export function useConsoleData(preview) {
     }
     async function load() {
       const signedIn = Boolean(api.getToken());
+      await server.queue;
+      const { writes } = server;
+      options.revision = server.revision;
       const results = await Promise.all(sources.map(request));
       if (controller.signal.aborted) return;
       const time = new Date().toISOString();
@@ -140,10 +153,20 @@ export function useConsoleData(preview) {
       const events = failed.length
         ? failed.map(({ label, failure }) => log(label + ' refresh failed. ' + errorText(failure), 'Error'))
         : [log('Workspace refreshed', 'Info')];
+      const consoleResult = done.find(result => result.key === 'console');
+      let saved = {};
+      // A change made while this request was running is newer than its answer.
+      if (consoleResult && !blocked && writes === server.writes) {
+        const { state, versions } = readConsole(consoleResult.value);
+        saved = state;
+        if (versions) server.versions = versions;
+        server.revision = consoleResult.value.revision;
+      }
+      if (blocked) server.revision = '';
       setData(previous => {
         const current = blocked ? initialData(false) : previous;
         return {
-          ...current, ...(blocked ? {} : Object.assign({}, ...done.map(({ key, value }) => snapshot(key, value)))),
+          ...current, ...(blocked ? {} : Object.assign({}, ...done.map(({ key, value }) => snapshot(key, value)), saved)),
           activity: [...events, ...current.activity].slice(0, 500),
           traffic: current.settings.capture ? [...traffic, ...current.traffic].slice(0, 500) : current.traffic,
         };
@@ -175,7 +198,7 @@ export function useConsoleData(preview) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [preview, interval, refreshId, scope, setScope]);
+  }, [preview, interval, refreshId, scope, setScope, setData]);
 
   function refresh() {
     if (preview) {
@@ -189,6 +212,8 @@ export function useConsoleData(preview) {
 
   function changeSession(token) {
     api.setToken(token);
+    // Changes queued for the previous session must not be sent as the new one.
+    stored.current = { revision: '', versions: new Map(), queue: Promise.resolve(), writes: 0, session: stored.current.session + 1 };
     if (!token) setScope('');
     setData(initialData(false));
     setUpdated({});
@@ -198,16 +223,40 @@ export function useConsoleData(preview) {
     refresh();
   }
 
+  function persist(list) {
+    const server = stored.current;
+    if (!list.length) return;
+    server.writes += 1;
+    server.queue = server.queue.then(async () => {
+      for (const { collection, id, item, preferences, settings: patch } of list) {
+        if (stored.current !== server) return;
+        const key = collection + '/' + id;
+        if (preferences) await api.saveConsolePreferences(preferences);
+        else if (patch) await api.saveConsoleSettings(patch);
+        else if (item) server.versions.set(key, await api.saveConsoleItem(collection, id, item, server.versions.get(key) || 0));
+        else {
+          await api.deleteConsoleItem(collection, id, server.versions.get(key) || 0);
+          server.versions.delete(key);
+        }
+      }
+    }).catch(failure => {
+      if (stored.current !== server) return;
+      // Show what is stored, not the change that was refused.
+      server.revision = '';
+      setNotice('Not saved. ' + errorText(failure));
+      setRefreshId(value => value + 1);
+    });
+  }
+
   function update(change, message, task) {
     const event = message && {
       id: crypto.randomUUID(), time: new Date().toISOString(), type: 'Console', level: 'Info',
       account: task?.account || scope, task: task?.id, message,
     };
-    setData(current => {
-      const next = change(current);
-      if (!event) return next;
-      return { ...next, activity: [event, ...next.activity].slice(0, 500) };
-    });
+    const before = latest.current;
+    const next = change(before);
+    setData(event ? { ...next, activity: [event, ...next.activity].slice(0, 500) } : next);
+    if (!preview && api.getToken()) persist(changes(before, next));
     if (message) setNotice(message);
   }
 

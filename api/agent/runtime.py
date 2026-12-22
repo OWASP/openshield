@@ -1,0 +1,168 @@
+"""Run a saved agent: its prompt, model, tools, skills and limits.
+
+Every caller comes through here, so a tool that is switched off or not assigned
+to an agent cannot be called from Chat, a schedule or the chat bot.
+"""
+
+import time
+from typing import Any, Callable, Dict, List
+
+from api.agent.agent import TOOL_SCHEMAS, run_agent
+from api.models.workspace import WorkspaceStore
+from api.services import interception
+from api.services.model_pool import ModelPool, NoModel
+from openshield.accounts import AZURE, account_ref
+
+MAX_TURNS = 20
+# Which kind of action each tool is, for interception rules.
+_ACTIONS = {
+    "scan_subscription": "Inventory",
+    "get_findings": "Inventory",
+    "get_attack_paths": "Inventory",
+    "get_compliance_posture": "Compliance",
+    "explain_finding": "Reporting",
+    "suggest_remediation": "Remediation",
+}
+_INPUT_LIMIT = 500
+
+
+class AgentUnavailable(Exception):
+    """``code`` is part of the API: ``unknown_agent`` or ``agent_disabled``."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _bound(rows: List[dict], agent_id: str) -> List[dict]:
+    return [row for row in rows if row.get("enabled", True) and agent_id in row.get("bindings", [])]
+
+
+def _instructions(agent: dict, skills: List[dict]) -> str:
+    parts = [f"Your role is {agent['name']}.", agent.get("prompt", ""), agent.get("instructions", "")]
+    if skills:
+        listed = "\n".join(f"- {row['name']}: {row.get('description', '')}" for row in skills)
+        parts.append(f"Call use_skill to read one of these skills when it fits the question:\n{listed}")
+    if agent.get("wrap"):
+        parts.append(f"For your final answer: {agent['wrap']}")
+    return "\n\n".join(part for part in parts if part.strip())
+
+
+def _skill_tool(skills: List[dict], used: List[str]) -> Dict[str, tuple]:
+    if not skills:
+        return {}
+    by_name = {row["name"]: row for row in skills}
+
+    def read(args: dict) -> Any:
+        skill = by_name.get(args.get("name"))
+        if skill is None:
+            return {"error": "unknown_skill"}
+        used.append(skill["id"])
+        # An administrator wrote this text, so it may guide the agent.
+        return f"Skill instructions for {skill['name']}:\n{skill.get('body') or skill.get('description', '')}"
+
+    schema = {
+        "type": "function",
+        "function": {
+            "name": "use_skill",
+            "description": "Read the instructions of one skill.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "enum": sorted(by_name)}},
+                "required": ["name"],
+            },
+        },
+    }
+    return {"use_skill": (schema, read)}
+
+
+def ask(
+    store: WorkspaceStore,
+    db: Any,
+    question: str,
+    *,
+    agent_id: str,
+    subscription_id: str,
+    tenant_id: str,
+    role: str,
+    actor: str,
+    session: str,
+    fallback: dict,
+    admit: Callable[[str, int], bool],
+    max_seconds: int,
+) -> dict:
+    """Answer ``question`` as the saved agent ``agent_id``.
+
+    ``fallback`` holds the provider arguments of the server's own model, used
+    when no saved profile is active and usable.
+    """
+    items = store.items(collections=["agents", "tools", "skills", "profiles", "policies", "exclusions"])
+    settings = store.settings()
+    agent = next((row for row in items["agents"] if row["id"] == agent_id), None)
+    if agent is None:
+        raise AgentUnavailable("unknown_agent")
+    if agent.get("disabled"):
+        raise AgentUnavailable("agent_disabled")
+
+    account = account_ref(AZURE, subscription_id)
+    entry = {"session": session, "agent": agent["name"]}
+    enabled = {row["name"] for row in _bound(items["tools"], agent_id) if row["kind"] == "System"}
+    skills = _bound(items.get("skills", []), agent_id)
+    used: List[str] = []
+
+    def on_call(name: str, args: dict, duration: int, worked: bool) -> None:
+        call = {"tool": name, "input": str(args)[:_INPUT_LIMIT], "duration": duration}
+        if name == "use_skill" and worked:
+            call["skill"] = used[-1]
+        store.record("call", actor, {**entry, **call, "status": "Success" if worked else "Failed"}, account)
+
+    def refuse(name: str, args: dict) -> str:
+        action = _ACTIONS.get(name)
+        if action is None or name not in settings.get("scopeTools", _ACTIONS):
+            return ""
+        finding = args.get("finding_id")
+        row = db.get_finding_by_id(finding, accounts=[account]) if type(finding) is int else None
+        resource_id = (row or {}).get("resource_id") or f"/subscriptions/{subscription_id}"
+        try:
+            interception.check(items, action, interception.resource(resource_id, AZURE, subscription_id))
+        except interception.Blocked as blocked:
+            return blocked.code
+        return ""
+
+    def on_model(result: dict) -> None:
+        if settings["recording"]:
+            store.record("model", actor, {**entry, **result}, account)
+
+    deadline = time.monotonic() + min(agent["timeout"], max_seconds)
+    try:
+        pool = ModelPool(
+            items.get("profiles", []),
+            settings,
+            pinned=agent.get("profile", "default"),
+            deadline=deadline,
+            admit=admit,
+            record=on_model,
+            turn=int(time.time()),
+        )
+    except NoModel:
+        pool = None
+        if not fallback:
+            raise
+
+    return run_agent(
+        question=question,
+        subscription_id=subscription_id,
+        tenant_id=tenant_id,
+        db_conn=db,
+        **(fallback or {"provider": "", "api_key": ""}),
+        max_iterations=min(agent["turns"], MAX_TURNS),
+        user_role=role,
+        complete=pool.complete if pool else None,
+        tools=[schema for schema in TOOL_SCHEMAS if schema["function"]["name"] in enabled],
+        instructions=_instructions(agent, skills),
+        extra_tools=_skill_tool(skills, used),
+        refuse=refuse,
+        on_call=on_call,
+        deadline=deadline,
+        max_transcript=pool.context_characters if pool else None,
+    )

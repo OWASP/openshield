@@ -76,7 +76,7 @@ export function Chat() {
   const scroll = useRef(null);
   const input = useRef(null);
   const thread = data.conversations.find(c => c.id === selected);
-  const roles = preview ? data.agents.map(item => item.name) : ['Main'];
+  const roles = data.agents.length ? data.agents.filter(item => !item.disabled).map(item => item.name) : ['Main'];
   const records = [...data.tasks.map(t => t.name), ...data.findings.map(f => f.ruleName + ' (' + f.resourceName + ')')];
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
@@ -127,7 +127,9 @@ export function Chat() {
       result = fixing ? await fix(question, thread?.messages.findLast(m => m.proposals)?.proposals || [], scope, { signal: controller.signal })
         : preview ? sampleReply(question, data) : await apiFetch('/agent/query', {
         method: 'POST', signal: controller.signal, timeoutMs: 90000,
-        body: JSON.stringify({ question, subscription_id: assessed?.accountId }),
+        body: JSON.stringify({
+          question, subscription_id: assessed?.accountId, session: id, agent: data.agents.find(item => item.name === agent)?.id,
+        }),
       });
       if (controller.signal.aborted) return;
     } catch (err) {
@@ -146,14 +148,15 @@ export function Chat() {
     }));
     const recording = {
       id: crypto.randomUUID(), session: id, account: scope, time, agent, duration, status: result ? 'Success' : 'Failed',
-      model: fixing ? 'None' : preview ? 'Sample summary' : 'Server default',
+      model: 'Sample summary',
     };
     const reply = { role: 'assistant', text: result?.answer || (fixing ? 'The change was not confirmed.' : 'The question failed.'), names,
       confidence: result?.confidence, proposals: result?.proposals, link: result?.link };
-    if (fixing) refresh();
+    // The server records tool and model calls. Read them back instead of guessing.
+    if (!preview) refresh();
     update(current => ({
-      ...current, calls: [...calls, ...current.calls],
-      recordings: current.settings.recording ? [recording, ...current.recordings] : current.recordings,
+      ...current, calls: preview ? [...calls, ...current.calls] : current.calls,
+      recordings: preview && current.settings.recording ? [recording, ...current.recordings] : current.recordings,
       conversations: current.conversations.map(c => c.id === id ? { ...c, messages: [...c.messages, reply] } : c),
     }));
   }
@@ -207,7 +210,7 @@ export function Chat() {
           }} />
         <div className="os-between">
           <Button icon={LuAtSign} aria-label="Reference records" onClick={() => setReferences(true)} />
-          <small>{preview ? 'Sample summaries' : 'Server model'} · Tab history only</small>
+          <small>{preview ? 'Sample summaries · Tab history only' : 'Server model · Private history'}</small>
           {busy ? <Button icon={LuSquare} onClick={() => { request.current?.abort(); setError('Stopped waiting for an answer.'); }}>Stop</Button>
             : <Button icon={LuSend} primary type="submit" disabled={!text.trim() || unsupported}>Send</Button>}
         </div>

@@ -487,6 +487,16 @@ export const api = {
   getWorker:   async (options = {}) => apiFetch('/worker', options),
   getActivity: async (options = {}) => (await apiFetch('/activity', options)).events,
 
+  // ── Console workspace ──────────────────────────────────────────────────────
+  getConsole: async ({ revision, ...options } = {}) =>
+    apiFetch('/console' + (revision ? '?revision=' + encodeURIComponent(revision) : ''), options),
+  saveConsoleItem: async (collection, id, item, version) => (await apiFetch(
+    '/console/' + collection + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify({ item, version }) })).version,
+  deleteConsoleItem: async (collection, id, version) =>
+    apiFetch('/console/' + collection + '/' + encodeURIComponent(id) + '?version=' + version, { method: 'DELETE' }),
+  saveConsolePreferences: async patch => apiFetch('/console-preferences', { method: 'PATCH', body: JSON.stringify(patch) }),
+  saveConsoleSettings: async patch => apiFetch('/console-settings', { method: 'PATCH', body: JSON.stringify(patch) }),
+
   // ── Finding reviews ────────────────────────────────────────────────────────
   getReviews: async (filters = {}, options = {}) => {
     const params = new URLSearchParams(Object.entries(filters).filter(([, v]) => v != null && v !== ''));

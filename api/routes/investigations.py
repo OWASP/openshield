@@ -21,8 +21,10 @@ from api.access import (
 )
 from api.models.finding import DatabaseManager
 from api.models.investigation import InvestigationStore, Refused
+from api.models.workspace import WorkspaceStore
+from api.rate_limit import _check_and_record
 from api.routes.reviews import ALLOW_SELF_APPROVAL_ENV
-from api.services import model_profiles
+from api.services import interception, model_profiles
 from api.validation import (
     VALIDATION_ERROR_MESSAGE,
     ValidationError,
@@ -33,7 +35,7 @@ from api.validation import (
     require_json_object,
     uuid_string,
 )
-from openshield.accounts import AZURE
+from openshield.accounts import AZURE, account_ref
 from scanner.container_connector import apply_enabled, parse_container_id
 
 investigations_bp = Blueprint("investigations", __name__)
@@ -83,6 +85,8 @@ def _handled(view):
             return forbidden_account()
         except Refused as refusal:
             return jsonify({"error": _REFUSALS[refusal.code], "code": refusal.code}), 409
+        except interception.Blocked as blocked:
+            return jsonify({"error": str(blocked), "code": blocked.code}), 409
         except Exception:
             logger.exception("Investigation request failed: %s", request.path)
             return jsonify({"error": "The investigation service could not complete this request"}), 500
@@ -236,6 +240,16 @@ def control_investigation(run_id, command):
 def _decide(store: InvestigationStore, proposal: dict, decision: str, note: str, sha256: str):
     if decision == "approved" and not proposal["decision"] and not apply_enabled():
         raise Refused("apply_disabled")
+    if decision == "approved" and not proposal["decision"]:
+        interception.approve_change(
+            WorkspaceStore(g.db),
+            interception.resource(proposal["resource_id"], proposal["provider"], proposal["subscription_id"]),
+            proposal["content"],
+            actor=g.user["sub"],
+            account=account_ref(proposal["provider"], proposal["subscription_id"]),
+            admit=lambda profile, limit: _check_and_record(f"model:{profile}", limit, 60),
+            writes=True,
+        )
     outcome = store.decide(
         str(proposal["proposal_id"]),
         g.user["sub"],

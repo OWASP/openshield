@@ -51,6 +51,9 @@ _WRITE_ROLES = WRITE_ROLES
 
 # POST paths that read-only roles (viewer) may also call
 _READ_ACCESSIBLE_POSTS = frozenset({"/api/agent/query"})
+# Writes that only ever touch the caller's own preferences and chat history.
+_OWN_DATA_PATH = "/api/console-preferences"
+_OWN_DATA_PREFIX = "/api/console/conversations/"
 
 # Generous enough for legitimate manual or automated readiness checks from
 # one source, but bounded well under the default pool size
@@ -255,6 +258,8 @@ def create_app() -> Flask:
             request.method not in ("GET", "HEAD")
             and role not in _WRITE_ROLES
             and request.path not in _READ_ACCESSIBLE_POSTS
+            and request.path != _OWN_DATA_PATH
+            and not request.path.startswith(_OWN_DATA_PREFIX)
         ):
             return jsonify(
                 {
@@ -273,6 +278,7 @@ def create_app() -> Flask:
     from api.routes.assurance import assurance_bp
     from api.routes.attack_graph import attack_graph_bp
     from api.routes.cbom import cbom_bp
+    from api.routes.console import console_bp
     from api.routes.collections import collections_bp
     from api.routes.compliance import compliance_bp
     from api.routes.drift import drift_bp
@@ -293,6 +299,7 @@ def create_app() -> Flask:
     app.register_blueprint(cbom_bp)
     app.register_blueprint(collections_bp)
     app.register_blueprint(compliance_bp)
+    app.register_blueprint(console_bp)
     app.register_blueprint(drift_bp)
     app.register_blueprint(findings_bp)
     app.register_blueprint(investigations_bp)

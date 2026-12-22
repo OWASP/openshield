@@ -1,0 +1,154 @@
+"""Console workspace routes: saved configuration, private chats and records."""
+
+import logging
+from functools import wraps
+
+from flask import Blueprint, g, jsonify, request
+
+from api.access import allowed_accounts, require_principal
+from api.models.finding import DatabaseManager
+from api.models.workspace import Conflict, WorkspaceStore
+from api.services.workspace_schema import (
+    BUILT_IN,
+    FIXED_SETTINGS,
+    ITEM_ID,
+    PERSONAL_SETTINGS,
+    SCHEMAS,
+    SHARED_SETTINGS,
+    WRITE_ROLES,
+    clean_item,
+)
+from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError, reject_unknown_fields, require_json_object
+
+console_bp = Blueprint("console", __name__)
+logger = logging.getLogger(__name__)
+
+_ADMIN = ("admin",)
+_CONFLICTS = {
+    "changed": "Someone else changed this entry. Reload to see the current version",
+    "storage_full": "The workspace storage limit was reached",
+    "not_provided": "This deployment does not provide that option",
+}
+
+
+def _store() -> WorkspaceStore:
+    if "db" not in g:
+        g.db = DatabaseManager()
+        g.db.connect()
+    return WorkspaceStore(g.db)
+
+
+def _handled(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        try:
+            return view(*args, **kwargs)
+        except ValidationError:
+            return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
+        except Conflict as conflict:
+            return jsonify({"error": _CONFLICTS[conflict.code], "code": conflict.code}), 409
+        except Exception:
+            logger.exception("Workspace request failed: %s", request.path)
+            return jsonify({"error": "The workspace service could not complete this request"}), 500
+
+    return wrapped
+
+
+def _refuse_role():
+    return jsonify({"error": "This role cannot perform this action"}), 403
+
+
+def _version(value) -> int:
+    if type(value) is not int or value < 0:
+        raise ValidationError("version is invalid")
+    return value
+
+
+def _target(collection: str, item_id: str) -> None:
+    if collection not in SCHEMAS or not ITEM_ID.fullmatch(item_id):
+        raise ValidationError("entry is invalid")
+
+
+@console_bp.get("/api/console")
+@require_principal()
+@_handled
+def read_console():
+    """Everything the console pages show. Send ``revision`` to skip unchanged items."""
+    store, owner = _store(), g.user["sub"]
+    revision = store.revision(owner)
+    scope = allowed_accounts()
+    body = {
+        "revision": revision,
+        "records": {
+            "calls": store.records("call", scope),
+            "recordings": store.records("model", scope),
+            "deliveries": store.records("delivery", scope),
+            "traffic": store.records("traffic", scope) if g.user["role"] == "admin" else [],
+            "changes": store.records("change", None) if g.user["role"] == "admin" else [],
+        },
+    }
+    if request.args.get("revision") != revision:
+        items = store.items(owner)
+        items.pop("settings", None)
+        body |= {"items": {name: items.get(name, []) for name in SCHEMAS}, "settings": store.settings(owner)}
+    return jsonify(body)
+
+
+@console_bp.put("/api/console/<collection>/<item_id>")
+@require_principal()
+@_handled
+def save_item(collection: str, item_id: str):
+    _target(collection, item_id)
+    if g.user["role"] not in WRITE_ROLES.get(collection, _ADMIN):
+        return _refuse_role()
+    body = require_json_object(request.get_json(silent=True))
+    reject_unknown_fields(body, {"item", "version"})
+    item = clean_item(collection, item_id, body.get("item"))
+    version = _store().save(collection, item_id, item, _version(body.get("version")), g.user["sub"])
+    return jsonify({"version": version})
+
+
+@console_bp.delete("/api/console/<collection>/<item_id>")
+@require_principal()
+@_handled
+def delete_item(collection: str, item_id: str):
+    _target(collection, item_id)
+    if g.user["role"] not in WRITE_ROLES.get(collection, _ADMIN):
+        return _refuse_role()
+    if item_id in BUILT_IN.get(collection, {}):
+        raise Conflict("not_provided")
+    try:
+        version = _version(int(request.args.get("version", "")))
+    except ValueError as exc:
+        raise ValidationError("version is invalid") from exc
+    _store().delete(collection, item_id, version, g.user["sub"])
+    return jsonify({"removed": True})
+
+
+def _patch(checks: dict) -> dict:
+    patch = require_json_object(request.get_json(silent=True))
+    reject_unknown_fields(patch, checks)
+    if not patch:
+        raise ValidationError("no settings were sent")
+    return {name: checks[name](value) for name, value in patch.items()}
+
+
+@console_bp.patch("/api/console-preferences")
+@require_principal()
+@_handled
+def change_preferences():
+    """Change the caller's own display preferences."""
+    _store().change_settings(_patch(PERSONAL_SETTINGS), g.user["sub"], personal=True)
+    return jsonify({"saved": True})
+
+
+@console_bp.patch("/api/console-settings")
+@require_principal(*_ADMIN)
+@_handled
+def change_settings():
+    """Change settings that apply to everyone."""
+    patch = _patch(SHARED_SETTINGS)
+    if any(patch.get(name, fixed) != fixed for name, fixed in FIXED_SETTINGS.items()):
+        raise Conflict("not_provided")
+    _store().change_settings(patch, g.user["sub"], personal=False)
+    return jsonify({"saved": True})

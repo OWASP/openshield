@@ -20,6 +20,9 @@ from api.models.remediation import (
     SelfApproval,
     StaleFinding,
 )
+from api.models.workspace import WorkspaceStore
+from api.rate_limit import _check_and_record
+from api.services import interception
 from api.validation import (
     VALIDATION_ERROR_MESSAGE,
     ValidationError,
@@ -30,12 +33,14 @@ from api.validation import (
     require_json_object,
     uuid_string,
 )
+from openshield.accounts import account_ref
 
 reviews_bp = Blueprint("reviews", __name__)
 logger = logging.getLogger(__name__)
 
 ALLOW_SELF_APPROVAL_ENV = "OPENSHIELD_ALLOW_SELF_APPROVAL"
 _MAX_NOTE = 2000
+_REVIEW_EVIDENCE = ("rule_name", "severity", "resource_id", "playbook", "request_note")
 _STATUSES = (
     "PROPOSED",
     "APPROVED",
@@ -68,6 +73,10 @@ def _review(gate: RemediationGate, action_id: str) -> dict | None:
     return rows[0] if rows else None
 
 
+def _target(row: dict) -> dict:
+    return interception.resource(row["resource_id"], row["provider"], row["subscription_id"])
+
+
 @reviews_bp.post("/api/findings/<int:finding_id>/reviews")
 @require_principal("operator", "admin")
 def submit_review(finding_id):
@@ -88,6 +97,7 @@ def submit_review(finding_id):
             return _conflict("no_playbook", "This finding has no remediation playbook to review")
         if not gate.is_reported(finding_id):
             return _conflict("stale_finding", "The latest completed scan no longer reports this finding")
+        interception.check_change(WorkspaceStore(db), _target(finding))
         action, outcome = gate.propose(finding_id, g.user["sub"], note)
         review = _review(gate, str(action["action_id"]))
         return jsonify({"review": review, "outcome": outcome}), 201 if outcome == "created" else 200
@@ -95,6 +105,8 @@ def submit_review(finding_id):
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except PlaybookUnavailable:
         return _conflict("no_playbook", "The remediation playbook file is not available")
+    except interception.Blocked as blocked:
+        return _conflict(blocked.code, str(blocked))
     except Exception as exc:
         logger.error("Failed to submit review for finding %s: %s", finding_id, exc)
         return jsonify({"error": "Failed to submit the review"}), 500
@@ -155,9 +167,20 @@ def decide_review(action_id):
         decision = choice(body.get("decision"), "decision", ("approved", "rejected"), case="lower")
         note = bounded_string(body.get("note"), "note", maximum=_MAX_NOTE)
 
-        gate = RemediationGate(_get_db())
-        if not _review(gate, action_id):
+        db = _get_db()
+        gate = RemediationGate(db)
+        review = _review(gate, action_id)
+        if not review:
             return jsonify({"error": "Review not found"}), 404
+        if decision == "approved" and review["status"] == "PROPOSED":
+            interception.approve_change(
+                WorkspaceStore(db),
+                _target(review),
+                {name: review.get(name) for name in _REVIEW_EVIDENCE},
+                actor=g.user["sub"],
+                account=account_ref(review["provider"], review["subscription_id"]),
+                admit=lambda profile, limit: _check_and_record(f"model:{profile}", limit, 60),
+            )
         _, outcome = gate.decide(action_id, g.user["sub"], decision, note, allow_self_approval=_allow_self_approval())
         return jsonify({"review": _review(gate, action_id), "outcome": outcome})
     except ValidationError:
@@ -168,6 +191,8 @@ def decide_review(action_id):
         return _conflict("stale_finding", "The latest completed scan no longer reports this finding", "PROPOSED")
     except (PlaybookChanged, PlaybookUnavailable):
         return _conflict("playbook_changed", "The playbook changed after this review was submitted", "PROPOSED")
+    except interception.Blocked as blocked:
+        return _conflict(blocked.code, str(blocked), "PROPOSED")
     except InvalidTransition as exc:
         return _conflict("already_decided", "This review was already decided", exc.current)
     except Exception as exc:

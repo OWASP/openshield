@@ -4,7 +4,17 @@ const providers = { azure: 'Azure', contabo: 'Contabo' };
 const scanStates = { pending: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed' };
 const reviewStates = { PROPOSED: 'Pending', APPROVED: 'Approved', REJECTED: 'Rejected' };
 const findingStates = { Pending: 'Submitted', Approved: 'Accepted', Rejected: 'Rejected' };
+// Shared by refused requests and by changes the worker stopped.
+const rules = {
+  asset_blocked: 'An asset rule on the Asset Interception page blocks changes to this resource.',
+  model_review_blocked: 'The model review did not support this change. Reject it, or change the rule.',
+  model_review_unavailable: 'A rule requires a model review, and it could not be completed.',
+  policy_blocked: 'A rule on the Interception Rules page blocks this action.',
+  read_only: 'System settings limit this deployment to read-only assessment.',
+  region_unknown: 'A region rule applies, and OpenShield does not know the region of this resource.',
+};
 const conflicts = {
+  ...rules,
   already_decided: 'Another reviewer already decided this request. The recorded decision is shown.',
   self_approval: 'You submitted this request, so another reviewer must approve it.',
   stale_finding: 'The latest completed scan no longer reports this finding.',
@@ -12,6 +22,12 @@ const conflicts = {
   no_playbook: 'This finding has no remediation playbook to review.',
   ambiguous: 'More than one proposal is shown. Choose the one you mean.',
   apply_disabled: 'This deployment is not configured to change cloud settings.',
+  agent_disabled: 'This agent is disabled. Enable it on the Agent page or choose another.',
+  changed: 'Someone else changed this first. The current version is shown.',
+  model_not_configured: 'No model is configured. Add one on the LLM page and its credentials on the server.',
+  not_provided: 'This deployment does not provide that option, or always applies this protection.',
+  storage_full: 'The workspace storage limit was reached. Remove something first.',
+  unknown_agent: 'That agent no longer exists.',
   change_in_progress: 'An approved change is still in progress. Wait for it to finish.',
   none_displayed: 'None of the proposals shown can be approved any more.',
   not_available_in_this_state: 'The state changed, so this action is no longer available.',
@@ -31,6 +47,7 @@ export const sources = [
   { key: 'worker', label: 'Worker status', path: '/api/worker', read: options => api.getWorker({ ...options, account: '' }) },
   { key: 'reviews', label: 'Approvals', path: '/api/reviews', read: options => api.getReviews({}, options) },
   { key: 'investigations', label: 'Investigations', path: '/api/investigations', read: options => api.getInvestigations(options) },
+  { key: 'console', label: 'Workspace', path: '/api/console', read: options => api.getConsole({ ...options, account: '' }) },
   { key: 'activity', label: 'Activity', path: '/api/activity', read: options => api.getActivity(options) },
 ];
 
@@ -89,6 +106,7 @@ export const isFixRequest = text => /^((yes|ok|okay|please) ){0,2}(fix it|fix th
   .test(text.toLowerCase().replace(/[^\p{L}\p{N}_\s]/gu, ' ').trim().replace(/\s+/g, ' '));
 
 const codes = {
+  ...rules,
   account_not_authorized: 'This deployment is no longer authorized for the account.',
   already_private: 'The container was already private, so nothing was written.',
   apply_disabled: 'This deployment is not configured to change cloud settings.',

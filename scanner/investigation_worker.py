@@ -15,7 +15,8 @@ from api.access import deployment_accounts
 from api.agent.guardrails import wrap_untrusted
 from api.models.finding import DatabaseManager, LostLease
 from api.models.investigation import InvestigationStore, content_sha256
-from api.services import model_profiles
+from api.models.workspace import WorkspaceStore
+from api.services import interception, model_profiles
 from api.services.ai_guard import clean_text
 from openshield.accounts import account_ref
 from scanner.container_connector import (
@@ -235,6 +236,12 @@ def _apply(store: InvestigationStore, action: Dict[str, Any]) -> None:
         refusal = "apply_disabled"
     elif action["write_attempts"] >= MAX_WRITES:
         refusal = "write_limit"
+    else:
+        target = interception.resource(action["resource_id"], action["provider"], action["subscription_id"])
+        try:
+            interception.check_change(WorkspaceStore(store._db), target, writes=True)
+        except interception.Blocked as blocked:
+            refusal = blocked.code
     if refusal:
         store.save_action(
             action, "change_blocked", status="blocked", reason=refusal, evidence=before, delay_seconds=None
