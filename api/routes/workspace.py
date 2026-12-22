@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 WORKER_STALE_SECONDS = 60
 
 _CAPABILITIES = {
-    AZURE: ["scan", "findings", "compliance", "attack_paths"],
+    AZURE: ["scan", "findings", "compliance", "attack_paths", "investigate"],
     # Contabo results are pushed by the collector; this API cannot start one.
     "contabo": ["findings"],
 }

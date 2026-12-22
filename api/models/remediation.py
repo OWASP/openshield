@@ -678,7 +678,7 @@ class RemediationGate:
             return [dict(row) for row in cur.fetchall()]
 
     def list_activity(self, accounts: Optional[List[str]], limit: int = 200) -> List[Dict[str, Any]]:
-        """Return recorded scan and review events, newest first."""
+        """Return recorded scan, review and investigation events, newest first."""
         predicate, scope = account_predicate(accounts, "s")
         with self._db._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
@@ -686,27 +686,33 @@ class RemediationGate:
                 SELECT * FROM (
                     SELECT 'scan-requested-' || s.scan_id AS id, s.started_at AS time, 'Scan' AS type,
                            'requested' AS event, NULL AS actor, s.provider, s.subscription_id,
-                           s.scan_id::text AS scan_id, NULL::integer AS finding_id, NULL AS action_id
+                           s.scan_id::text AS scan_id, NULL::integer AS finding_id, NULL AS action_id, NULL AS run_id
                     FROM scans s WHERE TRUE{predicate}
                     UNION ALL
                     SELECT 'scan-' || s.status || '-' || s.scan_id,
                            COALESCE(s.completed_at, s.last_heartbeat_at, s.started_at), 'Scan',
-                           s.status, NULL, s.provider, s.subscription_id, s.scan_id::text, NULL, NULL
+                           s.status, NULL, s.provider, s.subscription_id, s.scan_id::text, NULL, NULL, NULL
                     FROM scans s WHERE s.status IN ('completed', 'failed'){predicate}
                     UNION ALL
                     SELECT 'review-' || log.audit_id, log.occurred_at, 'Review',
                            log.event, log.actor, s.provider, s.subscription_id, s.scan_id::text,
-                           a.finding_id, a.action_id::text
+                           a.finding_id, a.action_id::text, NULL
                     FROM remediation_audit_log log
                     JOIN remediation_actions a ON a.action_id = log.action_id
                     JOIN findings f ON f.id = a.finding_id
                     JOIN scans s ON s.scan_id = f.scan_id
                     WHERE TRUE{predicate}
+                    UNION ALL
+                    SELECT 'investigation-' || log.event_id, log.occurred_at, 'Investigation',
+                           log.event, log.actor, s.provider, s.subscription_id, NULL, NULL, NULL, s.run_id::text
+                    FROM investigation_events log
+                    JOIN investigations s ON s.run_id = log.run_id
+                    WHERE log.event NOT LIKE 'step%%'{predicate}
                 ) AS events
                 ORDER BY time DESC
                 LIMIT %s
                 """,  # nosec B608 - predicate is a fixed fragment
-                (*scope, *scope, *scope, limit),
+                (*scope, *scope, *scope, *scope, limit),
             )
             return [dict(row) for row in cur.fetchall()]
 
