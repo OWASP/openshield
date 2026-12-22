@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { LuArchive, LuArrowLeft, LuArrowUpDown, LuPause, LuPencil, LuPin, LuPlay, LuPlus, LuSettings2, LuTags } from 'react-icons/lu';
+import { LuArchive, LuArrowLeft, LuArrowUpDown, LuPause, LuPencil, LuPin, LuPlay, LuPlus, LuSearch, LuSettings2, LuTags } from 'react-icons/lu';
 import { api } from '../utils/api';
 import { formatDate, matches, taskLink, unique } from './catalog';
 import { pollScan } from '../utils/scanPolling';
 import { errorText, isActive, liveFinding, liveTask } from './live';
 import { useWorkspace } from './workspace';
 import { Badge, Button, Card, Copy, Empty, Facts, Field, FormActions, Modal, PageTitle, Refresh, Search, Select, Table, Tabs } from './ui';
+import { InvestigationDetail, NewInvestigation } from './Investigations';
 import { FindingTable, OtherScope, ReviewButton } from './Findings';
 
 const templates = {
@@ -165,7 +166,10 @@ export function Tasks() {
   const [sort, setSort] = useState('started');
   const [direction, setDirection] = useState(-1);
   const close = () => setModal('');
-  const filtered = data.tasks.filter(task => Boolean(task.archived) === (archive === 'Archived') &&
+  const canInvestigate = !preview && ['operator', 'admin'].includes(data.session?.role);
+  // Investigations are listed with scans. The sample workspace has none.
+  const all = [...(data.runs || []), ...data.tasks];
+  const filtered = all.filter(task => Boolean(task.archived) === (archive === 'Archived') &&
     matches(query, task.name, task.id, task.account, task.description) && (!status || status === task.status) &&
     (!category || category === task.category));
   function heading(key, text) {
@@ -178,33 +182,35 @@ export function Tasks() {
     direction * (sort === 'started' ? Date.parse(a.started) - Date.parse(b.started) :
       String(a[sort]).localeCompare(String(b[sort]), 'en', { numeric: true })));
   return <div className="os-stack">
-    <PageTitle title="Tasks" description={preview ? 'Assessments across cloud accounts' : 'Latest 100 cloud scans'}>
+    <PageTitle title="Tasks" description={preview ? 'Assessments across cloud accounts' : 'Latest cloud scans and investigations'}>
       {preview && <Button icon={LuSettings2} aria-label="Task concurrency settings" onClick={() => setModal('concurrency')} />}
       <Button icon={LuTags} aria-label="Task categories" onClick={() => setModal('category')} />
-      <Refresh /><Button icon={LuPlus} primary onClick={() => setModal('create')}>{preview ? 'New task' : 'New scan'}</Button>
+      <Refresh />{canInvestigate && <Button icon={LuSearch} onClick={() => setModal('investigate')}>New investigation</Button>}
+      <Button icon={LuPlus} primary onClick={() => setModal('create')}>{preview ? 'New task' : 'New scan'}</Button>
     </PageTitle>
     <div className="os-row">
       <Search value={query} onChange={setQuery} placeholder="Search tasks" />
-      <Select label="Status" value={status} all="All statuses" onChange={setStatus} options={unique(data.tasks, 'status')} />
-      <Select label="Category" value={category} all="All categories" onChange={setCategory} options={unique(data.tasks, 'category')} />
+      <Select label="Status" value={status} all="All statuses" onChange={setStatus} options={unique(all, 'status')} />
+      <Select label="Category" value={category} all="All categories" onChange={setCategory} options={unique(all, 'category')} />
       {preview && <Tabs label="Task list" options={['Active', 'Archived']} value={archive} onChange={setArchive} />}
     </div>
-    {!preview && data.worker?.available === false && data.tasks.some(isActive) && <WorkerNotice />}
+    {!preview && data.worker?.available === false && all.some(isActive) && <WorkerNotice />}
     {!known('scans') ? <Empty>{connection === 'Connecting' ? 'Loading scans…' : 'Scans are unavailable. Sign in or retry.'}</Empty> : <Table label="Tasks" rows={sorted}
-      empty={data.tasks.length ? 'No matching records.' : 'No scans yet. Request one to start.'} columns={[
+      empty={all.length ? 'No matching records.' : 'No scans yet. Request one to start.'} columns={[
       [heading('id', 'ID'), t => t.id.slice(0, 8)],
-      [heading('name', 'Task'), t => <Link className="os-truncate" to={taskLink(t.id)}>{t.pinned && '★ '}{t.name}</Link>],
-      ['Category', 'category'], [heading('status', 'Status'), t => <Badge>{t.status}</Badge>],
-      [preview ? 'Progress' : 'Findings', t => preview ? <div className="os-row">
-        <progress max="100" value={t.progress} />{t.progress}%</div> : t.total ?? 'N/A'],
+      [heading('name', 'Task'), t => <Link className="os-truncate" to={t.link || taskLink(t.id)}>{t.pinned && '★ '}{t.name}</Link>],
+      ['Category', 'category'], [heading('status', 'Status'), t => <Badge tone={t.tone}>{t.status}</Badge>],
+      [preview ? 'Progress' : 'Result', t => preview ? <div className="os-row">
+        <progress max="100" value={t.progress} />{t.progress}%</div> : typeof t.total === 'number' ? t.total + (t.total === 1 ? ' finding' : ' findings') : t.total ?? 'N/A'],
       [heading('started', 'Created at'), t => formatDate(t.started)],
-      ['Actions', t => <div className="os-row"><Link to={taskLink(t.id)} className="os-link">Details</Link><TaskControls task={t} /></div>],
+      ['Actions', t => <div className="os-row"><Link to={t.link || taskLink(t.id)} className="os-link">Details</Link><TaskControls task={t} /></div>],
     ]} />}
     {modal === 'create' && <NewTask close={close} />}
+    {modal === 'investigate' && <NewInvestigation close={close} />}
     {modal === 'category' && <Modal title="Task categories" close={close}><div className="os-choices">
-      {unique(data.tasks, 'category').map(c => <button key={c} onClick={() => { setCategory(c); close(); }}>{c}
-        <Badge>{data.tasks.filter(t => t.category === c).length}</Badge></button>)}
-      {!data.tasks.length && <Empty>No categories in this scope</Empty>}
+      {unique(all, 'category').map(c => <button key={c} onClick={() => { setCategory(c); close(); }}>{c}
+        <Badge>{all.filter(t => t.category === c).length}</Badge></button>)}
+      {!all.length && <Empty>No categories in this scope</Empty>}
     </div></Modal>}
     {modal === 'concurrency' && <Modal title="Task concurrency limit" close={close}>
       <form onSubmit={e => {
@@ -243,6 +249,11 @@ function Goals({ task }) {
 }
 
 export function TaskDetail() {
+  const [params] = useSearchParams();
+  return params.has('run') ? <InvestigationDetail /> : <ScanDetail />;
+}
+
+function ScanDetail() {
   const [params, setParams] = useSearchParams();
   const { data, preview, scope, setScope, sessionId, refresh } = useWorkspace();
   const requested = params.get('id');

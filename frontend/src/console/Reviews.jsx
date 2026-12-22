@@ -129,6 +129,8 @@ export function LiveApprovals() {
     && (!requester || row.requester === requester) && (!actor || row.actor === actor));
   return <div className="os-stack">
     <PageTitle title="Approval records" description="Review requests, decisions and their audit trail."><Refresh /></PageTitle>
+    {data.runs.some(run => run.waiting) && <div className="os-info"><p>Change proposals waiting for a decision</p>
+      {data.runs.filter(run => run.waiting).map(run => <Link key={run.id} className="os-link" to={run.link + '&tab=Proposal'}>{run.name}</Link>)}</div>}
     <div className="os-row">
       <Select label="Approval status" value={state} onChange={value => set('status', value)} options={['Pending', 'Approved', 'Rejected']} all="All statuses" />
       <Select label="Requested by" value={requester} onChange={setRequester} options={unique(data.approvals, 'requester')} all="All requesters" />

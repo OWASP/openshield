@@ -498,6 +498,28 @@ export const api = {
     ...options, method: 'POST', body: JSON.stringify({ decision, note }),
   }),
 
+  // ── Investigations and change proposals ────────────────────────────────────
+  getModelProfiles: async (options = {}) => (await apiFetch('/model-profiles', options)).profiles,
+  getInvestigations: async (options = {}) => (await apiFetch('/investigations', options)).investigations,
+  getInvestigation: async (id, options = {}) => apiFetch(`/investigations/${encodeURIComponent(id)}`, options),
+  createInvestigation: async (body, options = {}) => apiFetch('/investigations', {
+    ...options, method: 'POST', body: JSON.stringify(body),
+  }),
+  controlInvestigation: async (id, command, options = {}) => apiFetch(`/investigations/${encodeURIComponent(id)}/${command}`, {
+    ...options, method: 'POST', body: '{}',
+  }),
+  getOpenProposals: async (options = {}) => (await apiFetch('/proposals', options)).proposals,
+  // The hash ties the decision to the version that was on screen.
+  decideProposal: async (proposal, decision, note, options = {}) => apiFetch(`/proposals/${proposal.proposal_id}/decision`, {
+    ...options, method: 'POST', body: JSON.stringify({ decision, note, content_sha256: proposal.content_sha256 }),
+  }),
+  fixDisplayed: async (message, proposals, options = {}) => apiFetch('/proposals/fix', {
+    ...options, method: 'POST', body: JSON.stringify({
+      message, displayed: proposals.map(({ proposal_id, content_sha256 }) => ({ proposal_id, content_sha256 })),
+    }),
+  }),
+  checkProposal: async (id, options = {}) => apiFetch(`/proposals/${id}/check`, { ...options, method: 'POST', body: '{}' }),
+
   // ── In-memory bearer token helpers ─────────────────────────────────────────
   setToken,
   getToken,

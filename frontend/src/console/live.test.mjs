@@ -30,4 +30,21 @@ assert.equal(live.assessedAccount([account('d', null)], ''), null);
 
 assert.match(live.errorText({ status: 409, reason: 'self_approval' }), /another reviewer/);
 assert.match(live.errorText({ code: 'TIMEOUT' }), /did not answer/);
+
+const run = {
+  run_id: 'r1', resource_id: '/subscriptions/s/blobServices/default/containers/app-logs', provider: 'azure',
+  subscription_id: 'S', status: 'completed', issue: 'open', current_proposal_id: 'p1', steps_finished: 6, steps_total: 6,
+};
+assert.equal(live.liveRun(run).name, 'Investigate app-logs');
+assert.equal(live.liveRun(run).waiting, true);
+assert.equal(live.liveRun({ ...run, action_status: 'applied' }).outcome, 'Open issue', 'applied is not fixed');
+assert.equal(live.liveRun({ ...run, action_status: 'applied' }).waiting, false);
+assert.equal(live.liveRun({ ...run, issue: 'closed', action_status: 'verified' }).outcome, 'Verified fixed');
+assert.equal(live.liveRun({ ...run, status: 'running', steps_finished: 2 }).total, '2 of 6 steps');
+assert.match(live.actionText({ action_status: 'applied' })[1], /still open/);
+assert.match(live.actionText({ action_status: 'blocked', reason: 'outcome_unknown' })[1], /may have been made/);
+assert.equal(live.actionText({ expired: true, current: true })[0], 'Expired');
+
+for (const text of ['fix it', 'Fix it!', 'Yes, please fix it.', 'apply this fix', 'okay fix this please']) assert.ok(live.isFixRequest(text), text);
+for (const text of ['do not fix it', 'how do I fix it?', 'should we fix it', 'fix it tomorrow', 'fix', '']) assert.ok(!live.isFixRequest(text), text);
 console.log('live workspace mapping passed');

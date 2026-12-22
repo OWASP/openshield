@@ -9,6 +9,7 @@ import { SEVERITY_DEFINITIONS, severityRank } from '../utils/severity';
 import { countBySeverity } from '../utils/monitoring';
 import { exportRows, findingLink, formatDate, groupBy, matches, taskLink, unique } from './catalog';
 import { errorText, liveFinding, liveReview, mergeReviews, withReview } from './live';
+import { InvestigateButton } from './Investigations';
 import { LiveReviewButton } from './Reviews';
 import { useWorkspace } from './workspace';
 import { Badge, Button, Card, Copy, Empty, Facts, Modal, PageTitle, Search, Select, Table, Tabs } from './ui';
@@ -195,7 +196,7 @@ export function FindingDetail() {
   return <div className="os-page">
     {back}
     <PageTitle title={record.ruleName} description={record.resourceName}>
-      <Badge>{record.severity}</Badge><Badge>{record.status}</Badge><ReviewButton finding={record} />
+      <Badge>{record.severity}</Badge><Badge>{record.status}</Badge><InvestigateButton finding={record} /><ReviewButton finding={record} />
     </PageTitle>
     <Tabs label="Finding detail" options={['Overview', 'Evidence', 'Remediation', 'Verification', 'Report']} value={tab} onChange={setTab} />
     {tab === 'Overview' && <>

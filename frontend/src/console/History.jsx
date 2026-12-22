@@ -162,7 +162,7 @@ export function Logs() {
     (level === 'All' || row.level === level) && matches(query, row.type, row.message));
   return <div className="os-stack">
     <PageTitle title="System logs" description={preview ? 'Console activity and API refresh history'
-      : 'Stored scan and review events, with console activity from this tab'}>
+      : 'Stored scan, review and investigation events, with console activity from this tab'}>
       <Button icon={frozen ? LuPlay : LuPause} onClick={() => setFrozen(frozen ? null : data.activity)}>
         {frozen ? 'Resume' : 'Pause'}</Button>
       <Button onClick={() => setHidden(hidden.size ? new Set() : new Set(data.activity.map(row => row.id)))}>

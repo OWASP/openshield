@@ -10,6 +10,16 @@ const conflicts = {
   stale_finding: 'The latest completed scan no longer reports this finding.',
   playbook_changed: 'The playbook changed after submission. Reject this request and submit the finding again.',
   no_playbook: 'This finding has no remediation playbook to review.',
+  ambiguous: 'More than one proposal is shown. Choose the one you mean.',
+  apply_disabled: 'This deployment is not configured to change cloud settings.',
+  change_in_progress: 'An approved change is still in progress. Wait for it to finish.',
+  none_displayed: 'None of the proposals shown can be approved any more.',
+  not_available_in_this_state: 'The state changed, so this action is no longer available.',
+  not_understood: 'That message does not approve a change. Say “fix it” to approve the proposal shown.',
+  proposal_expired: 'This proposal expired. Collect the evidence again to get a new one.',
+  proposal_mismatch: 'The proposal differs from the one shown. Reload and review it again.',
+  proposal_replaced: 'A newer investigation result replaced this proposal.',
+  request_key_reused: 'This request was already used for a different investigation.',
 };
 
 // `label` is used in messages; `core` sources are readable without a session on a public demo.
@@ -20,6 +30,7 @@ export const sources = [
   { key: 'accounts', label: 'Accounts', path: '/api/accounts', read: options => api.getAccounts({ ...options, account: '' }) },
   { key: 'worker', label: 'Worker status', path: '/api/worker', read: options => api.getWorker({ ...options, account: '' }) },
   { key: 'reviews', label: 'Approvals', path: '/api/reviews', read: options => api.getReviews({}, options) },
+  { key: 'investigations', label: 'Investigations', path: '/api/investigations', read: options => api.getInvestigations(options) },
   { key: 'activity', label: 'Activity', path: '/api/activity', read: options => api.getActivity(options) },
 ];
 
@@ -52,6 +63,85 @@ export function liveTask(scan) {
     total: scan.status === 'completed' ? scan.total_findings : null,
     completed: scan.completed_at, error: scan.error_message,
   };
+}
+
+const runStates = {
+  queued: 'Queued', running: 'Running', paused: 'Paused', completed: 'Completed', stopped: 'Stopped', cancelled: 'Cancelled',
+};
+const issues = { open: 'Open issue', closed: 'Verified fixed', none: 'No issue found', unknown: 'Not determined' };
+
+export function liveRun(row) {
+  const container = row.resource_id.split('/').at(-1);
+  const waiting = row.status === 'completed' && Boolean(row.current_proposal_id) && !row.action_status;
+  return {
+    id: String(row.run_id), name: 'Investigate ' + container, started: row.created_at,
+    account: accountRef(row.provider, row.subscription_id), status: runStates[row.status] || 'Unknown',
+    tone: { stopped: 'failed', cancelled: 'low' }[row.status], category: 'Investigation', description: row.goal,
+    link: '/function/tasks/detail?run=' + encodeURIComponent(row.run_id), waiting,
+    outcome: issues[row.issue] || issues.unknown,
+    total: ['Queued', 'Running', 'Paused'].includes(runStates[row.status])
+      ? row.steps_finished + ' of ' + row.steps_total + ' steps' : (issues[row.issue] || issues.unknown) + (waiting ? ', proposal ready' : ''),
+  };
+}
+
+// The server applies the same rule. Anything else goes to the agent as a question.
+export const isFixRequest = text => /^((yes|ok|okay|please) ){0,2}(fix it|fix this|apply it|apply this|apply the fix|apply this fix)( please)?$/
+  .test(text.toLowerCase().replace(/[^\p{L}\p{N}_\s]/gu, ' ').trim().replace(/\s+/g, ' '));
+
+const codes = {
+  account_not_authorized: 'This deployment is no longer authorized for the account.',
+  already_private: 'The container was already private, so nothing was written.',
+  apply_disabled: 'This deployment is not configured to change cloud settings.',
+  confirmed_after_uncertain_write: 'Azure did not confirm the change, but reading it back showed it was made.',
+  inconclusive: 'Azure did not report a recognised access level.',
+  internal_error: 'The step failed on the server. See the worker log.',
+  model_call_limit: 'The model used all its calls without an answer. The checks are complete.',
+  model_no_answer: 'The model returned no answer. The checks are complete.',
+  model_not_configured: 'The model profile is no longer configured. The checks are complete.',
+  model_unavailable: 'The model could not be reached. The checks are complete.',
+  no_model_selected: 'No model was selected.',
+  not_allowed: 'This operation is not on the list of changes OpenShield may apply.',
+  not_found: 'Azure reports that this container or account does not exist.',
+  nothing_to_change: 'The check found nothing to fix.',
+  outcome_unknown: 'The change may have been made. It could not be read back. Check again before doing anything else.',
+  permission_denied: 'Azure refused access. Give the OpenShield identity the required role on this storage account, then try again.',
+  proposal_expired: 'The proposal expired before it was applied. Collect the evidence again.',
+  proposal_mismatch: 'The stored proposal does not match what was approved.',
+  provider_rejected: 'Azure rejected the change.',
+  provider_unavailable: 'Azure did not respond after repeated attempts. Try again later.',
+  rate_limited: 'Azure limited the request rate. Try again later.',
+  retry_limit: 'The step used all its attempts.',
+  still_public: 'A fresh check still shows anonymous access. The issue stays open.',
+  target_changed: 'The container changed after the proposal was made, so nothing was written. Collect the evidence again.',
+  time_limit: 'The time limit was reached.',
+  unsupported: 'This provider or resource does not support the check.',
+  write_limit: 'The change did not take effect after repeated attempts.',
+};
+export const codeText = code => code ? codes[code] || code.replaceAll('_', ' ') : '';
+
+const steps = {
+  storage_account: 'Storage account settings', container: 'Container settings', access_logging: 'Read logging',
+  check: 'Anonymous access check', proposal: 'Proposal', analysis: 'Model analysis',
+  read_storage_account: 'Storage account settings', read_container: 'Container settings', read_blob_access_logging: 'Read logging',
+};
+export const stepText = step => steps[step] || step;
+
+const actions = {
+  approved: ['Approved', 'Waiting for the worker to apply this change.'],
+  applying: ['Applying', 'The change was sent to Azure and is not confirmed yet.'],
+  applied: ['Applied', 'Azure accepted the change. The original check has not run yet, so the issue is still open.'],
+  verification_pending: ['Verification pending', 'The original check has no conclusive result yet. The issue stays open.'],
+  verified: ['Verified fixed', 'A fresh read shows the container is private, and the original check passes.'],
+  failed: ['Not fixed', ''], blocked: ['Blocked', ''], rejected: ['Rejected', ''],
+};
+
+// A short state and what it means for the person reading it.
+export function actionText(proposal) {
+  if (!proposal.action_status) {
+    return proposal.expired && proposal.current ? ['Expired', codes.proposal_expired] : [proposal.current ? 'Waiting for a decision' : 'Replaced', ''];
+  }
+  const [label, text] = actions[proposal.action_status];
+  return [label, [text, codeText(proposal.reason)].filter(Boolean).join(' ')];
 }
 
 export function liveFinding(row) {
@@ -94,7 +184,8 @@ function liveAccount(row) {
 }
 
 function liveEvent(row) {
-  const subject = row.type === 'Scan' ? 'Scan ' + row.scan_id.slice(0, 8) : 'Review of finding ' + row.finding_id;
+  const subject = row.type === 'Scan' ? 'Scan ' + row.scan_id.slice(0, 8)
+    : row.type === 'Investigation' ? 'Investigation ' + row.run_id.slice(0, 8) : 'Review of finding ' + row.finding_id;
   return {
     id: row.id, time: row.time, type: row.type, task: row.scan_id, review: row.action_id,
     account: accountRef(row.provider, row.subscription_id), level: row.event === 'failed' ? 'Error' : 'Info',
@@ -113,6 +204,7 @@ export function snapshot(key, value) {
     case 'accounts': return { accounts: value.accounts.map(liveAccount), session: { role: value.role, subject: value.subject } };
     case 'worker': return { worker: value };
     case 'reviews': return { approvals: value.reviews.map(liveReview), selfApproval: value.self_approval_allowed };
+    case 'investigations': return { runs: value.map(liveRun) };
     case 'activity': return { events: value.map(liveEvent) };
     default: return {};
   }
