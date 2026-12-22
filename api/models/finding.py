@@ -47,6 +47,9 @@ def account_predicate(accounts: Optional[List[str]], scan: str = "") -> tuple[st
     return f" AND ({column}provider || ':' || LOWER({column}subscription_id)) = ANY(%s)", (list(accounts),)
 
 
+_FAILED_CHECKS = "compliance_mapping_snapshot::jsonb -> '_scan_rule_outcomes' -> 'failed_rule_ids'"
+
+
 class LostLease(RuntimeError):
     """Raised when a worker no longer owns the scan it is trying to update."""
 
@@ -1909,7 +1912,7 @@ class DatabaseManager:
         with conn.cursor() as cur:
             if subscription_id:
                 cur.execute(
-                    "SELECT scan_id FROM scans "
+                    f"SELECT scan_id, {_FAILED_CHECKS} FROM scans "  # nosec B608
                     "WHERE status = 'completed' AND subscription_id = %s "
                     "ORDER BY started_at DESC LIMIT 1",
                     (subscription_id,),
@@ -1917,7 +1920,7 @@ class DatabaseManager:
             else:
                 predicate, scope = account_predicate(accounts)
                 cur.execute(
-                    f"SELECT scan_id FROM scans WHERE status = 'completed'{predicate} "  # nosec B608
+                    f"SELECT scan_id, {_FAILED_CHECKS} FROM scans WHERE status = 'completed'{predicate} "  # nosec B608
                     "ORDER BY started_at DESC LIMIT 1",
                     scope,
                 )
@@ -1932,6 +1935,16 @@ class DatabaseManager:
                 }
 
             scan_id = latest_scan[0]
+            failed = latest_scan[1] if len(latest_scan) > 1 else None
+            if failed:
+                # A check that did not run cannot count as passed.
+                return {
+                    "status": "INCOMPLETE",
+                    "score": None,
+                    "max_score": 100,
+                    "message": f"{len(failed)} checks could not run in the latest scan, so there is no score.",
+                }
+
             cur.execute("SELECT severity, COUNT(*) FROM findings WHERE scan_id = %s GROUP BY severity", (scan_id,))
             rows = cur.fetchall()
 

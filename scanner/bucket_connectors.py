@@ -5,7 +5,6 @@ of ``container_connector``: a read never changes anything, a change uses its own
 identity, and a write is never repeated here because the caller records attempts.
 """
 
-import os
 import re
 import shlex
 from typing import Any, Dict, NamedTuple, Optional
@@ -18,16 +17,12 @@ from requests import RequestException
 from openshield.accounts import AWS, AZURE, GCP
 from scanner.cloud.aws import AwsClient, BLOCKS, PUBLIC_GROUPS, unless
 from scanner.cloud.base import ScanUnavailable
-from scanner.cloud.gcp import BUCKETS, PUBLIC_MEMBERS, GcpClient, GcpError, session_from_key
+from scanner.cloud.gcp import BUCKETS, PUBLIC_MEMBERS, GcpClient, GcpError
 from scanner.container_connector import (
-    AWS_REMEDIATION_ROLE_ENV,
     BLOCK_S3,
     CONNECTORS,
-    GCP_REMEDIATION_ENV,
     PREVENT_GCS,
     ReadFailed,
-    WriteRejected,
-    WriteUncertain,
 )
 from scanner.evaluation import MISSING_PROPERTIES, EvaluationStatus
 
@@ -135,39 +130,6 @@ class S3Reader:
         return self._read(read)
 
 
-class S3Writer:
-    """One operation: turn on all four public access blocks of one bucket."""
-
-    def __init__(self, ref: BucketRef) -> None:
-        if not os.environ.get(AWS_REMEDIATION_ROLE_ENV, "").strip():
-            raise WriteRejected("apply_disabled")
-        self._ref = ref
-        aws = AwsClient(ref.account, AWS_REMEDIATION_ROLE_ENV, _ONE_ATTEMPT)
-        # Nothing has been sent to the bucket yet, so every failure here is a refusal.
-        try:
-            aws.connect()
-            self._client = _s3(aws, ref)
-        except (ScanUnavailable, ClientError) as exc:
-            raise WriteRejected("permission_denied") from exc
-        except BotoCoreError as exc:
-            raise WriteRejected("provider_unavailable") from exc
-
-    def set_private(self) -> None:
-        try:
-            self._client.put_public_access_block(
-                Bucket=self._ref.container,
-                ExpectedBucketOwner=self._ref.account,
-                PublicAccessBlockConfiguration=dict.fromkeys(BLOCKS, True),
-            )
-        except ClientError as exc:
-            code, transient = _aws_code(exc)
-            if code == "provider_unavailable":
-                raise WriteUncertain from exc
-            raise WriteRejected(code if transient or code == "permission_denied" else "provider_rejected") from exc
-        except BotoCoreError as exc:
-            raise WriteUncertain from exc
-
-
 # Google Cloud Storage
 
 
@@ -234,40 +196,6 @@ class GcsReader:
         return self._read(lambda: {"read_logging_enabled": bool(self._bucket().get("logging"))})
 
 
-class GcsWriter:
-    """One operation: enforce public access prevention on one bucket."""
-
-    def __init__(self, ref: BucketRef) -> None:
-        raw = os.environ.get(GCP_REMEDIATION_ENV, "").strip()
-        if not raw:
-            raise WriteRejected("apply_disabled")
-        self._ref = ref
-        try:
-            self._session = session_from_key(raw)
-        except ValueError as exc:
-            raise WriteRejected("permission_denied") from exc
-
-    def set_private(self) -> None:
-        try:
-            response = self._session.request(
-                "PATCH",
-                f"{BUCKETS}/{self._ref.container}",
-                json={"iamConfiguration": {"publicAccessPrevention": "enforced"}},
-                timeout=30,
-                allow_redirects=False,
-            )
-        except GoogleAuthError as exc:
-            raise WriteRejected("permission_denied") from exc
-        except RequestException as exc:
-            raise WriteUncertain from exc
-        if response.status_code == 200:
-            return
-        code, transient = _gcp_code(response.status_code)
-        if code == "provider_unavailable":
-            raise WriteUncertain
-        raise WriteRejected(code if transient or code == "permission_denied" else "provider_rejected")
-
-
 # Shared by both
 
 
@@ -329,5 +257,5 @@ def propose_bucket(
     }
 
 
-CONNECTORS[AWS] = {"reader": S3Reader, "writer": S3Writer, "judge": judge_bucket, "propose": propose_bucket}
-CONNECTORS[GCP] = {"reader": GcsReader, "writer": GcsWriter, "judge": judge_bucket, "propose": propose_bucket}
+CONNECTORS[AWS] = {"reader": S3Reader, "judge": judge_bucket, "propose": propose_bucket}
+CONNECTORS[GCP] = {"reader": GcsReader, "judge": judge_bucket, "propose": propose_bucket}

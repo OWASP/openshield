@@ -1,12 +1,10 @@
 """Closing public buckets. AWS requests are checked against the AWS service model."""
 
-from types import SimpleNamespace
-
 import pytest
 
 from scanner import bucket_connectors as buckets
-from scanner.cloud import aws, gcp
-from scanner.container_connector import CONNECTORS, ReadFailed, WriteRejected, WriteUncertain, apply_enabled
+from scanner.cloud import aws
+from scanner.container_connector import CONNECTORS, ReadFailed
 from tests.test_cloud_scanners import ACCOUNT, NOW, PROJECT, amazon, google_cloud  # noqa: F401
 
 S3 = buckets.BucketRef(ACCOUNT, "policy", "arn:aws:s3:::policy")
@@ -71,40 +69,6 @@ def allow_s3(lab, monkeypatch):
     lab.answers |= {"AssumeRole": {"Credentials": keys}, "PutPublicAccessBlock": {}}
 
 
-def test_s3_writes_once_with_its_own_identity(amazon, monkeypatch):  # noqa: F811
-    with pytest.raises(WriteRejected, match="apply_disabled"):
-        buckets.S3Writer(S3)
-    allow_s3(amazon, monkeypatch)
-    buckets.S3Writer(S3).set_private()
-    assert [sent["RoleArn"] for name, sent in amazon.calls if name == "AssumeRole"] == [
-        f"arn:aws:iam::{ACCOUNT}:role/openshield-fixer"
-    ]
-    assert [sent for name, sent in amazon.calls if name.startswith("Put")] == [
-        {
-            "Bucket": "policy",
-            "ExpectedBucketOwner": ACCOUNT,
-            "PublicAccessBlockConfiguration": dict.fromkeys(aws.BLOCKS, True),
-        }
-    ]
-
-
-def test_s3_write_failures_say_whether_the_change_may_exist(amazon, monkeypatch):  # noqa: F811
-    allow_s3(amazon, monkeypatch)
-    amazon.answers["PutPublicAccessBlock"] = "AccessDenied"
-    with pytest.raises(WriteRejected, match="permission_denied"):
-        buckets.S3Writer(S3).set_private()
-
-    def lost(_sent):
-        raise aws.BotoCoreError()
-
-    amazon.answers["PutPublicAccessBlock"] = lost
-    with pytest.raises(WriteUncertain):
-        buckets.S3Writer(S3).set_private()
-    amazon.answers["AssumeRole"] = "AccessDenied"
-    with pytest.raises(WriteRejected, match="permission_denied"):
-        buckets.S3Writer(S3)
-
-
 def test_google_evidence_and_ownership(google_cloud):  # noqa: F811
     observed = buckets.GcsReader(GCS).read_container()
     assert observed["public_access"] == "Public" and observed["public_roles"] == ["roles/viewer"]
@@ -112,37 +76,3 @@ def test_google_evidence_and_ownership(google_cloud):  # noqa: F811
     assert proposal["manual_command"] == "gcloud storage buckets update gs://open --public-access-prevention"
     with pytest.raises(ReadFailed, match="not_found"):
         buckets.GcsReader(GCS._replace(container="someone-elses")).read_container()
-
-
-@pytest.mark.parametrize(
-    "status, error, code",
-    [(200, None, ""), (403, WriteRejected, "permission_denied"), (429, WriteRejected, "rate_limited")]
-    + [(400, WriteRejected, "provider_rejected"), (503, WriteUncertain, "")],
-)
-def test_google_writes_once(monkeypatch, status, error, code):
-    sent = []
-
-    def request(method, url, **options):
-        sent.append((method, url, options["json"]))
-        return SimpleNamespace(status_code=status)
-
-    monkeypatch.setenv("OPENSHIELD_GCP_REMEDIATION_CREDENTIALS", "{}")
-    monkeypatch.setattr(buckets, "session_from_key", lambda _raw: SimpleNamespace(request=request))
-    writer = buckets.GcsWriter(GCS)
-    if error:
-        with pytest.raises(error, match=code or None):
-            writer.set_private()
-    else:
-        writer.set_private()
-    assert sent == [("PATCH", gcp.BUCKETS + "/open", {"iamConfiguration": {"publicAccessPrevention": "enforced"}})]
-
-
-def test_each_provider_needs_its_own_identity(monkeypatch):
-    names = ("OPENSHIELD_REMEDIATION_CLIENT_ID", "OPENSHIELD_GCP_REMEDIATION_CREDENTIALS")
-    for name in names:
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("OPENSHIELD_APPLY_CHANGES", "true")
-    monkeypatch.setenv("OPENSHIELD_AWS_REMEDIATION_ROLE_NAME", "fixer")
-    assert [apply_enabled(name) for name in ("aws", "gcp", "azure", "oracle")] == [True, False, False, False]
-    monkeypatch.delenv("OPENSHIELD_APPLY_CHANGES")
-    assert not apply_enabled("aws")

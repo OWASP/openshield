@@ -76,55 +76,6 @@ def test_read_failures_say_what_happened(error, code, transient, retry_after):
     assert (failure.value.code, failure.value.transient, failure.value.retry_after) == (code, transient, retry_after)
 
 
-def test_the_write_changes_one_property_on_one_container():
-    calls = []
-    writer = connector.AzureContainerWriter(REF, Credential())
-    operations = writer._storage.blob_containers
-    writer._storage = SimpleNamespace(
-        blob_containers=SimpleNamespace(models=operations.models, update=lambda *args: calls.append(args))
-    )
-    writer.set_private()
-    [(group, account, container, body)] = calls
-    assert (group, account, container) == ("rg", "stlogs", "app-logs")
-    assert body.serialize() == {"properties": {"publicAccess": "None"}}
-
-
-@pytest.mark.parametrize(
-    "error, expected",
-    [
-        (http_error(403), connector.WriteRejected),
-        (http_error(409), connector.WriteRejected),
-        (http_error(429), connector.WriteRejected),
-        (http_error(408), connector.WriteUncertain),
-        (http_error(500), connector.WriteUncertain),
-        (ServiceResponseError("connection lost"), connector.WriteUncertain),
-    ],
-)
-def test_a_lost_answer_is_never_reported_as_a_refusal(error, expected):
-    writer = connector.AzureContainerWriter(REF, Credential())
-    operations = writer._storage.blob_containers
-    writer._storage = SimpleNamespace(blob_containers=SimpleNamespace(models=operations.models, update=raising(error)))
-    with pytest.raises(expected):
-        writer.set_private()
-
-
-def test_the_sdk_does_not_retry_behind_the_recorded_attempts():
-    for client in (
-        connector.AzureContainerReader(REF, Credential()),
-        connector.AzureContainerWriter(REF, Credential()),
-    ):
-        assert client._storage._config.retry_policy.total_retries == 0
-
-
-def test_changes_never_use_the_scanner_identity(monkeypatch):
-    monkeypatch.delenv("OPENSHIELD_REMEDIATION_CLIENT_ID", raising=False)
-    monkeypatch.setenv("AZURE_CLIENT_ID", "scanner")
-    monkeypatch.setenv("OPENSHIELD_APPLY_CHANGES", "true")
-    assert not connector.apply_enabled()
-    with pytest.raises(connector.WriteRejected, match="apply_disabled"):
-        connector.AzureContainerWriter(REF)
-
-
 @pytest.mark.parametrize(
     "level, status", [("None", "PASS"), ("Blob", "FAIL"), ("Container", "FAIL"), (None, "UNKNOWN"), ("New", "UNKNOWN")]
 )

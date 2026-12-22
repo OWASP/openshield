@@ -27,7 +27,7 @@ Everything under `/preview` is sample data and sends no API request.
 | Discovery, Prioritization, Detailed Scan, Drift | Live | `/api/resources`, `/api/prioritization`, `/api/findings`, `/api/drift` | Any role | Database | Browser, API |
 | AI Layer | Live | `/api/ai/*` with the user's own provider key | Operator, admin | Answers are not stored | Page load only, no provider call |
 | Tasks: investigate a container | Live, Azure only | `/api/investigations` | Operator, admin | Database: steps, evidence, proposals, events | Browser and API with a fake container |
-| Approve and apply a change, "fix it" in Chat | Live, off by default | `/api/proposals/*` | Admin | Database, applied by the worker | Browser and API with a fake container |
+| Approve a change, "fix it" in Chat | Live, records the decision only | `/api/proposals/*` | Admin | Database, checked by the worker | Browser and API with a fake container |
 | Chat | Live | `POST /api/agent/query`, `/api/console/conversations` | Any role | Database, private to each user | Browser and API with a fake model |
 | Logs, dashboard activity | Live and Tab | `GET /api/activity` and configuration changes, plus events from this tab | Any role | Database | Browser, API |
 | Tool Execution, LLM Recording | Live | `GET /api/console` | Any role | Database, metadata only | Browser, API |

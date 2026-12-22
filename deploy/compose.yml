@@ -44,8 +44,6 @@ services:
       # Only the worker connects to a cloud. The API needs to know that a change identity exists.
       AWS_SECRET_ACCESS_KEY: ""
       OPENSHIELD_GCP_CREDENTIALS: ""
-      OPENSHIELD_REMEDIATION_CLIENT_SECRET: ""
-      OPENSHIELD_GCP_REMEDIATION_CREDENTIALS: ${OPENSHIELD_GCP_REMEDIATION_CREDENTIALS:+set}
     depends_on:
       db:
         condition: service_healthy

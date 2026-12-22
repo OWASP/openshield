@@ -1,15 +1,13 @@
-"""Durable read-only investigations and the one approved change each may lead to.
+"""Durable read-only investigations and the one change proposal each may lead to.
 
 A worker claims a run, performs a single step, stores the result and releases
 the claim. Pausing, cancelling or losing a worker therefore costs at most one
 read, which is safe to repeat.
 
-A change is different, so its rules are stricter:
+A decision has stricter rules. OpenShield records it and never makes the change:
 
 * A proposal cannot be edited. A decision names its ID and content hash.
 * ``change_actions`` holds one row per proposal, so it is decided once.
-* ``applying`` is stored before the provider is called. After a crash the
-  worker reads the resource to learn what happened; it never assumes.
 * Only a fresh passing check marks a change ``verified``.
 """
 
@@ -25,8 +23,8 @@ from api.models.finding import DatabaseManager, LostLease, account_predicate
 
 STEPS = ("storage_account", "container", "access_logging", "check", "proposal", "analysis")
 FINISHED = ("completed", "stopped", "cancelled")
-# A change in one of these states may still call the provider.
-IN_PROGRESS = ("approved", "applying", "applied")
+# A change in one of these states is still being checked.
+IN_PROGRESS = ("verification_pending",)
 PROPOSAL_HOURS = 24
 
 
@@ -424,7 +422,7 @@ class InvestigationStore:
         *,
         allow_self_approval: bool = False,
     ) -> str:
-        """Record one decision on one exact proposal version. Approval queues the change."""
+        """Record one decision on one exact proposal version. OpenShield never carries the change out."""
         approving = decision == "approved"
         with self._cursor() as cur:
             # The run lock keeps a refresh from replacing the proposal meanwhile.
@@ -454,9 +452,9 @@ class InvestigationStore:
                 """
                 INSERT INTO change_actions
                     (proposal_id, content_sha256, decision, decided_by, note, status, next_attempt_at)
-                VALUES (%s, %s, %s, %s, %s, %s, CASE WHEN %s THEN CURRENT_TIMESTAMP END)
+                VALUES (%s, %s, %s, %s, %s, %s, NULL)
                 """,
-                (proposal_id, sha256, decision, reviewer, note, decision, approving),
+                (proposal_id, sha256, decision, reviewer, note, decision),
             )
             self._event(
                 cur,
@@ -479,8 +477,7 @@ class InvestigationStore:
                     next_attempt_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
                 FROM change_proposals p
                 WHERE a.proposal_id = %s AND p.proposal_id = a.proposal_id
-                  AND (a.status IN ('verification_pending', 'failed')
-                       OR (a.status = 'blocked' AND a.write_attempts > 0))
+                  AND a.status IN ('approved', 'verification_pending', 'failed')
                   AND (a.lease_expires_at IS NULL OR a.lease_expires_at < clock_timestamp())
                 RETURNING p.run_id
                 """,
@@ -491,7 +488,7 @@ class InvestigationStore:
                 raise Refused("not_available_in_this_state")
             self._event(cur, str(row["run_id"]), "check_requested", actor, proposal_id)
 
-    # Changes performed by the worker
+    # Checks performed by the worker
 
     def claim_action(self, owner: str, lease_seconds: int) -> Optional[Dict[str, Any]]:
         with self._cursor() as cur:
@@ -499,7 +496,7 @@ class InvestigationStore:
                 """
                 WITH due AS (
                     SELECT proposal_id FROM change_actions
-                    WHERE status IN ('approved', 'applying', 'applied', 'verification_pending')
+                    WHERE status = 'verification_pending'
                       AND next_attempt_at <= clock_timestamp()
                       AND (lease_expires_at IS NULL OR lease_expires_at < clock_timestamp())
                     ORDER BY next_attempt_at FOR UPDATE SKIP LOCKED LIMIT 1
@@ -525,14 +522,9 @@ class InvestigationStore:
         reason: Optional[str] = None,
         evidence: Optional[Dict[str, Any]] = None,
         delay_seconds: Optional[int] = 0,
-        write_starting: bool = False,
         read_attempts: int = 0,
-        lease_seconds: int = 0,
     ) -> None:
-        """Checkpoint a change. ``delay_seconds=None`` stops automatic attempts.
-
-        ``lease_seconds`` keeps the claim, which only the moment before a write needs.
-        """
+        """Checkpoint a check. ``delay_seconds=None`` stops automatic attempts."""
         with self._cursor() as cur:
             evidence_id = self._evidence(cur, action["run_id"], evidence) if evidence else None
             status = status or action["status"]
@@ -543,14 +535,10 @@ class InvestigationStore:
                                               ELSE before_evidence_id END,
                     after_evidence_id = CASE WHEN %(purpose)s = 'after' THEN %(evidence_id)s
                                              ELSE after_evidence_id END,
-                    write_attempts = write_attempts + %(writes)s, read_attempts = %(reads)s,
-                    write_started_at = CASE WHEN %(writes)s = 1 THEN clock_timestamp() ELSE write_started_at END,
-                    applied_at = CASE WHEN %(status)s = 'applied' THEN clock_timestamp() ELSE applied_at END,
+                    read_attempts = %(reads)s,
                     verified_at = CASE WHEN %(status)s = 'verified' THEN clock_timestamp() ELSE verified_at END,
                     next_attempt_at = clock_timestamp() + %(delay)s * INTERVAL '1 second',
-                    lease_owner = CASE WHEN %(lease)s > 0 THEN lease_owner END,
-                    lease_expires_at = CASE WHEN %(lease)s > 0
-                        THEN clock_timestamp() + %(lease)s * INTERVAL '1 second' END,
+                    lease_owner = NULL, lease_expires_at = NULL,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE proposal_id = %(proposal_id)s AND lease_owner = %(owner)s AND fencing_token = %(token)s
                   AND lease_expires_at > clock_timestamp()
@@ -560,10 +548,8 @@ class InvestigationStore:
                     "reason": reason,
                     "purpose": evidence["purpose"] if evidence else None,
                     "evidence_id": evidence_id,
-                    "writes": int(write_starting),
                     "reads": read_attempts,
                     "delay": delay_seconds,
-                    "lease": lease_seconds,
                     "proposal_id": action["proposal_id"],
                     "owner": action["lease_owner"],
                     "token": action["fencing_token"],

@@ -126,6 +126,18 @@ def test_get_score_does_not_include_old_scan_findings():
     assert score == {"status": "OK", "score": 100, "max_score": 100}
 
 
+def test_get_score_is_withheld_when_checks_could_not_run():
+    db = _db()
+    conn = MagicMock()
+    conn.cursor.return_value = _mock_score_cursor((1, ["AZ-STOR-001", "AZ-KV-001"]), [])
+
+    with patch.object(db, "_get_conn", return_value=conn):
+        score = db.get_score()
+
+    assert (score["status"], score["score"]) == ("INCOMPLETE", None)
+    assert score["message"].startswith("2 checks could not run")
+
+
 def test_get_score_no_completed_scan_returns_no_scan_data_not_a_pass():
     """No completed scan at all must never be reported as a perfect (or any)
     score - that would present the absence of evidence as a clean pass, the

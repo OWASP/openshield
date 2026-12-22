@@ -14,7 +14,6 @@ from flask import Blueprint, g, jsonify, request
 from api.access import (
     AccountForbidden,
     allowed_accounts,
-    deployment_accounts,
     forbidden_account,
     is_allowed,
     requested_accounts,
@@ -39,7 +38,7 @@ from api.validation import (
 )
 from openshield.accounts import AZURE, account_ref, parse_account_ref
 from scanner.bucket_connectors import parse_target
-from scanner.container_connector import CONNECTORS, apply_enabled
+from scanner.container_connector import CONNECTORS
 
 investigations_bp = Blueprint("investigations", __name__)
 logger = logging.getLogger(__name__)
@@ -53,10 +52,8 @@ _FIX_PHRASES = frozenset({"fix it", "fix this", "apply it", "apply this", "apply
 _POLITE_WORDS = frozenset({"yes", "ok", "okay", "please"})
 
 _REFUSALS = {
-    "account_not_listed": "OpenShield only changes accounts on the deployment's own list",
     "already_decided": "This proposal was already decided",
     "ambiguous": "More than one proposal could be meant. Choose one",
-    "apply_disabled": "This deployment is not configured to change cloud settings",
     "change_in_progress": "An approved change is still in progress",
     "none_displayed": "No displayed proposal can be approved",
     "not_available_in_this_state": "This action is not available in the current state",
@@ -135,8 +132,6 @@ def _detail(store: InvestigationStore, run_id: str):
     if run is None:
         return None
     return _summary(run) | {
-        "apply_available": apply_enabled(run["provider"])
-        and account_ref(run["provider"], run["subscription_id"]) in (deployment_accounts() or ()),
         "self_approval_allowed": _allow_self_approval(),
     }
 
@@ -259,12 +254,8 @@ def control_investigation(run_id, command):
 
 
 def _decide(store: InvestigationStore, proposal: dict, decision: str, note: str, sha256: str):
-    if decision == "approved" and not proposal["decision"] and not apply_enabled(proposal["provider"]):
-        raise Refused("apply_disabled")
     if decision == "approved" and not proposal["decision"]:
         account = account_ref(proposal["provider"], proposal["subscription_id"])
-        if account not in (deployment_accounts() or ()):
-            raise Refused("account_not_listed")
         # Refuse these before a rule spends a model call. ``decide`` checks them again under a lock.
         if sha256 != proposal["content_sha256"]:
             raise Refused("proposal_mismatch")
@@ -302,7 +293,7 @@ def list_open_proposals():
 @require_principal("admin")
 @_handled
 def decide_proposal(proposal_id):
-    """Approve or reject one exact proposal version. Approval queues the change."""
+    """Approve or reject one exact proposal version. Approval is a record only."""
     proposal_id = uuid_string(proposal_id, "proposal_id")
     body = _json_body({"decision", "note", "content_sha256"})
     decision = choice(body.get("decision"), "decision", ("approved", "rejected"), case="lower")

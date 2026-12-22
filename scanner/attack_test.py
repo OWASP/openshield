@@ -327,7 +327,8 @@ def run(provider: str, engine: Any, findings: List[Dict[str, Any]]) -> Dict[str,
             tests.append(_row(finding, NOT_TESTED, "The target's address could not be read."))
             continue
         if not probes:
-            tests.append(_row(finding, CLOSED, "Nothing with a public address uses this setting now."))
+            note = "No public IPv4 address was found directly on a resource using this setting. "
+            tests.append(_row(finding, NOT_TESTED, note + "IPv6, load balancers and NAT rules are not looked at."))
         for probe in probes:
             if len(planned) < MAX_PROBES or probe.target in planned:
                 planned.setdefault(probe.target, (probe, []))[1].append(finding)

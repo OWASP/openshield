@@ -81,12 +81,10 @@ def test_the_worker_checks_the_authorization_again(listed, monkeypatch):
 
 def test_a_public_bucket_is_fixed_after_approval_and_verified(listed, monkeypatch):
     client, account, ref = listed
-    monkeypatch.setenv("OPENSHIELD_APPLY_CHANGES", "true")
-    monkeypatch.setenv("OPENSHIELD_AWS_REMEDIATION_ROLE_NAME", "fixer")
     monkeypatch.delenv("OPENSHIELD_ALLOW_SELF_APPROVAL", raising=False)
 
     class Bucket:
-        level, writes = "Public", 0
+        level = "Public"
 
         def read_container(self):
             return {"public_access": self.level, "own_blocks": {}, "public_policy": True, "public_acl": False}
@@ -97,16 +95,13 @@ def test_a_public_bucket_is_fixed_after_approval_and_verified(listed, monkeypatc
         def read_blob_access_logging(self):
             return {"read_logging_enabled": True}
 
-        def set_private(self):
-            self.level, self.writes = "None", self.writes + 1
-
     bucket, targets = Bucket(), []
 
     def connect(ref):
         targets.append(ref)
         return bucket
 
-    monkeypatch.setitem(CONNECTORS, "aws", {**CONNECTORS["aws"], "reader": connect, "writer": connect})
+    monkeypatch.setitem(CONNECTORS, "aws", {**CONNECTORS["aws"], "reader": connect})
     operator = bearer("operator", "olivia", accounts=[ref])
     admin = bearer("admin", "ada", accounts=[ref])
     body = {"resource_id": ARN, "goal": "Close it"}
@@ -122,19 +117,20 @@ def test_a_public_bucket_is_fixed_after_approval_and_verified(listed, monkeypatc
         for _ in range(12):
             investigation_worker.advance_run(store, owner)
         run = client.get(f"/api/investigations/{run_id}", headers=admin).get_json()
-        assert run["status"] == "completed" and run["issue"] == "open" and run["apply_available"]
+        assert run["status"] == "completed" and run["issue"] == "open"
         proposal = run["proposals"][0]
-        assert bucket.writes == 0
         decided = client.post(
             f"/api/proposals/{proposal['proposal_id']}/decision",
             json={"decision": "approved", "note": "ok", "content_sha256": proposal["content_sha256"]},
             headers=admin,
         )
         assert decided.status_code == 200
+        bucket.level = "None"  # the person runs the command
+        assert client.post(f"/api/proposals/{proposal['proposal_id']}/check", headers=admin).status_code == 200
         for _ in range(6):
             investigation_worker.advance_action(store, owner)
         run = client.get(f"/api/investigations/{run_id}", headers=admin).get_json()
-        assert (run["issue"], run["proposals"][0]["action_status"], bucket.writes) == ("closed", "verified", 1)
+        assert (run["issue"], run["proposals"][0]["action_status"]) == ("closed", "verified")
         assert {(row.account, row.container) for row in targets} == {(account, "files")}
     finally:
         db.close()

@@ -21,7 +21,6 @@ const conflicts = {
   playbook_changed: 'The playbook changed after submission. Reject this request and submit the finding again.',
   no_playbook: 'This finding has no remediation playbook to review.',
   ambiguous: 'More than one proposal is shown. Choose the one you mean.',
-  apply_disabled: 'This deployment is not configured to change cloud settings.',
   agent_disabled: 'This agent is disabled. Enable it on the Agent page or choose another.',
   changed: 'Someone else changed this first. The current version is shown.',
   model_not_configured: 'No model is configured. Add one on the LLM page and its credentials on the server.',
@@ -112,11 +111,7 @@ export const isFixRequest = text => /^((yes|ok|okay|please) ){0,2}(fix it|fix th
 const codes = {
   ...rules,
   account_not_authorized: 'This deployment is no longer authorized for the account.',
-  account_not_listed: 'Add this account to OPENSHIELD_AUTHORIZED_ACCOUNTS on the server first.',
   scan_in_progress: 'A scan without an attack test is already running for this account. Wait until it finishes.',
-  already_private: 'The container was already private, so nothing was written.',
-  apply_disabled: 'This deployment is not configured to change cloud settings.',
-  confirmed_after_uncertain_write: 'The provider did not confirm the change, but reading it back showed it was made.',
   inconclusive: 'The provider did not report a recognised access level.',
   internal_error: 'The step failed on the server. See the worker log.',
   model_call_limit: 'The model used all its calls without an answer. The checks are complete.',
@@ -124,22 +119,17 @@ const codes = {
   model_not_configured: 'The model profile is no longer configured. The checks are complete.',
   model_unavailable: 'The model could not be reached. The checks are complete.',
   no_model_selected: 'No model was selected.',
-  not_allowed: 'This operation is not on the list of changes OpenShield may apply.',
   not_found: 'This container, bucket or account does not exist.',
   nothing_to_change: 'The check found nothing to fix.',
-  outcome_unknown: 'The change may have been made. It could not be read back. Check again before doing anything else.',
   permission_denied: 'The provider refused access. Give the OpenShield identity the required role, then try again.',
   proposal_expired: 'The proposal expired before it was applied. Collect the evidence again.',
   proposal_mismatch: 'The stored proposal does not match what was approved.',
-  provider_rejected: 'The provider rejected the change.',
   provider_unavailable: 'The provider did not respond after repeated attempts. Try again later.',
   rate_limited: 'The provider limited the request rate. Try again later.',
   retry_limit: 'The step used all its attempts.',
   still_public: 'A fresh check still shows anonymous access. The issue stays open.',
-  target_changed: 'The container changed after the proposal was made, so nothing was written. Collect the evidence again.',
   time_limit: 'The time limit was reached.',
   unsupported: 'This provider or resource does not support the check.',
-  write_limit: 'The change did not take effect after repeated attempts.',
 };
 export const codeText = code => code ? codes[code] || code.replaceAll('_', ' ') : '';
 
@@ -151,9 +141,7 @@ const steps = {
 export const stepText = step => steps[step] || step;
 
 const actions = {
-  approved: ['Approved', 'Waiting for the worker to apply this change.'],
-  applying: ['Applying', 'The change was sent to Azure and is not confirmed yet.'],
-  applied: ['Applied', 'Azure accepted the change. The original check has not run yet, so the issue is still open.'],
+  approved: ['Approved', 'Run the command, then check the result here. The issue stays open until then.'],
   verification_pending: ['Verification pending', 'The original check has no conclusive result yet. The issue stays open.'],
   verified: ['Verified fixed', 'A fresh read shows the container is private, and the original check passes.'],
   failed: ['Not fixed', ''], blocked: ['Blocked', ''], rejected: ['Rejected', ''],

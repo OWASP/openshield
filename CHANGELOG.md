@@ -10,7 +10,7 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Finding reviews in the API and console: operators submit, admins approve or reject with a note, and the decision commits with its audit row. Nothing executes a playbook.
-- Investigations: a stored, restartable, read-only check of one Azure blob container for anonymous access, with a versioned proposal. An admin can approve the change, which the worker applies and verifies. Applying is off by default and needs its own Azure identity. See `docs/investigations.md`.
+- Investigations: a stored, restartable, read-only check of one Azure blob container for anonymous access, with a versioned proposal. An admin can approve the change. OpenShield records the decision and does not change cloud settings: a person runs the command, and a fresh check confirms it. See `docs/investigations.md`.
 - Self-hosted install: `deploy/install.sh` runs the console, API, worker, database and HTTPS proxy on one host, and `python -m api.token` issues sign-in tokens. The image now includes the console. See `docs/deployment/self-hosted.md`.
 - Attack test: an admin can have a scan check from the internet, without signing in or changing anything, whether exposed storage and ports can be reached. The scan page shows each route in, its cause and fix, and possible backdoors. See `docs/attack-test.md`.
 - Investigations and approved fixes for public S3 and Google Cloud Storage buckets.
@@ -26,7 +26,8 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Every read, aggregate and write is limited to the caller's cloud accounts. `/api/findings`, `/api/resources`, `/api/prioritization` and `/api/drift` use the latest completed scan of each visible account.
 - Migrations `a1b4c7d9e2f3` (scan provider), `c3e5f7a9b1d2` (review decisions), `d5e7f9a1b3c4` (investigations), `e6f8a0b2c4d5` (console workspace), `f7a9b1c3d5e6` (any provider), `a8b0c2d4e6f7` (attack tests) and `b9c1d3e5f7a8` (report account and refresh requester).
-- Shared console settings need an administrator of every account, and a cloud change needs an account on the server's own list.
+- Shared console settings need an administrator of every account.
+- `/api/score` reports `INCOMPLETE` with no score when checks in the latest scan could not run.
 
 ### Fixed
 

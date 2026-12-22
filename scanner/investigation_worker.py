@@ -14,21 +14,17 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from api.access import deployment_accounts
 from api.agent.guardrails import wrap_untrusted
 from api.models.finding import DatabaseManager, LostLease
-from api.models.investigation import InvestigationStore, content_sha256
+from api.models.investigation import InvestigationStore
 from api.models.workspace import WorkspaceStore
-from api.services import interception, model_profiles
+from api.services import model_profiles
 from api.services.model_pool import stored_profiles
 from api.services.ai_guard import clean_text
 from openshield.accounts import account_ref
 from scanner.bucket_connectors import parse_target
 from scanner.container_connector import (
-    APPLY_ALLOWLIST,
     CONNECTORS,
     EVIDENCE_LIMITS,
     ReadFailed,
-    WriteRejected,
-    WriteUncertain,
-    apply_enabled,
     build_proposal,
     judge_container,
 )
@@ -40,7 +36,6 @@ POLL_SECONDS = 2
 # Longer than any single step: two provider calls of at most 40 seconds each,
 # or one model call of at most 30 seconds.
 LEASE_SECONDS = 180
-MAX_WRITES = 3
 MAX_CHANGE_READS = 5
 _ANALYSIS_MAX = 4000
 
@@ -90,9 +85,6 @@ def _connect(row: Dict[str, Any], kind: str) -> Any:
     if connector is None:
         raise ReadFailed("unsupported")
     allowlist = deployment_accounts()
-    # A change needs an explicit entry. Reading also works where no list is set.
-    if allowlist is None and kind == "writer":
-        raise ReadFailed("account_not_authorized")
     if allowlist is not None and account_ref(row["provider"], row["subscription_id"]) not in allowlist:
         raise ReadFailed("account_not_authorized")
     return connector[kind](parse_target(row["provider"], row["resource_id"], row["subscription_id"]))
@@ -223,75 +215,6 @@ def advance_run(store: InvestigationStore, owner: str) -> bool:
     return True
 
 
-def _apply(store: InvestigationStore, action: Dict[str, Any]) -> None:
-    content = action["content"]
-    started = action["status"] == "applying"
-    if content_sha256(content) != action["content_sha256"]:
-        store.save_action(action, "change_blocked", status="blocked", reason="proposal_mismatch", delay_seconds=None)
-        return
-    if content["operation"] not in APPLY_ALLOWLIST or content["target"]["resource_id"] != action["resource_id"]:
-        store.save_action(action, "change_blocked", status="blocked", reason="not_allowed", delay_seconds=None)
-        return
-    before = _collect(_connect(action, "reader"), "read_container", action["resource_id"], "before")
-    observed, intended = before["observed"], content["intended"]["public_access"]
-    if observed["public_access"] == intended:
-        # Either an earlier attempt worked or someone else made the change.
-        reason = "confirmed_after_uncertain_write" if started else "already_private"
-        store.save_action(action, "change_applied", status="applied", reason=reason, evidence=before)
-        return
-
-    refusal = None
-    if any(observed[key] != value for key, value in content["precondition"].items()):
-        refusal = "target_changed"
-    elif action["expired"]:
-        refusal = "proposal_expired"
-    elif not apply_enabled(action["provider"]):
-        refusal = "apply_disabled"
-    elif action["write_attempts"] >= MAX_WRITES:
-        refusal = "write_limit"
-    else:
-        target = interception.resource(action["resource_id"], action["provider"], action["subscription_id"])
-        try:
-            interception.check_change(WorkspaceStore(store._db), target, writes=True)
-        except interception.Blocked as blocked:
-            refusal = blocked.code
-    if refusal:
-        store.save_action(
-            action, "change_blocked", status="blocked", reason=refusal, evidence=before, delay_seconds=None
-        )
-        return
-
-    try:
-        writer = _connect(action, "writer")
-    except WriteRejected as exc:
-        store.save_action(action, "change_blocked", status="blocked", reason=exc.code, delay_seconds=None)
-        return
-    store.save_action(
-        action,
-        "write_started",
-        status="applying",
-        evidence=before,
-        write_starting=True,
-        lease_seconds=LEASE_SECONDS,
-    )
-    attempt = action["write_attempts"] + 1
-    try:
-        writer.set_private()
-    except WriteRejected as exc:
-        if exc.code == "rate_limited":
-            delay = backoff(attempt, exc.retry_after)
-            store.save_action(action, "write_refused", status="applying", reason=exc.code, delay_seconds=delay)
-        else:
-            store.save_action(action, "change_blocked", status="blocked", reason=exc.code, delay_seconds=None)
-    except WriteUncertain:
-        logger.warning("Change %s has an uncertain outcome; it will be read back", action["proposal_id"], exc_info=True)
-        store.save_action(
-            action, "write_uncertain", status="applying", reason="outcome_unknown", delay_seconds=backoff(attempt)
-        )
-    else:
-        store.save_action(action, "change_applied", status="applied")
-
-
 def _verify(store: InvestigationStore, action: Dict[str, Any]) -> None:
     """Read the setting again and run the original check on that evidence alone."""
     after = _collect(_connect(action, "reader"), "read_container", action["resource_id"], "after")
@@ -314,30 +237,24 @@ def _verify(store: InvestigationStore, action: Dict[str, Any]) -> None:
 
 
 def advance_action(store: InvestigationStore, owner: str) -> bool:
-    """Apply or verify one approved change. Returns whether there was work."""
+    """Verify one change a person says they made. Returns whether there was work."""
     action = store.claim_action(owner, LEASE_SECONDS)
     if action is None:
         return False
-    applying = action["status"] in ("approved", "applying")
     try:
         try:
-            (_apply if applying else _verify)(store, action)
+            _verify(store, action)
         except ReadFailed as exc:
             reads = action["read_attempts"] + 1
             again = exc.transient and reads < MAX_CHANGE_READS
-            if again or not applying:
-                store.save_action(
-                    action,
-                    "read_failed",
-                    status=action["status"] if applying else "verification_pending",
-                    reason=exc.code,
-                    read_attempts=reads,
-                    delay_seconds=backoff(reads, exc.retry_after) if again else None,
-                )
-            else:
-                # Without a read, a write that already started has an unknown result.
-                reason = "outcome_unknown" if action["write_attempts"] else exc.code
-                store.save_action(action, "change_blocked", status="blocked", reason=reason, delay_seconds=None)
+            store.save_action(
+                action,
+                "read_failed",
+                status="verification_pending",
+                reason=exc.code,
+                read_attempts=reads,
+                delay_seconds=backoff(reads, exc.retry_after) if again else None,
+            )
     except LostLease:
         logger.warning("Change %s was taken over; its stored state decides what happens next", action["proposal_id"])
     return True

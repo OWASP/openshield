@@ -14,7 +14,7 @@ import pytest
 from api.models.finding import DatabaseManager
 from api.models.investigation import InvestigationStore
 from scanner import investigation_worker as worker
-from scanner.container_connector import CONNECTORS, ReadFailed, WriteRejected, WriteUncertain, parse_container_id
+from scanner.container_connector import CONNECTORS, ReadFailed, parse_container_id
 from tests.conftest import bearer
 from tests.test_scan_admission_migration_postgres import _HEAD, _alembic_config, _scratch_database, _upgrade
 
@@ -34,8 +34,7 @@ class Cloud:
         self.level, self.etag = "Container", 1
         self.account = {"allow_blob_public_access": True, "public_network_access": "Enabled"}
         self.logging = {"read_logging_enabled": False}
-        self.faults, self.reads, self.writes = {}, [], 0
-        self.ignore_writes = False
+        self.faults, self.reads = {}, []
 
     def _call(self, operation):
         errors = self.faults.get(operation)
@@ -62,15 +61,6 @@ class Cloud:
         self._call("read_blob_access_logging")
         return dict(self.logging)
 
-    # Writer
-
-    def set_private(self):
-        self._call("before_write")
-        self.writes += 1
-        if not self.ignore_writes:
-            self.change("None")
-        self._call("after_write")
-
 
 @pytest.fixture()
 def lab(scoped_app, two_accounts, monkeypatch):
@@ -78,11 +68,8 @@ def lab(scoped_app, two_accounts, monkeypatch):
     monkeypatch.setitem(
         CONNECTORS,
         "azure",
-        {"parse": parse_container_id, "reader": lambda _ref: cloud, "writer": lambda _ref: cloud},
+        {"parse": parse_container_id, "reader": lambda _ref: cloud},
     )
-    monkeypatch.setenv("OPENSHIELD_APPLY_CHANGES", "true")
-    monkeypatch.setenv("OPENSHIELD_REMEDIATION_CLIENT_ID", "remediator")
-    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS", f"{two_accounts.a},{two_accounts.b}")
     monkeypatch.delenv("OPENSHIELD_MODEL_PROFILES", raising=False)
     monkeypatch.delenv("OPENSHIELD_ALLOW_SELF_APPROVAL", raising=False)
 
@@ -199,7 +186,6 @@ def test_a_run_survives_a_worker_restart_and_keeps_its_evidence(lab):
         "read_container",
         "read_blob_access_logging",
     ]
-    assert lab.cloud.writes == 0
 
 
 def test_a_step_that_keeps_killing_its_worker_is_bounded(lab):
@@ -372,7 +358,6 @@ def test_a_model_can_only_use_listed_reads_on_the_container_under_review(lab, mo
     assert analysis(run)["detail"] == {"text": "Anonymous access is configured.", "profile": "local"}
     tools = [event["event"] for event in run["events"] if event["event"].startswith("model_tool")]
     assert tools == ["model_tool_refused"] * 3 + ["model_tool_read"]
-    assert lab.cloud.writes == 0
     assert all(name.startswith("read_") for name in asked[0]["tools"])
     assert "not-shown-anywhere" not in str(run) + str(asked)
 
@@ -451,7 +436,6 @@ def test_another_account_cannot_see_or_touch_a_run(lab):
     foreign_finding = {"resource_id": lab.container(), "goal": "x", "finding_id": lab.accounts.findings[lab.b][0]}
     assert lab.post("/api/investigations", foreign_finding).status_code == 400
     lab.work()
-    assert lab.cloud.writes == 0
 
 
 def test_only_an_admin_who_did_not_ask_may_approve(lab):
@@ -472,18 +456,7 @@ def test_whoever_asked_for_a_proposal_again_may_not_approve_it(lab):
     assert proposal["version"] == first["version"] + 1
     refused = lab.decide(proposal)
     assert (refused.status_code, refused.get_json()["code"]) == (409, "self_approval")
-    lab.work()
-    assert lab.cloud.writes == 0
-
-
-def test_a_change_needs_a_listed_account(lab, monkeypatch):
-    waiting = lab.proposal()
-    monkeypatch.delenv("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS")
-    monkeypatch.delenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", raising=False)
-    refused = lab.decide(waiting)
-    assert (refused.status_code, refused.get_json()["code"]) == (409, "account_not_listed")
-    lab.work()
-    assert lab.cloud.writes == 0
+    assert lab.latest(proposal)["decision"] is None
 
 
 def test_a_decision_is_bound_to_the_displayed_content(lab):
@@ -493,14 +466,6 @@ def test_a_decision_is_bound_to_the_displayed_content(lab):
     lab.sql("UPDATE change_proposals SET expires_at = now() - interval '1 second'")
     lab.sql("ALTER TABLE change_proposals ENABLE TRIGGER USER")
     assert lab.decide(proposal).get_json()["code"] == "proposal_expired"
-
-
-def test_nothing_can_be_approved_where_changes_are_not_enabled(lab, monkeypatch):
-    proposal = lab.proposal()
-    monkeypatch.delenv("OPENSHIELD_APPLY_CHANGES")
-    assert lab.decide(proposal).get_json()["code"] == "apply_disabled"
-    assert lab.run(proposal["run_id"])["apply_available"] is False
-    assert lab.decide(proposal, "rejected").status_code == 200
 
 
 def test_fix_it_needs_one_displayed_proposal(lab):
@@ -521,33 +486,46 @@ def test_fix_it_needs_one_displayed_proposal(lab):
     assert lab.latest(second)["decision"] is None
 
 
-# Applying once, and verifying
+# A person makes the change; OpenShield checks it
 
 
-def test_an_approved_change_is_applied_once_and_verified_by_a_fresh_check(lab):
+def check(lab, proposal):
+    response = lab.post(f"/api/proposals/{proposal['proposal_id']}/check")
+    lab.work()
+    return response.status_code
+
+
+def test_approving_records_a_decision_and_changes_nothing(lab):
     proposal = lab.proposal()
     assert lab.decide(proposal).get_json()["outcome"] == "recorded"
-    assert lab.cloud.writes == 0, "the API never writes"
-    worker.advance_action(lab.store, "w")
-    assert lab.latest(proposal)["action_status"] == "applied"
-    assert lab.run(proposal["run_id"])["issue"] == "open", "applied is not the same as fixed"
     lab.work()
-    done, run = lab.latest(proposal), lab.run(proposal["run_id"])
-    assert (done["action_status"], run["issue"], lab.cloud.writes) == ("verified", "closed", 1)
-    evidence = {row["evidence_id"]: row for row in run["evidence"]}
-    assert evidence[done["before_evidence_id"]]["observed"]["public_access"] == "Container"
-    assert evidence[done["after_evidence_id"]]["observed"]["public_access"] == "None"
-    actors = [(row["event"], row["actor"]) for row in run["events"]][-4:]
-    assert actors == [
-        ("approved", "adam"),
-        ("write_started", "worker"),
-        ("change_applied", "worker"),
-        ("verified_fixed", "worker"),
-    ]
-    assert lab.decide(proposal).get_json()["outcome"] == "existing"
+    assert lab.latest(proposal)["action_status"] == "approved"
+    assert lab.cloud.level == "Container" and lab.run(proposal["run_id"])["issue"] == "open"
     assert lab.decide(proposal, "rejected").get_json()["code"] == "already_decided"
-    lab.work()
-    assert lab.cloud.writes == 1
+
+
+def test_a_fresh_check_closes_the_issue_only_once_the_change_is_there(lab):
+    proposal = lab.proposal()
+    lab.decide(proposal)
+    assert check(lab, proposal) == 200
+    assert (lab.latest(proposal)["action_status"], lab.latest(proposal)["reason"]) == ("failed", "still_public")
+    lab.cloud.change("None")
+    assert check(lab, proposal) == 200
+    assert lab.latest(proposal)["action_status"] == "verified" and lab.run(proposal["run_id"])["issue"] == "closed"
+    assert check(lab, proposal) == 409
+
+
+def test_a_check_that_cannot_read_leaves_the_issue_open(lab):
+    proposal = lab.proposal()
+    lab.decide(proposal)
+    lab.cloud.faults["read_container"] = ReadFailed("provider_unavailable", transient=True)
+    check(lab, proposal)
+    assert lab.latest(proposal)["action_status"] == "verification_pending"
+    assert lab.run(proposal["run_id"])["issue"] == "open"
+    lab.cloud.faults.clear()
+    lab.cloud.change("None")
+    check(lab, proposal)
+    assert lab.run(proposal["run_id"])["issue"] == "closed"
 
 
 def test_simultaneous_approvals_record_one_decision(lab):
@@ -571,150 +549,12 @@ def test_simultaneous_approvals_record_one_decision(lab):
     [thread.start() for thread in threads]
     [thread.join() for thread in threads]
     assert sorted(results) == [200] + [409] * 5
-    lab.work()
-    assert lab.cloud.writes == 1
-
-
-def test_a_crash_after_the_provider_accepted_the_write_does_not_repeat_it(lab):
-    proposal = lab.proposal()
-    lab.decide(proposal)
-    lab.cloud.faults["after_write"] = [Crash()]
-    with pytest.raises(Crash):
-        worker.advance_action(lab.store, "w")
-    assert lab.latest(proposal)["action_status"] == "applying"
-    assert not worker.advance_action(lab.store, "second"), "the claim is still held"
-    lab.lose_worker()
-    worker.advance_action(lab.store, "second")
-    assert (lab.latest(proposal)["action_status"], lab.latest(proposal)["reason"]) == (
-        "applied",
-        "confirmed_after_uncertain_write",
-    )
-    lab.work()
-    assert lab.latest(proposal)["action_status"] == "verified" and lab.cloud.writes == 1
-
-
-def test_a_crash_before_the_write_reached_the_provider_is_retried(lab):
-    proposal = lab.proposal()
-    lab.decide(proposal)
-    lab.cloud.faults["before_write"] = [Crash()]
-    with pytest.raises(Crash):
-        worker.advance_action(lab.store, "w")
-    lab.lose_worker()
-    lab.work()
-    done = lab.latest(proposal)
-    assert (done["action_status"], done["write_attempts"], lab.cloud.writes) == ("verified", 2, 1)
-
-
-def test_a_lost_answer_is_read_back_before_anything_else(lab):
-    proposal = lab.proposal()
-    lab.decide(proposal)
-    lab.cloud.faults["after_write"] = [WriteUncertain()]
-    lab.work()
-    assert lab.latest(proposal)["action_status"] == "verified" and lab.cloud.writes == 1
-
-
-def test_an_unreadable_target_after_a_write_is_reported_as_unknown(lab):
-    proposal = lab.proposal()
-    lab.decide(proposal)
-    lab.cloud.faults["after_write"] = [WriteUncertain()]
-    worker.advance_action(lab.store, "w")
-    lab.cloud.faults["read_container"] = ReadFailed("provider_unavailable", transient=True)
-    lab.work()
-    done = lab.latest(proposal)
-    assert (done["action_status"], done["reason"]) == ("blocked", "outcome_unknown")
-    lab.cloud.faults.clear()
-    assert lab.post(f"/api/proposals/{proposal['proposal_id']}/check").status_code == 200
-    lab.work()
-    assert lab.latest(proposal)["action_status"] == "verified" and lab.cloud.writes == 1
-
-
-@pytest.mark.parametrize("level", ["Container", "Blob"])
-def test_a_target_that_changed_since_the_proposal_is_not_written(lab, level):
-    proposal = lab.proposal()
-    lab.decide(proposal)
-    lab.cloud.change(level)
-    lab.work()
-    done = lab.latest(proposal)
-    assert (done["action_status"], done["reason"], lab.cloud.writes) == ("blocked", "target_changed", 0)
-    assert lab.run(proposal["run_id"])["issue"] == "open"
-
-
-def test_a_change_someone_else_already_made_is_verified_without_a_write(lab):
-    proposal = lab.proposal()
-    lab.decide(proposal)
-    lab.cloud.change("None")
-    lab.work()
-    done = lab.latest(proposal)
-    assert (done["action_status"], done["write_attempts"], lab.cloud.writes) == ("verified", 0, 0)
-
-
-def test_the_worker_checks_the_deployment_again_before_writing(lab, monkeypatch):
-    disabled = lab.proposal()
-    lab.decide(disabled)
-    monkeypatch.delenv("OPENSHIELD_APPLY_CHANGES")
-    lab.work()
-    assert (lab.latest(disabled)["action_status"], lab.latest(disabled)["reason"]) == ("blocked", "apply_disabled")
-
-    monkeypatch.setenv("OPENSHIELD_APPLY_CHANGES", "true")
-    removed = lab.proposal()
-    lab.decide(removed)
-    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS", lab.b)
-    lab.work()
-    monkeypatch.delenv("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS")
-    assert lab.latest(removed)["reason"] == "account_not_authorized"
-    assert lab.cloud.writes == 0
-
-
-def test_only_allowlisted_operations_are_applied(lab, monkeypatch):
-    proposal = lab.proposal()
-    lab.decide(proposal)
-    monkeypatch.setattr(worker, "APPLY_ALLOWLIST", frozenset())
-    lab.work()
-    done = lab.latest(proposal)
-    assert (done["action_status"], done["reason"], lab.cloud.writes) == ("blocked", "not_allowed", 0)
-
-
-def test_a_refused_write_is_blocked_and_a_rate_limited_one_is_retried(lab):
-    refused = lab.proposal()
-    lab.decide(refused)
-    lab.cloud.faults["before_write"] = [WriteRejected("permission_denied")]
-    lab.work()
-    assert (lab.latest(refused)["action_status"], lab.latest(refused)["reason"]) == ("blocked", "permission_denied")
-    limited = lab.proposal()
-    lab.decide(limited)
-    lab.cloud.faults["before_write"] = [WriteRejected("rate_limited")]
-    lab.work()
-    assert lab.latest(limited)["action_status"] == "verified" and lab.cloud.writes == 1
-
-
-def test_a_write_that_did_not_take_effect_leaves_the_issue_open(lab):
-    lab.cloud.ignore_writes = True
-    proposal = lab.proposal()
-    lab.decide(proposal)
-    lab.work()
-    done = lab.latest(proposal)
-    assert (done["action_status"], done["reason"]) == ("failed", "still_public")
-    assert lab.run(proposal["run_id"])["issue"] == "open" and lab.cloud.writes == 1
-
-
-def test_an_inconclusive_check_leaves_the_issue_open_until_checked_again(lab):
-    proposal = lab.proposal()
-    lab.decide(proposal)
-    worker.advance_action(lab.store, "w")
-    lab.cloud.faults["read_container"] = ReadFailed("provider_unavailable", transient=True)
-    lab.work()
-    assert lab.latest(proposal)["action_status"] == "verification_pending"
-    assert lab.run(proposal["run_id"])["issue"] == "open"
-    lab.cloud.faults.clear()
-    lab.post(f"/api/proposals/{proposal['proposal_id']}/check")
-    lab.work()
-    assert lab.run(proposal["run_id"])["issue"] == "closed"
-    assert lab.post(f"/api/proposals/{proposal['proposal_id']}/check").status_code == 409
 
 
 def test_evidence_cannot_be_refreshed_while_a_change_is_in_progress(lab):
     proposal = lab.proposal()
     lab.decide(proposal)
+    assert lab.post(f"/api/proposals/{proposal['proposal_id']}/check").status_code == 200
     path = f"/api/investigations/{proposal['run_id']}/refresh"
     assert lab.post(path).get_json()["code"] == "change_in_progress"
     lab.work()

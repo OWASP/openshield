@@ -164,9 +164,9 @@ def test_aws_targets_come_from_the_accounts_inventory(amazon, probes):  # noqa: 
     probes.answers = {"8.8.8.8:22": "open", listing: "open"}
     report = attack.run("aws", engine, result["findings"])
     assert outcomes(report) == [
-        ("AWS-EC2-001", "closed", None),
+        ("AWS-EC2-001", "not_tested", None),
         ("AWS-EC2-001", "open", "8.8.8.8:22"),
-        ("AWS-EC2-002", "closed", None),
+        ("AWS-EC2-002", "not_tested", None),
         ("AWS-RDS-001", "closed", "shop.example.com:5432"),
         ("AWS-S3-001", "closed", "https://s3.eu-west-1.amazonaws.com/acl"),
         ("AWS-S3-001", "open", listing),

@@ -379,6 +379,9 @@ Example response (no completed scan exists yet):
 }
 ```
 
+If checks in the latest scan could not run, `status` is `INCOMPLETE` and `score`
+is `null`, because a check that did not run cannot count as passed.
+
 Consumers must check `status` and treat a `null` `score` as "not assessed" — never coerce it to `0`, which would misrepresent absence of evidence as a confirmed worst-case score.
 
 ---

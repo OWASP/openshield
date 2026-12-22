@@ -114,8 +114,7 @@ function Proposal({ proposal, run, reload }) {
   const { content } = proposal;
   const ownRequest = [run.requested_by, run.refreshed_by].includes(data.session?.subject) && !run.self_approval_allowed;
   const open = !proposal.decision && proposal.current && run.status === 'completed';
-  const canCheck = canOperate(data.session) && (['verification_pending', 'failed'].includes(proposal.action_status)
-    || (proposal.action_status === 'blocked' && proposal.write_attempts > 0));
+  const canCheck = canOperate(data.session) && ['approved', 'verification_pending', 'failed'].includes(proposal.action_status);
   async function act(name, call, message) {
     if (busy) return;
     setBusy(name);
@@ -131,7 +130,7 @@ function Proposal({ proposal, run, reload }) {
     setBusy('');
   }
   const decide = decision => act(decision, () => api.decideProposal(proposal, decision, note.trim()),
-    decision === 'approved' ? 'Approved. The worker will apply it.' : 'Proposal rejected');
+    decision === 'approved' ? 'Approval recorded. Run the command, then check again.' : 'Proposal rejected');
   const [label, explanation] = actionText(proposal);
   return <Card title={'Proposal version ' + proposal.version} className="os-stack" actions={<Badge tone={proposal.action_status || 'pending'}>{label}</Badge>}>
     <ProposalFacts proposal={proposal} />
@@ -139,24 +138,22 @@ function Proposal({ proposal, run, reload }) {
     <List title="Impact" items={content.impact} />
     <List title="Not known" items={content.unknowns} />
     <List title="Recovery" items={content.recovery} />
-    <details className="os-group" open={!run.apply_available && open}><summary>Make this change yourself</summary>
+    <details className="os-group" open={open || proposal.action_status === 'approved'}><summary>Make this change yourself</summary>
       <div className="os-code"><code>{content.manual_command}</code><Copy text={content.manual_command} /></div>
-      <p>Then collect the evidence again on this page to check the result.</p>
+      <p>OpenShield does not change cloud settings. Run this yourself, then check the result here.</p>
     </details>
     {proposal.decision && <Facts items={[['Decision', proposal.decision], ['Decided by', proposal.decided_by],
       ['Decided', formatDate(proposal.decided_at)], ['Note', proposal.note],
-      ...(proposal.applied_at ? [['Applied', formatDate(proposal.applied_at)]] : []),
       ...(proposal.verified_at ? [['Verified', formatDate(proposal.verified_at)]] : [])]} />}
     {open && (data.session?.role !== 'admin' ? <p>An admin can approve or reject this proposal.</p> : <>
-      {!run.apply_available && <p className="os-info">This deployment is not configured to change cloud settings, so the proposal cannot be approved here.</p>}
       {ownRequest && <p>You requested this investigation, so another admin must approve the change. You can still reject it.</p>}
       <Field label="Decision note" hint="Required. Stored with the decision.">
         <textarea value={note} maxLength={2000} onChange={event => setNote(event.target.value)} /></Field>
-      <p>Approving changes the live {content.target.provider === 'azure' ? 'container' : 'bucket'} <strong>{content.target.container}</strong>. The worker checks that it has not changed first.</p>
+      <p>Approving records your decision. It does not change the {content.target.provider === 'azure' ? 'container' : 'bucket'} <strong>{content.target.container}</strong>.</p>
       <div className="os-row">
         <Button disabled={!!busy || !note.trim()} onClick={() => decide('rejected')}>{busy === 'rejected' ? 'Recording…' : 'Reject'}</Button>
-        <Button primary disabled={!!busy || !note.trim() || ownRequest || proposal.expired || !run.apply_available} onClick={() => decide('approved')}>
-          {busy === 'approved' ? 'Recording…' : 'Approve and apply'}</Button>
+        <Button primary disabled={!!busy || !note.trim() || ownRequest || proposal.expired} onClick={() => decide('approved')}>
+          {busy === 'approved' ? 'Recording…' : 'Approve'}</Button>
       </div>
     </>)}
     {canCheck && <div><Button icon={LuRefreshCw} disabled={!!busy}
@@ -181,7 +178,7 @@ function Controls({ run, reload }) {
     setBusy(false);
   }
   const active = ['queued', 'running'].includes(run.status);
-  const changing = ['approved', 'applying', 'applied'].includes(run.action_status);
+  const changing = run.action_status === 'verification_pending';
   return <div className="os-row">
     {active && <Button icon={LuPause} disabled={busy} onClick={() => send('pause', 'Investigation paused')}>Pause</Button>}
     {run.status === 'paused' && <Button icon={LuPlay} primary disabled={busy} onClick={() => send('resume', 'Investigation resumed')}>Resume</Button>}

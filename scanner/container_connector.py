@@ -5,13 +5,12 @@ retries on its own: the caller records every attempt, so a retry hidden inside
 the SDK would make that record wrong.
 """
 
-import os
 import re
 import shlex
 from typing import Any, Dict, NamedTuple, Optional
 
 from azure.core.exceptions import ClientAuthenticationError, HttpResponseError, ResourceNotFoundError
-from azure.identity import ClientSecretCredential, DefaultAzureCredential, ManagedIdentityCredential
+from azure.identity import DefaultAzureCredential
 from azure.mgmt.monitor import MonitorManagementClient
 from azure.mgmt.storage import StorageManagementClient
 
@@ -22,16 +21,6 @@ SET_PRIVATE = "azure.blob_container.set_private"
 BLOCK_S3 = "aws.s3_bucket.block_public_access"
 PREVENT_GCS = "gcp.storage_bucket.prevent_public_access"
 # The identity each provider's changes use. Without it, that provider stays read-only.
-AWS_REMEDIATION_ROLE_ENV = "OPENSHIELD_AWS_REMEDIATION_ROLE_NAME"
-GCP_REMEDIATION_ENV = "OPENSHIELD_GCP_REMEDIATION_CREDENTIALS"
-_IDENTITY_ENV = {
-    "azure": "OPENSHIELD_REMEDIATION_CLIENT_ID",
-    "aws": AWS_REMEDIATION_ROLE_ENV,
-    "gcp": GCP_REMEDIATION_ENV,
-}
-# The only operations the worker may apply. Adding one is a reviewed code
-# change with its own connector and tests, never configuration.
-APPLY_ALLOWLIST = frozenset({SET_PRIVATE, BLOCK_S3, PREVENT_GCS})
 RESOURCE_TYPE = "Microsoft.Storage/storageAccounts/blobServices/containers"
 ANONYMOUS_LEVELS = ("Blob", "Container")
 
@@ -83,19 +72,6 @@ class ReadFailed(Exception):
         self.code = code
         self.transient = transient
         self.retry_after = retry_after
-
-
-class WriteRejected(Exception):
-    """The provider answered and did not make the change."""
-
-    def __init__(self, code: str, *, retry_after: Optional[int] = None) -> None:
-        super().__init__(code)
-        self.code = code
-        self.retry_after = retry_after
-
-
-class WriteUncertain(Exception):
-    """No usable answer arrived, so the change may or may not have been made."""
 
 
 def _retry_after(exc: HttpResponseError) -> Optional[int]:
@@ -167,55 +143,9 @@ class AzureContainerReader:
         return {"read_logging_enabled": enabled}
 
 
-def remediation_credential() -> Any:
-    """The identity used for changes. It never falls back to the scanner's identity."""
-    client_id = os.environ.get("OPENSHIELD_REMEDIATION_CLIENT_ID", "").strip()
-    if not client_id:
-        raise WriteRejected("apply_disabled")
-    secret = os.environ.get("OPENSHIELD_REMEDIATION_CLIENT_SECRET", "")
-    if secret:
-        return ClientSecretCredential(os.environ.get("AZURE_TENANT_ID", ""), client_id, secret)
-    return ManagedIdentityCredential(client_id=client_id)
-
-
-def apply_enabled(provider: str = "azure") -> bool:
-    """Whether this deployment may change settings of ``provider``. Off unless configured."""
-    return os.environ.get("OPENSHIELD_APPLY_CHANGES", "").strip().lower() == "true" and bool(
-        os.environ.get(_IDENTITY_ENV.get(provider, ""), "").strip()
-    )
-
-
-class AzureContainerWriter:
-    """One operation: turn anonymous access off on one container."""
-
-    def __init__(self, ref: ContainerRef, credential: Any = None) -> None:
-        self._ref = ref
-        self._storage = StorageManagementClient(credential or remediation_credential(), ref.subscription, **_TIMEOUTS)
-
-    def set_private(self) -> None:
-        ref = self._ref
-        # A PATCH with only this property leaves every other setting alone.
-        change = self._storage.blob_containers.models.BlobContainer(public_access="None")
-        try:
-            self._storage.blob_containers.update(ref.group, ref.account, ref.container, change)
-        except ClientAuthenticationError as exc:
-            raise WriteRejected("permission_denied") from exc
-        except HttpResponseError as exc:
-            if exc.status_code in (401, 403):
-                raise WriteRejected("permission_denied") from exc
-            if exc.status_code == 429:
-                raise WriteRejected("rate_limited", retry_after=_retry_after(exc)) from exc
-            if exc.status_code and 400 <= exc.status_code < 500 and exc.status_code != 408:
-                raise WriteRejected("provider_rejected") from exc
-            raise WriteUncertain from exc
-        except Exception as exc:
-            # The request may have left before the connection failed.
-            raise WriteUncertain from exc
-
-
 # What an investigation can do for each provider. ``bucket_connectors`` adds AWS
 # and Google Cloud. Anything missing is refused, not attempted.
-CONNECTORS = {"azure": {"parse": parse_container_id, "reader": AzureContainerReader, "writer": AzureContainerWriter}}
+CONNECTORS = {"azure": {"parse": parse_container_id, "reader": AzureContainerReader}}
 
 EVIDENCE_LIMITS = {
     "read_container": "Configuration only. No anonymous request was made.",

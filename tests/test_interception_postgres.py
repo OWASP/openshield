@@ -80,24 +80,6 @@ def test_a_block_stops_a_change_at_approval(lab, rules):  # noqa: F811
     shown = [{key: proposal[key] for key in ("proposal_id", "content_sha256")}]
     fixed = lab.post("/api/proposals/fix", {"message": "fix it", "displayed": shown}, lab.admin)
     assert code(fixed) == (409, "policy_blocked")
-    lab.work()
-    assert lab.cloud.writes == 0
-
-
-@pytest.mark.parametrize("change", ["policy", "asset", "read_only"])
-def test_a_rule_added_after_approval_still_stops_the_worker(lab, rules, change):  # noqa: F811
-    proposal = lab.proposal()
-    assert lab.decide(proposal).status_code == 200
-    if change == "policy":
-        rules.policy("Block")
-    elif change == "asset":
-        rules.asset("Resource name", "STLOGS")
-    else:
-        rules.settings(readOnly=True)
-    lab.work()
-    result = lab.latest(proposal)
-    expected = {"policy": "policy_blocked", "asset": "asset_blocked", "read_only": "read_only"}[change]
-    assert (result["action_status"], result["reason"], lab.cloud.writes) == ("blocked", expected, 0)
 
 
 def test_a_required_model_review_that_is_switched_off_stops_the_change(lab, rules):  # noqa: F811
@@ -113,8 +95,7 @@ def test_without_a_matching_rule_the_change_goes_ahead(lab, rules):  # noqa: F81
     rules.policy("Block", priority=12, target="Inventory")
     rules.asset("Resource group", "other")
     assert lab.decide(proposal).status_code == 200
-    lab.work()
-    assert (lab.latest(proposal)["action_status"], lab.cloud.writes) == ("verified", 1)
+    assert lab.latest(proposal)["action_status"] == "approved"
 
 
 @pytest.mark.parametrize(

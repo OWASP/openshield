@@ -76,7 +76,7 @@ export default function Monitoring({ account, assessed }) {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="flex items-center justify-center">
-          <ScoreGauge score={data.score} maxScore={data.maxScore} />
+          <ScoreGauge score={data.score} maxScore={data.maxScore} status={data.scoreStatus} />
         </Card>
 
         <Card className="lg:col-span-2">
