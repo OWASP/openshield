@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from scanner import attack_test as attack
-from scanner.cloud import cloud_engine
+from scanner.hosted_cloud import cloud_engine
 from tests.test_cloud_scanners import ACCOUNT, PROJECT, amazon, firewall, google_cloud  # noqa: F401
 
 

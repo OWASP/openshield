@@ -15,9 +15,9 @@ from google.auth.exceptions import GoogleAuthError
 from requests import RequestException
 
 from openshield.accounts import AWS, AZURE, GCP
-from scanner.cloud.aws import AwsClient, BLOCKS, PUBLIC_GROUPS, unless
-from scanner.cloud.base import ScanUnavailable
-from scanner.cloud.gcp import BUCKETS, PUBLIC_MEMBERS, GcpClient, GcpError
+from scanner.hosted_cloud.aws import AwsClient, BLOCKS, PUBLIC_GROUPS, unless
+from scanner.hosted_cloud.base import ScanUnavailable
+from scanner.hosted_cloud.gcp import BUCKETS, PUBLIC_MEMBERS, GcpClient, GcpError
 from scanner.container_connector import (
     BLOCK_S3,
     CONNECTORS,

@@ -8,7 +8,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
-from scanner.cloud.base import ANYWHERE, Check, Hit, Rule, ScanUnavailable, Unread, exposed_ports
+from scanner.hosted_cloud.base import ANYWHERE, Check, Hit, Rule, ScanUnavailable, Unread, exposed_ports
 
 ROLE_ENV = "OPENSHIELD_AWS_ROLE_NAME"
 EXTERNAL_ID_ENV = "OPENSHIELD_AWS_EXTERNAL_ID"

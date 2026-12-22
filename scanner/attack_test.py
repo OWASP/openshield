@@ -184,7 +184,7 @@ def _aws(engine: Any, finding: Dict[str, Any]) -> Iterator[Any]:
 
 
 def _gcp(engine: Any, finding: Dict[str, Any]) -> Iterator[Any]:
-    from scanner.cloud.gcp import COMPUTE, SQL
+    from scanner.hosted_cloud.gcp import COMPUTE, SQL
 
     gcp, name = engine.client, finding["resource_name"]
     if finding["rule_id"] == "GCP-STO-001":

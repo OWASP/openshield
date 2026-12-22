@@ -11,7 +11,7 @@ import pytest
 from botocore.exceptions import ClientError
 from botocore.validate import ParamValidator
 
-from scanner.cloud import ScanUnavailable, aws, base, cloud_engine, gcp
+from scanner.hosted_cloud import ScanUnavailable, aws, base, cloud_engine, gcp
 
 ACCOUNT = "123456789012"
 NOW = datetime.now(timezone.utc)

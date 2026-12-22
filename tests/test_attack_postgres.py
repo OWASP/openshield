@@ -9,7 +9,7 @@ from api.agent import tools
 from api.models.finding import DatabaseManager
 from api.models.investigation import InvestigationStore
 from scanner import attack_test, investigation_worker
-from scanner.cloud.base import Check, CloudEngine, Hit, Rule
+from scanner.hosted_cloud.base import Check, CloudEngine, Hit, Rule
 from scanner.container_connector import CONNECTORS
 from tests.conftest import bearer
 from tests.test_multicloud_postgres import Client, aws, run_worker_once  # noqa: F401

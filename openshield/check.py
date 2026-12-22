@@ -36,7 +36,7 @@ def _check_azure(account_id: str) -> Optional[str]:
 
 
 def _check_cloud(provider: str, account_id: str) -> Optional[str]:
-    from scanner.cloud import ScanUnavailable, cloud_engine
+    from scanner.hosted_cloud import ScanUnavailable, cloud_engine
 
     engine = cloud_engine(provider, account_id)
     # One small check shows whether the scanning role is attached, not only that sign-in works.

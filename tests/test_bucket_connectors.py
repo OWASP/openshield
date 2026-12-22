@@ -3,7 +3,7 @@
 import pytest
 
 from scanner import bucket_connectors as buckets
-from scanner.cloud import aws
+from scanner.hosted_cloud import aws
 from scanner.container_connector import CONNECTORS, ReadFailed
 from tests.test_cloud_scanners import ACCOUNT, NOW, PROJECT, amazon, google_cloud  # noqa: F401
 

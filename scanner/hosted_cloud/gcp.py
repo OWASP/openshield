@@ -11,7 +11,7 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2 import service_account
 
-from scanner.cloud.base import ANYWHERE, Check, Hit, Rule, ScanUnavailable, Unread, exposed_ports
+from scanner.hosted_cloud.base import ANYWHERE, Check, Hit, Rule, ScanUnavailable, Unread, exposed_ports
 
 CREDENTIALS_ENV = "OPENSHIELD_GCP_CREDENTIALS"
 KEY_MAX_DAYS = 90

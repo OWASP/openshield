@@ -28,7 +28,7 @@ from api.observability import (
 )
 from openshield.accounts import AZURE, account_ref
 from scanner import attack_test, automation, investigation_worker
-from scanner.cloud import ScanUnavailable, cloud_engine
+from scanner.hosted_cloud import ScanUnavailable, cloud_engine
 from scanner.engine import ScanEngine
 from scanner.enrichment_worker import process_enrichment_job
 from scanner.graph.graph_populator import populate_graph

@@ -7,8 +7,8 @@ import pytest
 
 from api.agent import tools
 from api.models.finding import DatabaseManager
-from scanner import cloud, worker
-from scanner.cloud.base import Check, CloudEngine, Hit, Rule, ScanUnavailable
+from scanner import hosted_cloud, worker
+from scanner.hosted_cloud.base import Check, CloudEngine, Hit, Rule, ScanUnavailable
 from tests.conftest import bearer
 
 RULE = Rule("AWS-T-1", "Test rule", "HIGH", "Storage", "Details", "Fix it")
@@ -153,4 +153,4 @@ def test_results_of_any_cloud_are_stored_and_listed(scoped_app, two_accounts):
 
 def test_an_unknown_provider_has_no_scanner():
     with pytest.raises(ScanUnavailable):
-        cloud.cloud_engine("oracle", "x")
+        hosted_cloud.cloud_engine("oracle", "x")
