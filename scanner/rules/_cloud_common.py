@@ -32,7 +32,7 @@ class Control:
     def evaluate(self, inventory: Inventory, scope: str) -> list[RuleEvaluation]:
         types = {kind for kind, fields in inventory.readers.items() if self.field in fields}
         results = [
-            self._evaluate_resource(resource, inventory.provider)
+            self._evaluate_resource(resource, inventory)
             for resource in inventory.resources.values()
             if self.field in resource.facts
         ]
@@ -46,7 +46,7 @@ class Control:
                 results.append(RuleEvaluation(self.RULE_ID, location, kind, Status.NOT_APPLICABLE, NO_RESOURCES_FOUND))
         return results or [RuleEvaluation(self.RULE_ID, scope, "", Status.ERROR, "INVENTORY_UNAVAILABLE")]
 
-    def _evaluate_resource(self, resource: Resource, provider: str) -> RuleEvaluation:
+    def _evaluate_resource(self, resource: Resource, inventory: Inventory) -> RuleEvaluation:
         args = (self.RULE_ID, resource.resource_id, resource.resource_type)
         value = resource.facts[self.field]
         if value is Unavailable.NOT_APPLICABLE:
@@ -69,6 +69,16 @@ class Control:
                 evidence = {self.field: fact}
         except (TypeError, ValueError, AttributeError):
             return RuleEvaluation(*args, Status.UNKNOWN, MISSING_PROPERTIES)
+        if self.field in {"snapshots", "snapshot_fresh"}:
+            for key in ("snapshot_count", "latest_snapshot_at"):
+                if key in resource.attributes:
+                    evidence[key] = resource.attributes[key]
+            if self.field == "snapshot_fresh":
+                evidence["max_snapshot_age_days"] = inventory.coverage["max_snapshot_age_days"]
+        if self.field == "patch_compliant":
+            for key in ("MissingCount", "FailedCount", "last_patch_operation"):
+                if key in resource.attributes:
+                    evidence[key] = resource.attributes[key]
         if not violation:
             return RuleEvaluation(*args, Status.PASS, evidence=evidence)
         finding = {
@@ -83,7 +93,7 @@ class Control:
             "remediation": self.remediation,
             "playbook": "playbooks/cli/fix_cloud.py",
             "frameworks": dict(self.frameworks),
-            "metadata": {"provider": provider, "control": self.field, **evidence},
+            "metadata": {"provider": inventory.provider, "control": self.field, **evidence},
         }
         return RuleEvaluation(*args, Status.FAIL, evidence=evidence, finding=finding)
 
@@ -185,6 +195,44 @@ CONTROLS = (
         boolean,
     ),
     Control(
+        "IDN-029",
+        "root_access_key",
+        "Root account has access keys",
+        "Migrate consumers to scoped credentials and retire root access keys.",
+        "HIGH",
+        "Identity",
+        CREDENTIALS,
+        boolean,
+    ),
+    Control(
+        "NET-029",
+        "public_ipv4_default",
+        "Subnet assigns a public IPv4 address by default",
+        "Disable default public addressing on subnets intended for private workloads.",
+        "LOW",
+        "Network",
+        NETWORK,
+        boolean,
+    ),
+    Control(
+        "NET-030",
+        "https_only",
+        "Distribution accepts HTTP without redirecting to HTTPS",
+        "Redirect HTTP to HTTPS or require HTTPS for every viewer behavior.",
+        "MEDIUM",
+        "Network",
+        {"NIST": "PR.DS-2", "ISO27001": "A.8.24", "SOC2": "CC6.7"},
+    ),
+    Control(
+        "NET-031",
+        "domain_locked",
+        "Registered domain is unlocked",
+        "Confirm whether a transfer is planned and restore the registrar lock when supported.",
+        "MEDIUM",
+        "Network",
+        ACCESS,
+    ),
+    Control(
         "NET-028",
         "firewall_attached",
         "Instance lacks an active firewall assignment",
@@ -249,6 +297,24 @@ CONTROLS = (
         ACCESS,
     ),
     Control(
+        "CMP-009",
+        "patch_compliant",
+        "Last patch baseline operation reported missing or failed patches",
+        "Review the baseline and maintenance window, apply approved updates and verify the next result.",
+        "MEDIUM",
+        "Compute",
+        {"NIST": "PR.IP-12", "ISO27001": "A.8.8", "SOC2": "CC7.1"},
+    ),
+    Control(
+        "CMP-010",
+        "immutable_tags",
+        "Container repository permits tag replacement",
+        "Use immutable tags for release images and review workflows that reuse tags.",
+        "MEDIUM",
+        "Compute",
+        {"NIST": "PR.DS-6", "ISO27001": "A.8.9", "SOC2": "CC8.1"},
+    ),
+    Control(
         "ENC-001",
         "encrypted",
         "Storage encryption disabled",
@@ -269,9 +335,18 @@ CONTROLS = (
     Control(
         "BAK-008",
         "snapshots",
-        "Instance has no listed snapshot",
+        "Resource has no current snapshot",
         "Review recovery needs and maintain independent backups.",
         "LOW",
+        "Backup",
+        BACKUP,
+    ),
+    Control(
+        "BAK-009",
+        "snapshot_fresh",
+        "Latest snapshot is older than the configured limit",
+        "Review the snapshot schedule, take a new snapshot if appropriate and verify recovery separately.",
+        "MEDIUM",
         "Backup",
         BACKUP,
     ),

@@ -280,17 +280,31 @@ class ScanEngine:
             )
         else:
             inventory = self.inventory
+            # A shared firewall or disk produces one finding irrespective of how
+            # many servers reference it. Preserve those links for remediation.
+            affected = set()
+            partial = set()
+            for finding in findings:
+                servers = inventory.related_servers(finding["resource_id"])
+                if servers:
+                    finding.setdefault("metadata", {})["related_server_ids"] = servers
+                    affected.update(servers)
+                if finding.get("metadata", {}).get("partial"):
+                    partial.add((finding["resource_id"], finding["resource_type"]))
+            if "servers" in inventory.coverage:
+                inventory.coverage["servers"]["with_findings"] = len(affected)
             counts = Counter(e.status for e in evaluations)
             gaps = list(inventory.gaps)
+            gaps.extend(
+                {"scope": key, "resource_type": kind, "reason_code": "PARTIAL_EVIDENCE"}
+                for key, kind in sorted(partial)
+            )
             if not (counts["PASS"] or counts["FAIL"] or gaps or failed_rule_ids):
                 gaps.append({"scope": inventory.scope, "reason_code": "NO_APPLICABLE_CHECKS"})
             result.update(
                 provider=inventory.provider,
                 scope=inventory.scope,
-                inventory=[
-                    {"resource_type": r.resource_type, "resource_id": r.resource_id}
-                    for r in inventory.resources.values()
-                ],
+                inventory=inventory.entries(),
                 coverage={
                     **inventory.coverage,
                     "control_ids": sorted(rule.RULE_ID for rule in self.rules),
