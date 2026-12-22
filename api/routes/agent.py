@@ -10,9 +10,12 @@ from api.agent.runtime import AgentUnavailable, ask
 from api.models.finding import DatabaseManager
 from api.models.workspace import WorkspaceStore
 from api.rate_limit import _check_and_record, rate_limit
-from api.routes.scans import _subscription_is_authorized
+from api.routes.scans import requested_account
+from api.access import is_allowed
 from api.services.model_pool import NoModel, server_model
 from api.services.workspace_schema import ITEM_ID
+from api.validation import ValidationError
+from openshield.accounts import account_ref
 
 agent_bp = Blueprint("agent", __name__)
 logger = logging.getLogger(__name__)
@@ -37,6 +40,7 @@ def agent_query():
     Request body:
         question         (str, required) -- the user's question
         subscription_id  (str, optional) -- falls back to AZURE_SUBSCRIPTION_ID env var
+        account          (str, optional) -- "<provider>:<account id>", instead of subscription_id
         framework        (str, optional) -- compliance framework context
         agent            (str, optional) -- a saved agent; its model, tools and limits apply
         session          (str, optional) -- conversation the recorded activity belongs to
@@ -67,11 +71,12 @@ def agent_query():
 
     user_role = g.user.get("role", "viewer")
 
-    subscription_id = body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID", "")
-    if not subscription_id:
-        return jsonify({"error": "subscription_id is required"}), 400
+    try:
+        cloud, subscription_id = requested_account(body)
+    except ValidationError as exc:
+        return jsonify({"error": str(exc)}), 400
 
-    if not _subscription_is_authorized(subscription_id):
+    if not is_allowed(cloud, subscription_id):
         return jsonify({"error": "subscription_id is not authorized for this deployment"}), 403
 
     # Optional compliance-framework hint inserted into the agent prompt.
@@ -90,6 +95,7 @@ def agent_query():
             result = run_agent(
                 question=agent_question,
                 subscription_id=subscription_id,
+                cloud=cloud,
                 tenant_id=tenant_id,
                 db_conn=db,  # DatabaseManager: read tools use db.conn, scans use admit_scan
                 user_role=user_role,
@@ -101,7 +107,7 @@ def agent_query():
                 db,
                 agent_question,
                 agent_id=agent_id,
-                subscription_id=subscription_id,
+                account=account_ref(cloud, subscription_id),
                 tenant_id=tenant_id,
                 role=user_role,
                 actor=g.user["sub"],

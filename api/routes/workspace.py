@@ -7,7 +7,7 @@ from flask import Blueprint, g, jsonify
 
 from api.access import allowed_accounts, require_principal
 from api.models.finding import DatabaseManager
-from openshield.accounts import AZURE, account_ref
+from openshield.accounts import AWS, AZURE, GCP, account_ref
 
 workspace_bp = Blueprint("workspace", __name__)
 logger = logging.getLogger(__name__)
@@ -17,9 +17,11 @@ WORKER_STALE_SECONDS = 60
 
 _CAPABILITIES = {
     AZURE: ["scan", "findings", "compliance", "attack_paths", "investigate"],
-    # Contabo results are pushed by the collector; this API cannot start one.
-    "contabo": ["findings"],
+    AWS: ["scan", "findings"],
+    GCP: ["scan", "findings"],
 }
+# Results of every other provider are pushed by a collector; this API cannot start one.
+_COLLECTED = ["findings"]
 
 
 def _get_db() -> DatabaseManager:
@@ -52,7 +54,7 @@ def list_accounts():
                     "ref": ref,
                     "provider": provider,
                     "account_id": account_id,
-                    "capabilities": _CAPABILITIES[provider],
+                    "capabilities": _CAPABILITIES.get(provider, _COLLECTED),
                     "latest_scan_id": row.get("scan_id"),
                     "latest_status": row.get("status"),
                     "latest_error": row.get("error_message"),

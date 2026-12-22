@@ -27,7 +27,7 @@ from api.models.workspace import Conflict, WorkspaceStore
 from api.rate_limit import _check_and_record
 from api.services import connections, notifications
 from api.services.model_pool import NoModel, server_model
-from openshield.accounts import AZURE, account_ref, parse_account_ref
+from openshield.accounts import AZURE, account_ref
 
 logger = logging.getLogger("scanner.automation")
 
@@ -44,10 +44,17 @@ _REMEMBERED = 1000
 _CATCH_UP = timedelta(hours=1)
 _TRIGGERS = {"scan": "Task completed", "proposed": "Finding submitted", "decided": "Review completed"}
 
+# Findings of one scan that the other does not have. ``finding_key`` includes the
+# scan ID, so it cannot match across scans.
 _FINDINGS = """
     SELECT f.id, f.rule_id, f.rule_name, f.severity, f.category, f.description, f.resource_id, f.resource_name
-    FROM findings f WHERE f.scan_id = %s AND NOT EXISTS (
-        SELECT 1 FROM findings other WHERE other.scan_id = %s AND other.finding_key = f.finding_key)
+    FROM findings f JOIN scans later ON later.scan_id = %(later)s
+    WHERE f.scan_id = %(scan)s AND NOT EXISTS (
+        SELECT 1 FROM findings other WHERE other.scan_id = %(other)s
+          AND other.rule_id = f.rule_id AND lower(other.resource_id) IS NOT DISTINCT FROM lower(f.resource_id))
+      -- A rule that could not run says nothing about its earlier findings.
+      AND NOT (f.scan_id <> later.scan_id AND COALESCE(
+          later.compliance_mapping_snapshot -> '_scan_rule_outcomes' -> 'failed_rule_ids', '[]'::jsonb) ? f.rule_id)
     ORDER BY f.id
 """
 
@@ -110,10 +117,10 @@ def collect(db: DatabaseManager, store: WorkspaceStore) -> tuple:
                 (scan["provider"], scan["subscription_id"], scan["completed_at"]),
             )
             previous = (cur.fetchone() or {}).get("scan_id")
-            cur.execute(_FINDINGS, (scan["scan_id"], previous))
+            cur.execute(_FINDINGS, {"scan": scan["scan_id"], "other": previous, "later": scan["scan_id"]})
             events += _finding_events(cur.fetchall(), scan, resolved=False)
             if previous:
-                cur.execute(_FINDINGS, (previous, scan["scan_id"]))
+                cur.execute(_FINDINGS, {"scan": previous, "other": scan["scan_id"], "later": scan["scan_id"]})
                 events += _finding_events(cur.fetchall(), scan, resolved=True)
             triggers.append({"kind": "scan", "account": scan["account"], "about": f"Scan {scan['scan_id']} completed."})
         cur.execute(
@@ -158,11 +165,11 @@ def collect(db: DatabaseManager, store: WorkspaceStore) -> tuple:
     return events[:_MAX_EVENTS], triggers
 
 
-def _azure_accounts() -> List[str]:
+def _accounts() -> List[str]:
     allowed = deployment_accounts()
     default = os.environ.get("AZURE_SUBSCRIPTION_ID", "").strip()
     refs = set(allowed or []) or ({account_ref(AZURE, default)} if default else set())
-    return sorted(ref for ref in refs if ref.startswith(AZURE + ":"))
+    return sorted(refs)
 
 
 def due_agents(store: WorkspaceStore, triggers: List[Dict[str, str]], now: Optional[datetime] = None) -> List[tuple]:
@@ -179,12 +186,12 @@ def due_agents(store: WorkspaceStore, triggers: List[Dict[str, str]], now: Optio
             if planned <= now < planned + _CATCH_UP and store.get_state(key).get("day") != str(now.date()):
                 # Recorded first: after a crash a run is skipped, never repeated.
                 store.set_state(key, {"day": str(now.date())})
-                runs += [(agent, account, "This is the daily scheduled run.") for account in _azure_accounts()]
+                runs += [(agent, account, "This is the daily scheduled run.") for account in _accounts()]
         else:
             runs += [
                 (agent, trigger["account"], trigger["about"])
                 for trigger in triggers
-                if _TRIGGERS[trigger["kind"]] == agent["trigger"] and trigger["account"].startswith(AZURE + ":")
+                if _TRIGGERS[trigger["kind"]] == agent["trigger"]
             ]
     return runs
 
@@ -201,7 +208,7 @@ def _ask(
         db,
         question,
         agent_id=agent_id,
-        subscription_id=parse_account_ref(account)[1],
+        account=account,
         tenant_id=os.environ.get("OPENSHIELD_TENANT_ID") or os.environ.get("AZURE_TENANT_ID") or "local",
         role="viewer",
         actor=actor,
@@ -252,13 +259,15 @@ def answer_message(db_url: str, bot: dict, message: dict) -> None:
     text, users = message.get("text"), _ids(bot.get("users"))
     if chat not in _ids(bot.get("chats")) or (users and sender not in users) or not isinstance(text, str):
         return
-    accounts = _azure_accounts()
+    # One Azure subscription answers even when other clouds are connected.
+    accounts = _accounts()
+    accounts = [ref for ref in accounts if ref.startswith(AZURE + ":")] or accounts
     db = DatabaseManager(db_url)
     try:
         if text.split(maxsplit=1)[:1] in (["/start"], ["/help"]):
             reply = "Ask a question about your cloud posture."
         elif len(accounts) != 1:
-            reply = "The bot answers when exactly one Azure subscription is authorized on the server."
+            reply = "The bot needs exactly one authorized Azure subscription, or exactly one account of another cloud."
         else:
             try:
                 who = {"actor": f"telegram:{sender}", "session": f"tg-{chat}"[:64]}

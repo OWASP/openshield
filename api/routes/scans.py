@@ -14,7 +14,7 @@ from api.validation import (
     require_json_object,
     uuid_string,
 )
-from openshield.accounts import AZURE
+from openshield.accounts import AZURE, SCANNED, parse_account_ref
 
 scans_bp = Blueprint("scans", __name__)
 logger = logging.getLogger(__name__)
@@ -39,6 +39,21 @@ def _subscription_is_authorized(subscription_id: str) -> bool:
     left unset. A token that names its own accounts is limited to those too.
     """
     return is_allowed(AZURE, subscription_id)
+
+
+def requested_account(body: dict) -> tuple[str, str]:
+    """Return ``(provider, account_id)`` named by ``account`` or ``subscription_id``."""
+    if body.get("account"):
+        if body.get("subscription_id"):
+            raise ValidationError("send either account or subscription_id")
+        try:
+            return parse_account_ref(body["account"])
+        except ValueError as exc:
+            raise ValidationError("account is invalid") from exc
+    subscription_id = body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
+    if not subscription_id:
+        raise ValidationError("subscription_id is required")
+    return AZURE, subscription_id
 
 
 def _get_db() -> DatabaseManager:
@@ -98,9 +113,10 @@ def get_scan_status(scan_id):
 
 @scans_bp.post("/api/scans/trigger")
 def trigger_scan():
-    """Trigger an asynchronous scan against the configured subscription.
+    """Trigger an asynchronous scan of one Azure, AWS or Google Cloud account.
 
-    Accepts an optional JSON body with ``subscription_id``. Falls back to the
+    Accepts an optional JSON body with ``subscription_id``, or ``account`` as
+    ``<provider>:<account id>``. Falls back to the
     ``AZURE_SUBSCRIPTION_ID`` environment variable if not provided.
 
     Returns 202 Accepted with the scan_id immediately.
@@ -108,16 +124,19 @@ def trigger_scan():
     try:
         raw_body = request.get_json(silent=True)
         body = {} if raw_body is None and not request.data else require_json_object(raw_body)
-        reject_unknown_fields(body, {"subscription_id"})
-        subscription_id = body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
-
-        if not subscription_id:
+        reject_unknown_fields(body, {"subscription_id", "account"})
+        if not body.get("account") and not (body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")):
             return jsonify({"error": "subscription_id is required"}), 400
-        subscription_id = uuid_string(subscription_id, "subscription_id")
+        provider, subscription_id = requested_account(body)
+        if provider == AZURE:
+            subscription_id = uuid_string(subscription_id, "subscription_id")
 
-        if not _subscription_is_authorized(subscription_id):
+        if not is_allowed(provider, subscription_id):
             logger.warning("Scan trigger rejected: subscription %s is not on the authorized allowlist", subscription_id)
             return jsonify({"error": "Subscription is not authorized for this deployment"}), 403
+
+        if provider not in SCANNED:
+            return jsonify({"error": "An outside collector scans this provider"}), 400
 
         # A trigger's only semantic input is subscription_id, and an
         # Idempotency-Key is scoped to one subscription (see
@@ -136,6 +155,7 @@ def trigger_scan():
             admitted, created = db.admit_scan(
                 scan_id,
                 subscription_id,
+                provider=provider,
                 idempotency_key=idempotency_key,
                 max_scans_per_hour=_configured_hourly_quota(),
             )

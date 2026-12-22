@@ -14,7 +14,7 @@ from api.agent.guardrails import wrap_untrusted
 from api.models.workspace import WorkspaceStore
 from api.services import external_tools, interception
 from api.services.model_pool import ModelPool, NoModel
-from openshield.accounts import AZURE, account_ref
+from openshield.accounts import AZURE, parse_account_ref
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +115,7 @@ def ask(
     question: str,
     *,
     agent_id: str,
-    subscription_id: str,
+    account: str,
     tenant_id: str,
     role: str,
     actor: str,
@@ -124,7 +124,7 @@ def ask(
     admit: Callable[[str, int], bool],
     max_seconds: int,
 ) -> dict:
-    """Answer ``question`` as the saved agent ``agent_id``.
+    """Answer ``question`` about ``account`` as the saved agent ``agent_id``.
 
     ``fallback`` holds the provider arguments of the server's own model, used
     when no saved profile is active and usable.
@@ -137,7 +137,7 @@ def ask(
     if agent.get("disabled"):
         raise AgentUnavailable("agent_disabled")
 
-    account = account_ref(AZURE, subscription_id)
+    cloud, subscription_id = parse_account_ref(account)
     entry = {"session": session, "agent": agent["name"]}
     if settings["binding"]:
         # The findings an agent reads come from this scan, so its activity is listed with it.
@@ -176,9 +176,10 @@ def ask(
             return ""
         finding = args.get("finding_id")
         row = db.get_finding_by_id(finding, accounts=[account]) if type(finding) is int else None
-        resource_id = (row or {}).get("resource_id") or f"/subscriptions/{subscription_id}"
+        whole = f"/subscriptions/{subscription_id}" if cloud == AZURE else account
+        resource_id = (row or {}).get("resource_id") or whole
         try:
-            interception.check(items, action, interception.resource(resource_id, AZURE, subscription_id))
+            interception.check(items, action, interception.resource(resource_id, cloud, subscription_id))
         except interception.Blocked as blocked:
             return blocked.code
         return ""
@@ -206,6 +207,7 @@ def ask(
     return run_agent(
         question=question,
         subscription_id=subscription_id,
+        cloud=cloud,
         tenant_id=tenant_id,
         db_conn=db,
         **(fallback or {"provider": "", "api_key": ""}),

@@ -6,12 +6,13 @@ partial list would make every missing finding look resolved.
 """
 
 import json
+import re
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from openshield.accounts import parse_account_ref
+from openshield.accounts import AZURE, PROVIDER_PATTERN, parse_account_ref
 from openshield.severity import SeverityContractError, normalize_severity
 
 CONTRACT = json.loads(
@@ -87,8 +88,12 @@ def parse_collection(document: Any) -> dict:
     raw = _fields(document, "collection", "collection")
     if raw["contract_version"] != CONTRACT["version"]:
         raise CollectionError(f"contract_version must be {CONTRACT['version']}")
-    if raw["provider"] not in CONTRACT["providers"]:
-        raise CollectionError("provider is not supported")
+    provider = raw["provider"]
+    if not isinstance(provider, str) or not re.fullmatch(PROVIDER_PATTERN, provider):
+        raise CollectionError("provider must be 2 to 32 lowercase letters, digits or hyphens")
+    if provider == AZURE:
+        # Compliance and lifecycle read Azure results as a full run of OpenShield's own rules.
+        raise CollectionError("OpenShield scans Azure accounts itself")
     if raw["status"] not in CONTRACT["statuses"]:
         raise CollectionError("status is not supported")
     try:

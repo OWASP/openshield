@@ -25,12 +25,13 @@ from api.agent import guardrails
 from api.agent import tools as _tools
 from api.services import ai_provider
 from api.services.ai_guard import _QUESTION_MAX, clean_text
+from openshield.accounts import AZURE, provider_label
 
 logger = logging.getLogger(__name__)
 
 _ANSWER_MAX = 4000
 
-_SYSTEM_PROMPT = """You are a CSPM (Cloud Security Posture Management) security assistant for Azure.
+_SYSTEM_PROMPT = """You are a CSPM (Cloud Security Posture Management) security assistant for {cloud}.
 
 Answer ONLY from the results of the tools below. Never invent findings, scores,
 compliance percentages, or resource names. Any count, list, or compliance
@@ -140,6 +141,7 @@ def _dispatch_tool(
     subscription_id: str,
     tenant_id: str,
     user_role: str = "viewer",
+    cloud: str = AZURE,
 ) -> Any:
     """Call the named tool. Returns the tool result or an error dict.
 
@@ -155,7 +157,7 @@ def _dispatch_tool(
     read_conn = getattr(db_conn, "conn", db_conn)
     try:
         if tool_name == "scan_subscription":
-            return _tools.scan_subscription(db_conn, subscription_id, tenant_id)
+            return _tools.scan_subscription(db_conn, subscription_id, tenant_id, cloud)
         if tool_name == "get_findings":
             return _tools.get_findings(
                 read_conn,
@@ -163,21 +165,24 @@ def _dispatch_tool(
                 tenant_id,
                 severity=args.get("severity"),
                 state=args.get("state"),
+                cloud=cloud,
             )
         if tool_name == "get_compliance_posture":
-            return _tools.get_compliance_posture(db_conn, args.get("framework", "cis"), subscription_id, tenant_id)
+            return _tools.get_compliance_posture(
+                db_conn, args.get("framework", "cis"), subscription_id, tenant_id, cloud
+            )
         if tool_name == "get_attack_paths":
             return _tools.get_attack_paths(read_conn, str(args.get("scan_id", "")), tenant_id)
         if tool_name == "explain_finding":
             finding_id = args.get("finding_id")
             if not isinstance(finding_id, int):
                 return {"error": "finding_id is required and must be an integer"}
-            return _tools.explain_finding(read_conn, finding_id, subscription_id, tenant_id)
+            return _tools.explain_finding(read_conn, finding_id, subscription_id, tenant_id, cloud)
         if tool_name == "suggest_remediation":
             finding_id = args.get("finding_id")
             if not isinstance(finding_id, int):
                 return {"error": "finding_id is required and must be an integer"}
-            return _tools.suggest_remediation(read_conn, finding_id, subscription_id, tenant_id)
+            return _tools.suggest_remediation(read_conn, finding_id, subscription_id, tenant_id, cloud)
         return {"error": "unknown_tool"}
     except Exception as exc:  # noqa: BLE001
         logger.warning("Tool %r raised an exception: %s", tool_name, exc)
@@ -205,6 +210,7 @@ def run_agent(
     on_call: Callable[..., None] = None,
     deadline: float = None,
     max_transcript: int = None,
+    cloud: str = AZURE,
 ) -> dict:
     """Run the native tool-use agent loop and return a grounded answer.
 
@@ -236,7 +242,9 @@ def run_agent(
     extra_tools = extra_tools or {}
     offered = (TOOL_SCHEMAS if tools is None else tools) + [schema for schema, _ in extra_tools.values()]
     allowed = {schema["function"]["name"] for schema in offered}
-    system = f"{_SYSTEM_PROMPT}\n\n{instructions}" if instructions else _SYSTEM_PROMPT
+    system = _SYSTEM_PROMPT.format(cloud=provider_label(cloud))
+    if instructions:
+        system = f"{system}\n\n{instructions}"
 
     def _final(text: Any, confidence: str) -> dict:
         return {
@@ -309,7 +317,7 @@ def run_agent(
                     logger.warning("Tool %r raised an exception: %s", name, exc)
                     result = {"error": "tool_failed"}
             else:
-                result = _dispatch_tool(name, args, db_conn, subscription_id, tenant_id, user_role)
+                result = _dispatch_tool(name, args, db_conn, subscription_id, tenant_id, user_role, cloud)
             tools_used.append(name)
             if on_call is not None:
                 on_call(name, args, round((time.monotonic() - started) * 1000), not _is_error_result(result))

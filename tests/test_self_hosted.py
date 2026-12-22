@@ -88,7 +88,7 @@ def test_the_token_command_signs_in_with_the_chosen_role(client, capsys):
         (["--name", " ", "--role", "admin"], {}),
         (["--name", "Ada", "--role", "admin", "--hours", "0"], {}),
         (["--name", "Ada", "--role", "admin", "--hours", "1000"], {}),
-        (["--name", "Ada", "--role", "admin", "--account", "nope:1"], {}),
+        (["--name", "Ada", "--role", "admin", "--account", "aws:1"], {}),
         (["--name", "Ada", "--role", "admin"], {"JWT_SECRET": "short"}),
         (["--name", "Ada", "--role", "admin"], {"OPENSHIELD_AUTH_MODE": "oidc"}),
     ],

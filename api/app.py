@@ -9,6 +9,7 @@ from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from api.access import deployment_accounts
 from api.auth import SHARED_SECRET_MODE, KNOWN_ROLES, WRITE_ROLES, TokenRejected, build_verifier
 from api.models.finding import DatabaseManager, get_pool_stats
 from api.traffic import register_traffic
@@ -198,7 +199,7 @@ def create_app() -> Flask:
             "Do not use this setting with real Azure scan data in production."
         )
 
-    if not os.environ.get("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS"):
+    if deployment_accounts() is None:
         logger.warning(
             "!!! SECURITY WARNING: OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS NOT SET !!! "
             "Any authenticated operator/admin token can trigger a scan against any "

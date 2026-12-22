@@ -15,6 +15,7 @@ import psycopg2.extras
 import psycopg2.pool
 from psycopg2 import extensions
 
+from openshield.accounts import AZURE, SCANNED
 from openshield.severity import (
     CONTRACT_VERSION,
     normalize_severity,
@@ -609,10 +610,11 @@ class DatabaseManager:
                 # Completion creates one durable job in this same fenced
                 # transaction. The scan_id uniqueness constraint makes result
                 # replay harmless and prevents duplicate enrichment delivery.
+                # Enrichment and lifecycle tracking know Azure rules only.
                 cur.execute(
                     """
                     INSERT INTO enrichment_jobs (job_id, scan_id, status, attempt_count, checkpoint)
-                    VALUES (%s, %s, 'pending', 0, 0)
+                    SELECT %s, scan_id, 'pending', 0, 0 FROM scans WHERE scan_id = %s AND provider = 'azure'
                     ON CONFLICT (scan_id) DO NOTHING
                     """,
                     (str(uuid.uuid4()), scan_result["scan_id"]),
@@ -623,7 +625,7 @@ class DatabaseManager:
                 cur.execute(
                     """
                     INSERT INTO lifecycle_jobs (job_id, scan_id, status, attempt_count)
-                    VALUES (%s, %s, 'pending', 0)
+                    SELECT %s, scan_id, 'pending', 0 FROM scans WHERE scan_id = %s AND provider = 'azure'
                     ON CONFLICT (scan_id) DO NOTHING
                     """,
                     (str(uuid.uuid4()), scan_result["scan_id"]),
@@ -1317,6 +1319,7 @@ class DatabaseManager:
         scan_id: str,
         subscription_id: str,
         *,
+        provider: str = AZURE,
         idempotency_key: Optional[str] = None,
         max_scans_per_hour: int = 0,
     ) -> tuple[Dict[str, Any], bool]:
@@ -1381,14 +1384,15 @@ class DatabaseManager:
                 cur.execute(
                     """
                     INSERT INTO scans (
-                        scan_id, subscription_id, started_at, status, attempt_count,
+                        scan_id, provider, subscription_id, started_at, status, attempt_count,
                         idempotency_key
                     )
-                    VALUES (%s, %s, %s, 'pending', 0, %s)
+                    VALUES (%s, %s, %s, %s, 'pending', 0, %s)
                     RETURNING *
                     """,
                     (
                         scan_id,
+                        provider,
                         subscription_id,
                         datetime.now(timezone.utc).isoformat(),
                         idempotency_key,
@@ -1473,7 +1477,7 @@ class DatabaseManager:
                     WHERE scan_id = (
                         SELECT scan_id
                         FROM scans
-                        WHERE status = 'pending' AND provider = 'azure'
+                        WHERE status = 'pending' AND provider = ANY(%s)
                           AND (%s IS NULL OR scan_id = %s::uuid)
                         ORDER BY started_at ASC
                         FOR UPDATE SKIP LOCKED
@@ -1481,7 +1485,7 @@ class DatabaseManager:
                     )
                     RETURNING *
                     """,
-                    (lease_owner, lease_seconds, scan_id, scan_id),
+                    (lease_owner, lease_seconds, list(SCANNED), scan_id, scan_id),
                 )
                 row = cur.fetchone()
             conn.commit()

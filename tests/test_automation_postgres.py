@@ -78,20 +78,21 @@ def feed(lab, two_accounts, monkeypatch):  # noqa: F811
     lab.collect = lambda: automation.collect(lab.db, lab.store)
     assert lab.collect() == ([], [])
 
-    def finish_scan(account, rules, severity="HIGH"):
+    def finish_scan(account, rules, severity="HIGH", failed=()):
         scan_id, now = str(uuid.uuid4()), datetime.now(timezone.utc)
         with psycopg2.connect(os.environ["DATABASE_URL"]) as conn, conn.cursor() as cur:
             cur.execute(
-                """INSERT INTO scans (scan_id, provider, subscription_id, started_at, completed_at, status)
-                   VALUES (%s, 'azure', %s, %s, %s, 'completed')""",
-                (scan_id, account, now, now),
+                """INSERT INTO scans (scan_id, provider, subscription_id, started_at, completed_at, status,
+                       compliance_mapping_snapshot)
+                   VALUES (%s, 'azure', %s, %s, %s, 'completed', %s)""",
+                (scan_id, account, now, now, json.dumps({"_scan_rule_outcomes": {"failed_rule_ids": list(failed)}})),
             )
             for rule, asset in rules:
                 cur.execute(
                     """INSERT INTO findings (scan_id, rule_id, rule_name, severity, category, resource_id,
                            resource_name, description, detected_at, finding_key)
                        VALUES (%s, %s, %s, %s, 'Storage', %s, %s, 'Details', now(), %s)""",
-                    (scan_id, rule, f"Rule {rule}", severity, f"/r/{asset}", asset, f"{rule}:{asset}"),
+                    (scan_id, rule, f"Rule {rule}", severity, f"/r/{asset}", asset, f"{scan_id}:{rule}:{asset}"),
                 )
         return scan_id
 
@@ -125,6 +126,9 @@ def test_only_new_findings_are_announced_once_grouped_by_rule(feed):
         ("No longer reported: Rule NEW-1", ["b"], True),
         ("No longer reported: Rule NEW-2", ["a"], True),
     ]
+    # A check that could not run does not mean its findings are gone.
+    feed.finish_scan(account, [], failed=["NEW-1"])
+    assert feed.collect()[0] == []
 
 
 @pytest.mark.parametrize(
@@ -267,7 +271,7 @@ def test_agents_follow_their_trigger_and_can_be_turned_off(feed):
     feed.put("agents/reviews", {"name": "Reviews", "trigger": "Review completed"})
     trigger = {"kind": "scan", "account": f"azure:{feed.accounts.a}", "about": "Scan done."}
     assert [run[0]["id"] for run in automation.due_agents(feed.store, [trigger])] == ["after"]
-    assert automation.due_agents(feed.store, [{**trigger, "account": "contabo:1"}]) == []
+    assert [run[1] for run in automation.due_agents(feed.store, [{**trigger, "account": "aws:1"}])] == ["aws:1"]
 
 
 def test_the_bot_answers_only_allowed_people(feed, model, service, monkeypatch):  # noqa: F811

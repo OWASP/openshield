@@ -85,7 +85,7 @@ class _FakeDM:
         self.quotas = []
         self.compliance_calls: list = []
 
-    def admit_scan(self, scan_id, subscription_id, *, idempotency_key=None, max_scans_per_hour=0):
+    def admit_scan(self, scan_id, subscription_id, *, provider="azure", idempotency_key=None, max_scans_per_hour=0):
         self.calls.append((scan_id, subscription_id))
         self.quotas.append(max_scans_per_hour)
         if self._raises is not None:

@@ -25,7 +25,9 @@ from api.observability import (
     configure_logging,
     init_sentry,
 )
+from openshield.accounts import AZURE
 from scanner import automation, investigation_worker
+from scanner.cloud import ScanUnavailable, cloud_engine
 from scanner.engine import ScanEngine
 from scanner.enrichment_worker import process_enrichment_job
 from scanner.graph.graph_populator import populate_graph
@@ -209,7 +211,11 @@ def run_worker():
             )
             heartbeat.start()
             try:
-                engine = ScanEngine(subscription_id)
+                provider = scan.get("provider", AZURE)
+                if provider == AZURE:
+                    engine = ScanEngine(subscription_id)
+                else:
+                    engine = cloud_engine(provider, subscription_id)
                 result = engine.run_scan(scan_id)
 
                 # Update result with completion metadata
@@ -258,6 +264,8 @@ def run_worker():
 
                 # Sanitize public error message
                 public_error = "An internal error occurred during the scan. Please check the logs."
+                if isinstance(exc, ScanUnavailable):
+                    public_error = str(exc)
                 try:
                     db.update_scan_status(
                         scan_id,
