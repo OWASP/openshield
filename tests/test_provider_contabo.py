@@ -40,7 +40,20 @@ def payload(items: list, page: int = 1, pages: int = 1, total: int | None = None
 class Session:
     def __init__(self) -> None:
         self.data = {
-            "users": [payload([{"userId": "user", "enabled": True, "totp": False, "roles": [], "email": "private"}])],
+            "users": [
+                payload(
+                    [
+                        {
+                            "userId": "user",
+                            "enabled": True,
+                            "totp": False,
+                            "emailVerified": True,
+                            "roles": [],
+                            "email": "private",
+                        }
+                    ]
+                )
+            ],
             "firewalls": [payload([FIREWALL])],
             "compute/instances": [payload([{"instanceId": 1}], 1, 2, 2), payload([{"instanceId": 2}], 2, 2, 2)],
             "compute/instances/1/snapshots": [
@@ -101,7 +114,7 @@ def test_native_scan_and_bucket_metadata(monkeypatch) -> None:
     result = ScanEngine(inventory=contabo.Contabo(Session(), {"object": {}}).inventory()).run_scan()
     assert result["scope"] == "contabo://test"
     assert result["status"] == "completed"
-    assert "email" not in json.dumps(result)
+    assert '"email"' not in json.dumps(result) and '"private"' not in json.dumps(result)
     assert {f["rule_id"] for f in result["findings"]} == {
         "NET-002",
         "NET-028",
@@ -110,21 +123,26 @@ def test_native_scan_and_bucket_metadata(monkeypatch) -> None:
         "STOR-013",
         "STOR-011",
     }
-    assert result["coverage"]["evaluations"] == {"PASS": 8, "FAIL": 6, "NOT_APPLICABLE": 1}
+    assert result["coverage"]["evaluations"] == {"PASS": 12, "FAIL": 6, "NOT_APPLICABLE": 2}
     s3.list_buckets.assert_called_with(ContinuationToken="second")
 
 
 def test_compliant_firewall_and_user() -> None:
     session = Session()
     session.data["users"] = [
-        payload([{"enabled": True, "userId": "a", "totp": True, "roles": []}, {"enabled": False, "userId": "b"}])
+        payload(
+            [
+                {"enabled": True, "userId": "a", "totp": True, "emailVerified": True, "roles": []},
+                {"enabled": False, "userId": "b"},
+            ]
+        )
     ]
     session.data["firewalls"] = [payload([dict(FIREWALL, rules={"inbound": [dict(ALLOW, destPorts=["443"])]})])]
     session.data["object-storages"] = [payload([])]
     result = ScanEngine(inventory=contabo.Contabo(session, {}).inventory()).run_scan()
     assert result["status"] == "completed"
     assert {f["rule_id"] for f in result["findings"]} == {"BAK-008", "NET-028"}
-    assert result["coverage"]["evaluations"]["NOT_APPLICABLE"] == 6
+    assert result["coverage"]["evaluations"]["NOT_APPLICABLE"] == 9
 
 
 def test_firewall_denial_and_no_storage_keys(monkeypatch) -> None:
@@ -188,9 +206,9 @@ def test_untrusted_storage_endpoint_rejected_before_sdk_import() -> None:
         contabo.storage_client({"s3Url": "https://eu2.contabostorage.com.example.org"}, {})
 
 
-def report(session, max_age=None):
+def report(session, max_age=None, **options):
     session.data.pop("object-storages", None)
-    return ScanEngine(inventory=contabo.Contabo(session, {}).inventory("test", max_age)).run_scan()
+    return ScanEngine(inventory=contabo.Contabo(session, {}).inventory("test", max_age, **options)).run_scan()
 
 
 def test_server_inventory_links_customer_services_without_disclosing_records():
@@ -204,7 +222,9 @@ def test_server_inventory_links_customer_services_without_disclosing_records():
     session.data["vips"] = [payload([{"vipId": "vip", "resourceType": "instances", "resourceId": 1}])]
     session.data["private-networks"] = [payload([{"privateNetworkId": 14, "instances": [{"instanceId": 1}]}])]
     session.data["dns/zones"] = [payload([{"zoneName": "example.org"}])]
-    session.data["domains"] = [payload([{"domain": "example.org", "locked": False}])]
+    session.data["domains"] = [
+        payload([{"domain": "example.org", "locked": False, "status": "ready", "dnssecKeys": ["fixture"]}])
+    ]
     session.data["dns/zones/example.org/records"] = [payload([{"recordId": 2, "data": "secret-txt", "type": "TXT"}])]
     session.data["roles"] = [payload([{"roleId": "role"}])]
     session.data["users"][0]["data"][0]["roles"] = [{"admin": "true", "roleId": "role"}]
@@ -360,3 +380,108 @@ def test_denied_customer_discovery_preserves_current_scope_but_reports_partial()
     assert next(accounts) == "test"
     with pytest.raises(PermissionError):
         next(accounts)
+
+
+@pytest.mark.parametrize(
+    "admin,access,verified,role_status,email_status",
+    [
+        ("false", "true", False, "FAIL", "FAIL"),
+        (False, False, True, "PASS", "PASS"),
+        (True, True, True, "NOT_APPLICABLE", "PASS"),
+        (False, "unknown", "true", "UNKNOWN", "UNKNOWN"),
+    ],
+)
+def test_enabled_user_identity_and_scope(admin, access, verified, role_status, email_status):
+    session = Session()
+    session.data["users"][0]["data"][0].update(
+        emailVerified=verified, roles=[{"admin": admin, "accessAllResources": access}]
+    )
+    scan = report(session)
+    checks = {e["rule_id"]: e["status"] for e in scan["evaluations"] if e["resource_type"] == "users"}
+    assert checks["IDN-031"] == role_status and checks["IDN-030"] == email_status
+    assert '"private"' not in json.dumps(scan)
+
+
+@pytest.mark.parametrize(
+    "status,keys,expected",
+    [
+        ("ready", '["private-key-metadata"]', "PASS"),
+        ("ready", "[]", "FAIL"),
+        ("ready", None, "UNKNOWN"),
+        ("ready", "invalid", "UNKNOWN"),
+        ("ready", [None], "UNKNOWN"),
+        ("processing", [], "NOT_APPLICABLE"),
+        ("error", [], "UNKNOWN"),
+    ],
+)
+def test_domain_key_presence_uses_only_ready_domains(status, keys, expected):
+    session = Session()
+    session.data["domains"] = [
+        payload([{"domain": "example.org", "status": status, "locked": True, "dnssecKeys": keys}])
+    ]
+    scan = report(session)
+    assert [e["status"] for e in scan["evaluations"] if e["rule_id"] == "NET-034"] == [expected]
+    assert "private-key-metadata" not in str(scan)
+
+
+@pytest.mark.parametrize(
+    "expires,expected",
+    [
+        ([-1], "NOT_APPLICABLE"),
+        ([1, 2], "FAIL"),
+        ([1, 10], "PASS"),
+        ([1, None], "UNKNOWN"),
+        ([10, None], "PASS"),
+    ],
+)
+def test_remaining_snapshot_lifetime_is_independent_of_snapshot_age(expires, expected):
+    session = Session()
+    now = datetime.now(timezone.utc)
+    snapshots = [
+        {
+            "instanceId": 1,
+            "snapshotId": str(index),
+            "createdDate": (now - timedelta(days=10)).isoformat(),
+            "autoDeleteDate": (now + timedelta(days=days)).isoformat() if days is not None else None,
+        }
+        for index, days in enumerate(expires)
+    ]
+    session.data["compute/instances/1/snapshots"] = [payload(snapshots)]
+    scan = report(session, 7, valid_days=5)
+    checks = {e["rule_id"]: e for e in scan["evaluations"] if e["resource_id"].endswith("/instances/1")}
+    lifetime = checks["BAK-011"]
+    assert lifetime["status"] == expected
+    if expected in ("PASS", "FAIL"):
+        assert lifetime["evidence"]["min_snapshot_valid_days"] == 5
+        assert lifetime["evidence"]["last_expiry_at"] == max(s["autoDeleteDate"] or "" for s in snapshots)
+        assert checks["BAK-009"]["status"] == "FAIL"
+    assert scan["coverage"]["min_snapshot_valid_days"] == 5
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_owner_tags_preserve_known_assignments_on_a_later_denial(partial):
+    session = Session()
+    session.data["tags"] = [payload([{"tagId": "a", "name": "Private Ops"}, {"tagId": "b", "name": "Finance"}])]
+    session.data["tags/a/assignments"] = [payload([{"tagId": "a", "resourceType": "instance", "resourceId": 1}])]
+    session.data["tags/b/assignments"] = [403 if partial else payload([])]
+    scan = report(session, owner_tags=["Private Ops", "Finance"])
+    rows = [e["status"] for e in scan["evaluations"] if e["rule_id"] == "GOV-011"]
+    assert rows == ["PASS", "ERROR" if partial else "FAIL"]
+    assert "Private Ops" not in str(scan) and "Finance" not in str(scan)
+    assert "owner_tag" not in contabo.READERS["compute/instances"]
+    assert scan["status"] == ("incomplete" if partial else "completed")
+
+
+def test_service_grants_preserve_port_and_source_pairing_and_ignore_inactive_rules():
+    session = Session()
+    inbound = [
+        dict(ALLOW, destPorts='["6379","27017","2049"]', srcCidr={"ipv4": ["AnyIPv4"]}),
+        dict(ALLOW, destPorts=["1-65535"], srcCidr={"ipv4": ["192.0.2.0/24"]}),
+        dict(ALLOW, destPorts=["445", "5432"], action="drop"),
+        dict(ALLOW, destPorts=["1-65535"], status="inactive"),
+    ]
+    session.data["firewalls"] = [payload([dict(FIREWALL, rules={"inbound": inbound})])]
+    scan = report(session)
+    evidence = {f["rule_id"]: f["metadata"] for f in scan["findings"] if "unrestricted_ports" in f["metadata"]}
+    assert {k: m["unrestricted_ports"] for k, m in evidence.items()} == {"NET-032": [6379, 27017], "NET-033": [2049]}
+    assert all(len(m["related_server_ids"]) == 1 for m in evidence.values())

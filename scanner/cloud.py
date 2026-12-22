@@ -73,32 +73,48 @@ class Snapshots:
     count: int = 0
     latest: datetime | None = None
     incomplete: bool = False
+    last_expiry: datetime | None = None
+    unknown_expiry: bool = False
 
     def observe(self, created: Any, now: datetime, expires: Any = None) -> None:
         try:
             when = timestamp(created)
             if when > now:
                 raise ValueError("Snapshot creation is in the future")
-            if expires is not None and timestamp(expires) <= now:
-                return
+            if expires is None:
+                self.unknown_expiry = True
+            else:
+                expiry = timestamp(expires)
+                if expiry <= now:
+                    return
+                if self.last_expiry is None or expiry > self.last_expiry:
+                    self.last_expiry = expiry
             self.count += 1
             if self.latest is None or self.latest < when:
                 self.latest = when
         except (ValueError, TypeError, OverflowError):
             self.incomplete = True
 
-    def evidence(self, now: datetime, days: int | None) -> Row:
+    def evidence(self, now: datetime, days: int | None, valid_days: int | None = None) -> Row:
         if self.incomplete:
-            return {"snapshots": Unavailable.MISSING, "snapshot_fresh": Unavailable.MISSING}
+            return dict.fromkeys(("snapshots", "snapshot_fresh", "snapshot_lifetime"), Unavailable.MISSING)
         result: Row = {
             "snapshots": bool(self.count),
             "snapshot_count": self.count,
             "snapshot_fresh": Unavailable.NOT_APPLICABLE,
+            "snapshot_lifetime": Unavailable.NOT_APPLICABLE,
         }
         if self.latest:
             result["latest_snapshot_at"] = self.latest.isoformat()
             if days:
                 result["snapshot_fresh"] = now - self.latest <= timedelta(days=days)
+            if valid_days:
+                if self.last_expiry:
+                    result["last_expiry_at"] = self.last_expiry.isoformat()
+                if self.last_expiry and self.last_expiry - now >= timedelta(days=valid_days):
+                    result["snapshot_lifetime"] = True
+                else:
+                    result["snapshot_lifetime"] = Unavailable.MISSING if self.unknown_expiry else False
         return result
 
 

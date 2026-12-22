@@ -189,9 +189,9 @@ for service, operation in (
     assert session.client(service).can_paginate(operation), operation
 for provider, module, scope, kind, name, native, rule_id in (
     ('aws', aws_client, 'aws://123456789012/us-east-1', 'ec2/volume', 'vol-123',
-     {'Encrypted': False, 'snapshots': True}, 'ENC-001'),
+     {'Encrypted': False, 'snapshots': True, 'State': 'in-use'}, 'ENC-001'),
     ('contabo', contabo_client, 'contabo://test', 'users', 'user',
-     {'enabled': True, 'totp': False, 'roles': []}, 'IDN-007'),
+     {'enabled': True, 'totp': False, 'roles': [], 'emailVerified': True}, 'IDN-007'),
     ('gcp', gcp_client, 'gcp://projects/demo-project', 'compute.googleapis.com/Instance', 'vm',
      {'canIpForward': True}, 'NET-016'),
 ):

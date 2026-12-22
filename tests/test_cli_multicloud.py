@@ -69,6 +69,12 @@ def test_provider_output(providers, capsys, provider, flags, expected) -> None:
         ["--provider", "aws", "--max-snapshot-age-days", "3.5"],
         ["--provider", "gcp", "--max-snapshot-age-days", "7"],
         ["--max-snapshot-age-days", "7"],
+        ["--owner-tag", "Team"],
+        ["--provider", "gcp", "--owner-tag", "Team"],
+        ["--provider", "aws", "--owner-tag", "  "],
+        ["--provider", "contabo", "--owner-tag", "Team\n"],
+        ["--provider", "aws", "--min-snapshot-valid-days", "2"],
+        ["--provider", "contabo", "--min-snapshot-valid-days", "0"],
         ["--provider", "gcp", "--project-id", "../../unrelated"],
         ["--provider", "gcp", "--project-id", ""],
         ["--region", "us-east-1"],
@@ -157,3 +163,21 @@ def test_explicit_azure_inventory_and_legacy_invocation(monkeypatch, capsys) -> 
     assert result["inventory"][0]["resource_id"] == "item"
     assert result["coverage"]["evaluations"] == {"UNKNOWN": 1}
     assert engine.client.tenant_id == "tenant"
+
+
+@pytest.mark.parametrize("provider,expected_count", [("aws", 33), ("contabo", 18)])
+def test_extra_cloud_policies_are_opt_in(providers, capsys, provider, expected_count):
+    args = ["scan", "--provider", provider, "--format", "json"]
+    assert cli.main(args) == 0
+    controls = json.loads(capsys.readouterr().out)["coverage"]["control_ids"]
+    assert {"BAK-011", "BAK-009", "GOV-011"}.isdisjoint(controls)
+    flags = ["--owner-tag", "Team", "--owner-tag", "Ops", "--max-snapshot-age-days", "7"]
+    if provider == "contabo":
+        flags.extend(["--min-snapshot-valid-days", "2"])
+    assert cli.main([*args, *flags]) == 0
+    result = json.loads(capsys.readouterr().out)
+    selected = result["coverage"]["control_ids"]
+    assert len(selected) == expected_count
+    assert {"BAK-009", "GOV-011"} <= set(selected)
+    assert ("BAK-011" in selected) == (provider == "contabo")
+    assert "owner_tag" not in json.dumps(result["inventory"])

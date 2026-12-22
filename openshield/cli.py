@@ -51,6 +51,8 @@ def _report(result: dict, output_format: str) -> None:
                 print("Patch evidence: " + ", ".join(f"{k}={v}" for k, v in servers["patch_evidence"].items()))
         if "max_snapshot_age_days" in coverage:
             print(f"Snapshot age limit: {coverage['max_snapshot_age_days']} days")
+        if "min_snapshot_valid_days" in coverage:
+            print(f"Minimum remaining snapshot lifetime: {coverage['min_snapshot_valid_days']} days")
         print(f"Selected controls: {len(coverage['control_ids'])}")
         print("Evaluations: " + ", ".join(f"{k}={v}" for k, v in coverage["evaluations"].items()))
         for key in ("regions", "excluded_regions"):
@@ -127,12 +129,16 @@ def _scan(args: argparse.Namespace) -> dict:
         client = aws.connect(args.profile)
         if args.account_id and args.account_id != client.account:
             raise ScopeUnavailable
-        return ScanEngine(inventory=client.inventory(args.region, args.max_snapshot_age_days)).run_scan()
+        return ScanEngine(
+            inventory=client.inventory(args.region, args.max_snapshot_age_days, args.owner_tag)
+        ).run_scan()
     if args.provider == "contabo":
         from scanner import contabo_client as contabo
 
         return ScanEngine(
-            inventory=contabo.connect().inventory(args.customer_id, args.max_snapshot_age_days)
+            inventory=contabo.connect().inventory(
+                args.customer_id, args.max_snapshot_age_days, args.owner_tag, args.min_snapshot_valid_days
+            )
         ).run_scan()
     if args.provider == "gcp":
         from scanner import gcp_client as gcp
@@ -206,6 +212,12 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--account-id", help="Require this AWS account ID before scanning")
     scan.add_argument("--customer-id", help="Require this Contabo customer ID before scanning")
     scan.add_argument("--max-snapshot-age-days", help="Check AWS EBS and Contabo snapshot freshness against this limit")
+    scan.add_argument("--min-snapshot-valid-days", help="Require a Contabo snapshot valid for at least this many days")
+    scan.add_argument(
+        "--owner-tag",
+        action="append",
+        help="Approved AWS tag key or Contabo tag name for server ownership (repeatable)",
+    )
     scan.add_argument("--region", action="append", help="AWS region (repeatable, defaults to all enabled regions)")
     scan.add_argument("--project-id", help="Google Cloud project ID or number (defaults to the ADC project)")
     scan.add_argument(
@@ -226,7 +238,9 @@ def main(argv: list[str] | None = None) -> int:
             and args.provider not in (None, "azure")
             or args.customer_id is not None
             and args.provider != "contabo"
-            or args.max_snapshot_age_days is not None
+            or args.min_snapshot_valid_days is not None
+            and args.provider != "contabo"
+            or (args.max_snapshot_age_days is not None or args.owner_tag)
             and args.provider not in ("aws", "contabo")
         ):
             return _failure(args, "invalid_configuration", "Cloud target options must match --provider.")
@@ -243,10 +257,16 @@ def main(argv: list[str] | None = None) -> int:
             return _failure(args, "invalid_configuration", "Provide a twelve-digit AWS account ID.")
         if args.customer_id is not None and not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", args.customer_id):
             return _failure(args, "invalid_configuration", "Provide a valid Contabo customer ID.")
-        if args.max_snapshot_age_days is not None:
-            if not re.fullmatch(r"[1-9][0-9]{0,5}", args.max_snapshot_age_days):
-                return _failure(args, "invalid_configuration", "Use a positive whole number of snapshot age days.")
-            args.max_snapshot_age_days = int(args.max_snapshot_age_days)
+        if any(
+            tag.strip() != tag or not tag or not tag.isprintable() or len(tag) > 128 for tag in args.owner_tag or []
+        ):
+            return _failure(args, "invalid_configuration", "Provide an explicit ownership tag name.")
+        for option in ("max_snapshot_age_days", "min_snapshot_valid_days"):
+            days = getattr(args, option)
+            if days is not None:
+                if not re.fullmatch(r"[1-9][0-9]{0,5}", days):
+                    return _failure(args, "invalid_configuration", "Use a positive whole number of days.")
+                setattr(args, option, int(days))
         if args.project_id is not None:
             from scanner.gcp_client import PROJECT_ID
 

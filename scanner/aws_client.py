@@ -429,9 +429,15 @@ class AWS:
         extra = inventory.record(scope, kind, arn, {}, inventory_only=True)
         extra.attributes["discovered_by"] = source
 
-    def inventory(self, regions: list[str] | None = None, max_age: int | None = None) -> Inventory:
+    def inventory(
+        self, regions: list[str] | None = None, max_age: int | None = None, owner_tags: list[str] | None = None
+    ) -> Inventory:
         self.known_arns.clear()
-        inventory = Inventory("aws", self.scope, snapshot_readers(READERS, "ec2/volume", max_age), LIMITS)
+        readers = snapshot_readers(READERS, "ec2/volume", max_age)
+        if owner_tags:
+            instance = {**readers["ec2/instance"], "owner_tag": partial(has_owner, frozenset(owner_tags))}
+            readers = {**readers, "ec2/instance": instance}
+        inventory = Inventory("aws", self.scope, readers, LIMITS)
         if max_age:
             inventory.coverage["max_snapshot_age_days"] = max_age
         inventory.collect(self.scope, "iam/account", self._account_summary())
@@ -744,6 +750,35 @@ def backups(database: Row) -> bool | Unavailable:
     return days > 0
 
 
+def has_owner(approved: frozenset[str], instance: Row) -> bool:
+    for tag in rows(instance.get("Tags", [])):
+        if identifier(tag["Key"]) in approved and tag.get("Value", "").strip():
+            identifier(tag["Value"])
+            return True
+    return False
+
+
+def volume_idle(volume: Row) -> bool | Unavailable:
+    state = volume["State"]
+    if state in {"creating", "deleting", "deleted"}:
+        return Unavailable.NOT_APPLICABLE
+    if state not in {"available", "in-use"}:
+        raise ValueError("Indeterminate volume state")
+    if state == "available" and rows(volume.get("Attachments", [])):
+        raise ValueError("Inconsistent volume attachment state")
+    return state == "available"
+
+
+def deletion_protected(database: Row) -> bool | Unavailable:
+    if database.get("DBClusterIdentifier") and "DBInstanceIdentifier" in database:
+        return Unavailable.NOT_APPLICABLE
+    return boolean(database["DeletionProtection"])
+
+
+def address_associated(address: Row) -> bool:
+    return any(identifier(address[k]) for k in ("AssociationId", "NetworkInterfaceId", "InstanceId") if k in address)
+
+
 def api_unrestricted(item: Row) -> bool:
     config = item["details"]()["cluster"]["resourcesVpcConfig"]
     if not boolean(config["endpointPublicAccess"]):
@@ -824,11 +859,17 @@ READERS: Readers = {
         "versioning": bucket_versioning,
         "public_acl": public_acl,
     },
-    "ec2/security-group": {"ingress": ingress},
+    "ec2/security-group": {"ingress": ingress, "service_ingress": ingress},
+    "ec2/elastic-ip": {"address_associated": address_associated},
     "ec2/vpc": {"flow_logs": lambda vpc: vpc["logging"]},
     "ec2/subnet": {"public_ipv4_default": lambda subnet: subnet["MapPublicIpOnLaunch"]},
     "ec2/instance": {"metadata_tokens": metadata_tokens},
-    "ec2/volume": {"encrypted": lambda volume: volume["Encrypted"], "snapshots": lambda volume: volume["snapshots"]},
+    "ec2/volume": {
+        "encrypted": lambda volume: volume["Encrypted"],
+        "snapshots": lambda volume: volume["snapshots"],
+        "unattached_volume": volume_idle,
+    },
+    "backup/backup-vault": {"vault_lock": lambda vault: vault["Locked"]},
     "ec2/snapshot": {"encrypted": lambda snapshot: snapshot["Encrypted"]},
     "ssm/managed-instance": {"patch_compliant": patch_compliant},
     "cloudfront/distribution": {"https_only": https_only},
@@ -849,8 +890,13 @@ READERS: Readers = {
         "database_public": lambda db: boolean(db["PubliclyAccessible"]),
         "encrypted": lambda db: db["StorageEncrypted"],
         "automatic_backups": backups,
+        "deletion_protection": deletion_protected,
     },
-    "rds/cluster": {"automatic_backups": backups, "encrypted": lambda cluster: cluster["StorageEncrypted"]},
+    "rds/cluster": {
+        "automatic_backups": backups,
+        "encrypted": lambda cluster: cluster["StorageEncrypted"],
+        "deletion_protection": deletion_protected,
+    },
     "eks/cluster": {"api_unrestricted": api_unrestricted},
     "kms/key": {"key_rotation": key_rotation},
     "secretsmanager/secret": {"secret_schedule": lambda secret: secret.get("RotationEnabled", False)},
