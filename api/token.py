@@ -27,6 +27,10 @@ def issue(name: str, role: str, hours: float, accounts: List[str], secret: str) 
     claims = {"sub": name, "role": role, "iat": now, "exp": now + int(hours * 3600)}
     if accounts:
         claims["accounts"] = [account_ref(*parse_account_ref(value)) for value in accounts]
+    # Chat records the tenant of every question, as identity provider tokens do.
+    tenant = os.environ.get("OPENSHIELD_TENANT_ID") or os.environ.get("AZURE_TENANT_ID")
+    if tenant:
+        claims["tid"] = tenant.strip()
     for claim, variable in (("iss", "JWT_ISSUER"), ("aud", "JWT_AUDIENCE")):
         if os.environ.get(variable, "").strip():
             claims[claim] = os.environ[variable].strip()
