@@ -73,8 +73,8 @@ def agent_query():
 
     try:
         cloud, subscription_id = requested_account(body)
-    except ValidationError as exc:
-        return jsonify({"error": str(exc)}), 400
+    except ValidationError:
+        return jsonify({"error": "Invalid account selection"}), 400
 
     if not is_allowed(cloud, subscription_id):
         return jsonify({"error": "subscription_id is not authorized for this deployment"}), 403
@@ -121,7 +121,7 @@ def agent_query():
     except AgentUnavailable as refusal:
         return jsonify({"error": "This agent is not available", "code": refusal.code}), 409
     except Exception:
-        logger.exception("Unexpected error in agent_query")
+        logger.error("Unexpected error in agent_query")
         return jsonify({"error": "internal server error"}), 500
 
     return jsonify(

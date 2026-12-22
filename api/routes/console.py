@@ -52,7 +52,7 @@ def _handled(view):
         except Conflict as conflict:
             return jsonify({"error": _CONFLICTS[conflict.code], "code": conflict.code}), 409
         except Exception:
-            logger.exception("Workspace request failed: %s", request.path)
+            logger.error("Workspace request failed")
             return jsonify({"error": "The workspace service could not complete this request"}), 500
 
     return wrapped
@@ -218,5 +218,5 @@ def test_bot():
     """Ask Telegram who the configured bot is."""
     try:
         return jsonify({"name": str(connections.telegram("getMe").get("username", ""))})
-    except connections.ConnectionFailed as exc:
-        return jsonify({"error": str(exc), "code": "bot_unavailable"}), 502
+    except connections.ConnectionFailed:
+        return jsonify({"error": "Bot connection unavailable", "code": "bot_unavailable"}), 502

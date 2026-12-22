@@ -106,9 +106,9 @@ def submit_review(finding_id):
     except PlaybookUnavailable:
         return _conflict("no_playbook", "The remediation playbook file is not available")
     except interception.Blocked as blocked:
-        return _conflict(blocked.code, str(blocked))
-    except Exception as exc:
-        logger.error("Failed to submit review for finding %s: %s", finding_id, exc)
+        return _conflict(blocked.code, "Operation blocked by policy")
+    except Exception:
+        logger.error("Failed to submit review for finding")
         return jsonify({"error": "Failed to submit the review"}), 500
 
 
@@ -133,8 +133,8 @@ def list_reviews():
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except AccountForbidden:
         return forbidden_account()
-    except Exception as exc:
-        logger.error("Failed to list reviews: %s", exc)
+    except Exception:
+        logger.error("Failed to list reviews")
         return jsonify({"error": "Failed to retrieve reviews"}), 500
 
 
@@ -151,8 +151,8 @@ def get_review(action_id):
         return jsonify({**review, "history": gate.get_audit_trail(action_id)})
     except ValidationError:
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
-    except Exception as exc:
-        logger.error("Failed to get review %s: %s", action_id, exc)
+    except Exception:
+        logger.error("Failed to get review")
         return jsonify({"error": "Failed to retrieve the review"}), 500
 
 
@@ -192,11 +192,11 @@ def decide_review(action_id):
     except (PlaybookChanged, PlaybookUnavailable):
         return _conflict("playbook_changed", "The playbook changed after this review was submitted", "PROPOSED")
     except interception.Blocked as blocked:
-        return _conflict(blocked.code, str(blocked), "PROPOSED")
+        return _conflict(blocked.code, "Operation blocked by policy", "PROPOSED")
     except InvalidTransition as exc:
         return _conflict("already_decided", "This review was already decided", exc.current)
-    except Exception as exc:
-        logger.error("Failed to decide review %s: %s", action_id, exc)
+    except Exception:
+        logger.error("Failed to decide review")
         return jsonify({"error": "Failed to record the decision"}), 500
 
 
@@ -211,6 +211,6 @@ def list_activity():
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except AccountForbidden:
         return forbidden_account()
-    except Exception as exc:
-        logger.error("Failed to list activity: %s", exc)
+    except Exception:
+        logger.error("Failed to list activity")
         return jsonify({"error": "Failed to retrieve activity"}), 500

@@ -31,8 +31,8 @@ def record_collection():
         if outcome == "conflict":
             return jsonify({"error": "scan_id is already in use"}), 409
         return jsonify({"scan_id": collection["scan_id"], "outcome": outcome}), 201 if outcome == "created" else 200
-    except CollectionError as exc:
-        return jsonify({"error": str(exc)}), 400
-    except Exception as exc:
-        logger.error("Failed to store collection: %s", exc)
+    except CollectionError:
+        return jsonify({"error": "Invalid collection payload"}), 400
+    except Exception:
+        logger.error("Failed to store collection")
         return jsonify({"error": "Failed to store the collection"}), 500

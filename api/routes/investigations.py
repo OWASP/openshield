@@ -88,9 +88,9 @@ def _handled(view):
         except Refused as refusal:
             return jsonify({"error": _REFUSALS[refusal.code], "code": refusal.code}), 409
         except interception.Blocked as blocked:
-            return jsonify({"error": str(blocked), "code": blocked.code}), 409
+            return jsonify({"error": "Operation blocked by policy", "code": blocked.code}), 409
         except Exception:
-            logger.exception("Investigation request failed: %s", request.path)
+            logger.error("Investigation request failed")
             return jsonify({"error": "The investigation service could not complete this request"}), 500
 
     return wrapped
