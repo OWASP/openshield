@@ -30,8 +30,14 @@ GUIDANCE = {
     "aws": {
         "ingress": "Review EC2 security group rule IDs and narrow the affected inbound CIDR. Keep recovery access.",
         "mfa": "Check Organizations root access management first. Do not create credentials for a credentialless root.",
-        "encrypted": "Test an encrypted snapshot copy and restore to a new EBS volume or RDS database before cutover.",
+        "encrypted": "Use the service's encrypted migration or restore workflow and verify the copy before cutover.",
         "metadata_tokens": "Test IMDSv2 on every workload before requiring tokens.",
+        "patch_compliant": "Review the Systems Manager baseline and maintenance window before patching or rebooting.",
+        "public_ipv4_default": "Check dependencies on public addressing before changing the subnet launch setting.",
+        "root_access_key": "Identify key usage, migrate to scoped roles and verify access before removing root keys.",
+        "snapshots": "Review EBS snapshot and AWS Backup recovery points and choose a tested recovery plan.",
+        "https_only": "Review every CloudFront cache behavior and clients before requiring HTTPS.",
+        "immutable_tags": "Review repository exclusions and build pipelines before enforcing immutable tags.",
     },
     "gcp": {
         "ingress": "Review VPC firewall targets and priorities before updating source ranges. Keep recovery access.",
@@ -86,8 +92,9 @@ def change_contabo(field: str, target: tuple[str, ...]) -> None:
             raise ValueError("Bucket not visible to supplied credentials")
         s3.put_bucket_versioning(Bucket=parts[0], VersioningConfiguration={"Status": "Enabled"})
     elif field == "snapshots":
-        if not any(str(item["instanceId"]) == resource for item in client.records("compute/instances")):
-            raise ValueError("Instance not found")
+        instance = next(item for item in client.records("compute/instances") if str(item["instanceId"]) == resource)
+        if not contabo_client.server_capabilities(instance)[1]:
+            raise ValueError("Instance does not support snapshots")
         if client.customer != customer or client.has_snapshot(resource):
             raise ValueError("Customer mismatch or snapshot already exists")
         response = client.session.post(

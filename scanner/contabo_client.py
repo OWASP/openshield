@@ -2,7 +2,9 @@
 
 import json
 import os
+import re
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from functools import partial
 from typing import Any
 from uuid import uuid4
@@ -17,12 +19,18 @@ from scanner.cloud import (
     Ingress,
     parse_grants,
     Readers,
+    Resource,
+    ScopeUnavailable,
+    Snapshots,
     Unavailable,
     boolean,
     bucket_versioning,
     public_acl,
+    public_grant,
     identifier,
+    resource_id,
     rows,
+    snapshot_readers,
 )
 
 TOKEN_URL = "https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token"
@@ -36,11 +44,17 @@ COLLECTIONS = {
     "private-networks": "privateNetworkId",
     "vips": "vipId",
     "dns/zones": "zoneName",
+    "domains": "domain",
+    "roles": "roleId",
+    "tags": "tagId",
+    "compute/images": "imageId",
 }
 LIMITS = (
     "Only resources visible to this API identity. Firewall checks describe provider configuration.",
-    "Snapshot presence does not establish backup freshness or recoverability.",
-    "Bucket ACLs and versioning only. No bucket policy, object, guest, encryption or logging assessment.",
+    "The admin check covers explicit flags on enabled users and their listed roles.",
+    "Provider snapshots are distinct from off-server backups and restore testing.",
+    "Guest settings, dedicated servers outside the instance API and effective reachability are not assessed.",
+    "Bucket ACLs, versioning and unconditional public grants only. Conditional or ambiguous grants need review.",
 )
 
 
@@ -120,6 +134,7 @@ def buckets(storage: Row, keys: Row) -> Iterator[tuple[str, Row]]:
             name,
             {
                 "acl": partial(client.get_bucket_acl, Bucket=name),
+                "policy": partial(bucket_public_policy, client, name),
                 "versioning": partial(client.get_bucket_versioning, Bucket=name),
             },
         )
@@ -131,8 +146,27 @@ def resource_key(value: Any) -> str:
     return identifier(value)
 
 
-def attached_instances(firewalls: list[Row]) -> set[str]:
-    attached = set()
+def bucket_public_policy(client: Any, name: str) -> bool | Unavailable:
+    """Only report explicit, unconditional public grants. Never export a raw policy."""
+    try:
+        statements = json.loads(client.get_bucket_policy(Bucket=name)["Policy"])["Statement"]
+    except Exception as exc:
+        if getattr(exc, "response", {}).get("Error", {}).get("Code") == "NoSuchBucketPolicy":
+            return False
+        raise
+    return public_grant(statements)
+
+
+def server_capabilities(instance: Row) -> tuple[bool, bool]:
+    """Identify known product exclusions for firewalls and snapshots."""
+    product = " ".join(str(instance.get("productName", "")).split()).casefold()
+    dedicated = product.startswith(("dedicated server", "bare metal"))
+    excluded = re.match(r"^(?:storage vps|(?:cloud )?vds|max performance vps)\b", product)
+    return not dedicated, not dedicated and not excluded
+
+
+def attached_instances(firewalls: list[Row]) -> dict[str, set[str]]:
+    attached: dict[str, set[str]] = {}
     for firewall in firewalls:
         if firewall["status"] != "active":
             continue
@@ -140,7 +174,7 @@ def attached_instances(firewalls: list[Row]) -> set[str]:
         for instance in rows(firewall["instances"]):
             key = resource_key(instance["instanceId"])
             if statuses[key] == "ok":
-                attached.add(key)
+                attached.setdefault(key, set()).add(resource_key(firewall["firewallId"]))
     return attached
 
 
@@ -150,6 +184,22 @@ class Contabo:
         self.keys = keys
         self.customer: str | None = None
 
+    def customers(self) -> Iterator[str]:
+        # Account discovery must never change the active account or token.
+        found = False
+        try:
+            for item in self.records("me/accounts"):
+                found = True
+                yield resource_key(item["customerId"])
+        except PermissionError:
+            if not found:
+                for item in self.records("users"):
+                    yield resource_key(item["customerId"])
+            raise
+        if not found:
+            for item in self.records("users"):
+                yield resource_key(item["customerId"])
+
     def records(self, path: str) -> Iterator[Row]:
         page = 1
         count = 0
@@ -157,13 +207,15 @@ class Contabo:
         while True:
             response = self.session.get(
                 f"{API}/{path}",
-                params={"page": page, "size": 100},
+                params={"page": page, "size": 100, **({"standardImage": "false"} if path == "compute/images" else {})},
                 headers={"x-request-id": str(uuid4())},
                 timeout=(5, 30),
                 allow_redirects=False,
             )
             if response.status_code == 401:
                 raise AuthenticationFailed
+            if response.status_code == 403:
+                raise PermissionError
             if response.status_code != 200:
                 raise RuntimeError("Contabo API unavailable")
             body = response.json()
@@ -179,10 +231,11 @@ class Contabo:
                 raise ValueError("Inconsistent page")
             for item in items:
                 customer = resource_key(item["customerId"])
-                if self.customer is None:
-                    self.customer = customer
-                if self.customer != customer:
-                    raise ValueError("Inconsistent customer")
+                if path != "me/accounts":
+                    if self.customer is None:
+                        self.customer = customer
+                    if self.customer != customer:
+                        raise ValueError("Inconsistent customer")
                 yield item
                 count += 1
             if page >= pages:
@@ -191,18 +244,25 @@ class Contabo:
                 return
             page += 1
 
-    def has_snapshot(self, instance_id: str) -> bool:
+    def _snapshots(self, instance_id: str) -> Iterator[Row]:
         if not instance_id.isdecimal():
             raise ValueError("Invalid instance id")
-        found = False
         for snapshot in self.records(f"compute/instances/{instance_id}/snapshots"):
             if resource_key(snapshot["instanceId"]) != instance_id:
                 raise ValueError("Unexpected snapshot scope")
             identifier(snapshot["snapshotId"])
-            found = True
-        return found
+            yield snapshot
 
-    def inventory(self) -> Inventory:
+    def has_snapshot(self, instance_id: str) -> bool:
+        snapshots = Snapshots()
+        now = datetime.now(timezone.utc)
+        for item in self._snapshots(instance_id):
+            snapshots.observe(item.get("createdDate"), now, item.get("autoDeleteDate"))
+        if snapshots.incomplete:
+            raise ValueError("Cannot confirm snapshot eligibility")
+        return bool(snapshots.count)
+
+    def inventory(self, customer_id: str | None = None, max_age: int | None = None) -> Inventory:
         collections: dict[str, list[Row]] = {}
         failed = set()
         expired = False
@@ -212,7 +272,12 @@ class Contabo:
                 failed.add(kind)
                 continue
             try:
-                collections[kind].extend(self.records(kind))
+                for item in self.records(kind):
+                    if customer_id and self.customer != customer_id:
+                        raise ScopeUnavailable
+                    collections[kind].append(item)
+            except ScopeUnavailable:
+                raise
             except AuthenticationFailed:
                 if self.customer is None:
                     raise
@@ -221,8 +286,13 @@ class Contabo:
             except Exception:
                 failed.add(kind)
 
+        if customer_id and self.customer is None:
+            raise ScopeUnavailable
         scope = "contabo://" + (self.customer or "current")
-        inventory = Inventory("contabo", scope, READERS, LIMITS)
+        inventory = Inventory("contabo", scope, snapshot_readers(READERS, "compute/instances", max_age), LIMITS)
+        inventory.coverage["servers"] = {}
+        if max_age:
+            inventory.coverage["max_snapshot_age_days"] = max_age
         attached = None
         if "firewalls" not in failed:
             try:
@@ -240,21 +310,97 @@ class Contabo:
                 self._storage(inventory, resources)
                 continue
             if kind == "compute/instances":
-                inventory.collect(scope, kind, self._instances(resources, attached))
+                inventory.collect(
+                    scope,
+                    kind,
+                    self._instances(inventory, resources, attached, max_age),
+                    partial(describe_server, inventory),
+                )
             else:
                 inventory.collect(scope, kind, ((resource_key(item[COLLECTIONS[kind]]), item) for item in resources))
+        self._relationships(inventory, collections)
         return inventory
 
-    def _instances(self, resources: list[Row], attached: set[str] | None) -> Iterator[tuple[str, Row]]:
+    def _instances(
+        self, inventory: Inventory, resources: list[Row], attached: dict[str, set[str]] | None, max_age: int | None
+    ) -> Iterator[tuple[str, Row]]:
         for instance in resources:
             key = resource_key(instance["instanceId"])
-            yield (
-                key,
-                {
-                    "attached": key in attached if attached is not None else None,
-                    "snapshots": partial(self.has_snapshot, key),
-                },
-            )
+            server = resource_id(inventory.scope, "compute/instances", key)
+            firewalls_supported, snapshots_supported = server_capabilities(instance)
+            data = {
+                k: instance.get(k)
+                for k in (
+                    "region",
+                    "osType",
+                    "productName",
+                    "status",
+                    "imageId",
+                    "cpuCores",
+                    "ramMb",
+                    "diskMb",
+                    "ipConfig",
+                )
+            }
+            data["attached"] = key in attached if attached is not None else Unavailable.ERROR
+            if attached:
+                for firewall in attached.get(key, ()):
+                    inventory.associate(server, resource_id(inventory.scope, "firewalls", firewall))
+            if not firewalls_supported:
+                data["attached"] = Unavailable.NOT_APPLICABLE
+            data["snapshots"] = data["snapshot_fresh"] = Unavailable.NOT_APPLICABLE
+            if snapshots_supported:
+                snapshots = Snapshots()
+                try:
+                    for item in self._snapshots(key):
+                        snap = inventory.record(server, "snapshots", identifier(item["snapshotId"]), {})
+                        snap.describe(item, "createdDate", "autoDeleteDate")
+                        inventory.associate(server, snap.resource_id)
+                        snapshots.observe(item.get("createdDate"), inventory.observed_at, item.get("autoDeleteDate"))
+                    data.update(snapshots.evidence(inventory.observed_at, max_age))
+                except Exception:
+                    data["snapshots"] = data["snapshot_fresh"] = Unavailable.ERROR
+                    inventory.unavailable(server, "snapshots")
+            yield key, data
+
+    def _relationships(self, inventory: Inventory, collections: dict[str, list[Row]]) -> None:
+        scope = inventory.scope
+        for kind in ("private-networks", "vips", "tags", "dns/zones"):
+            for item in collections[kind]:
+                try:
+                    key = resource_key(item[COLLECTIONS[kind]])
+                    asset = resource_id(scope, kind, key)
+                    if kind == "private-networks":
+                        for vm in rows(item["instances"]):
+                            inventory.associate(
+                                resource_id(scope, "compute/instances", resource_key(vm["instanceId"])), asset
+                            )
+                    elif (
+                        kind == "vips"
+                        and item.get("resourceType") in ("instances", "instance")
+                        and item.get("resourceId")
+                    ):
+                        inventory.associate(
+                            resource_id(scope, "compute/instances", resource_key(item["resourceId"])), asset
+                        )
+                    elif kind == "tags":
+                        if not re.fullmatch(r"[A-Za-z0-9-]+", key):
+                            raise ValueError("Invalid tag")
+                        for assignment in self.records(f"tags/{key}/assignments"):
+                            if resource_key(assignment["tagId"]) != key:
+                                raise ValueError("Unexpected tag")
+                            if assignment["resourceType"] in ("instance", "instances"):
+                                server = resource_id(scope, "compute/instances", resource_key(assignment["resourceId"]))
+                                inventory.associate(server, asset)
+                    elif kind == "dns/zones":
+                        if not re.fullmatch(r"[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*[.]?", key):
+                            raise ValueError("Invalid zone")
+                        for record in self.records(f"dns/zones/{key}/records"):
+                            # DNS values can contain verification tokens. Only retain the ID and type.
+                            entry = inventory.record(asset, "dns/records", resource_key(record["recordId"]), {})
+                            entry.describe(record, "type")
+                except Exception:
+                    inventory.unavailable(scope, kind, "RELATED_INVENTORY_UNAVAILABLE")
 
     def _storage(self, inventory: Inventory, resources: list[Row]) -> None:
         if not resources:
@@ -299,10 +445,52 @@ def ingress(firewall: Row) -> list[Ingress | Unavailable] | Unavailable:
     return parse_grants(firewall["rules"]["inbound"], inbound_grant)
 
 
+def describe_server(inventory: Inventory, server: Resource, data: Row) -> None:
+    inventory.servers.add(server.resource_id)
+    server.describe(
+        data,
+        "region",
+        "osType",
+        "productName",
+        "status",
+        "cpuCores",
+        "ramMb",
+        "diskMb",
+        "snapshot_count",
+        "latest_snapshot_at",
+    )
+    if isinstance(data.get("ipConfig"), dict):
+        for version in ("v4", "v6"):
+            config = data["ipConfig"].get(version)
+            if isinstance(config, dict) and config.get("ip"):
+                server.attributes[f"ip{version}_assigned"] = True
+    if data.get("imageId"):
+        inventory.associate(
+            server.resource_id, resource_id(inventory.scope, "compute/images", identifier(data["imageId"]))
+        )
+
+
+def admin_flag(value: Any) -> bool:
+    if isinstance(value, str):
+        return {"true": True, "false": False}[value]
+    return boolean(value)
+
+
+def direct_admin(user: Row) -> bool | Unavailable:
+    if not boolean(user["enabled"]):
+        return Unavailable.NOT_APPLICABLE
+    return admin_flag(user.get("admin", False)) or any(admin_flag(role["admin"]) for role in rows(user["roles"]))
+
+
 READERS: Readers = {
-    "users": {"mfa": lambda user: boolean(user["totp"]) if boolean(user["enabled"]) else Unavailable.NOT_APPLICABLE},
+    "users": {
+        "mfa": lambda user: boolean(user["totp"]) if boolean(user["enabled"]) else Unavailable.NOT_APPLICABLE,
+        "direct_admin": direct_admin,
+    },
     "firewalls": {"ingress": ingress},
-    "compute/instances": {"firewall_attached": lambda vm: vm["attached"], "snapshots": lambda vm: vm["snapshots"]()},
+    "domains": {"domain_locked": lambda domain: domain["locked"]},
+    "compute/instances": {"firewall_attached": lambda vm: vm["attached"], "snapshots": lambda vm: vm["snapshots"]},
+    "snapshots": {},
     "object-storages": {},  # Parent of the individual buckets.
-    "s3/bucket": {"public_acl": public_acl, "versioning": bucket_versioning},
+    "s3/bucket": {"public_acl": public_acl, "versioning": bucket_versioning, "public_binding": lambda b: b["policy"]()},
 }

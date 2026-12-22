@@ -140,7 +140,12 @@ def test_failing_bucket_lookup_preserves_independent_versioning_evidence() -> No
         raise PermissionError("sensitive")
 
     inv = Inventory("contabo", "contabo://test", {"s3/bucket": contabo_client.READERS["s3/bucket"]}, ())
-    inv.record(inv.scope, "s3/bucket", "bucket", {"acl": denied, "versioning": lambda: {"Status": "Suspended"}})
+    inv.record(
+        inv.scope,
+        "s3/bucket",
+        "bucket",
+        {"acl": denied, "policy": lambda: False, "versioning": lambda: {"Status": "Suspended"}},
+    )
     result = ScanEngine(inventory=inv).run_scan()
     assert result["failed_rule_ids"] == ["STOR-013"]
     assert result["findings"][0]["rule_id"] == "STOR-011"

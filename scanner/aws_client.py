@@ -1,6 +1,7 @@
 """Read AWS account-wide APIs once and regional APIs in each selected enabled region."""
 
 import re
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from functools import partial
 from typing import Any
@@ -13,18 +14,27 @@ from scanner.cloud import (
     Ingress,
     parse_grants,
     Readers,
+    Resource,
+    Snapshots,
     Unavailable,
     boolean,
     identifier,
     rows,
     bucket_versioning,
     public_acl,
+    public_grant,
+    resource_id,
+    snapshot_readers,
+    timestamp,
     unrestricted,
 )
 
 LIMITS = (
     "Current AWS account only. Use a profile for each additional account.",
-    "Discovery beyond the listed checks is limited to tagged or previously tagged resources.",
+    "Supplementary inventory depends on regional Resource Explorer views and previously or currently tagged resources.",
+    "EC2 and EBS relationships describe configured attachments. Snapshot and backup metadata cannot prove recovery.",
+    "Patch counts describe the last reported Systems Manager operation on managed EC2 nodes only.",
+    "Trust policy checks cover explicit wildcard grants. Conditional grants need review.",
     "Bucket controls assess local configuration. Effective access also depends on account policies.",
     "Root MFA is the IAM summary flag. Check centralized root access before enrolling credentials.",
     "AdministratorAccess checks direct managed policies only. Security group grants do not prove reachability.",
@@ -51,8 +61,12 @@ def pages(client: Any, operation: str, key: str, **kwargs: Any) -> Iterator[Any]
     seen = set()
     last_page = False
     for page in client.get_paginator(operation).paginate(**kwargs):
-        token = page.get("NextToken") or page.get("nextToken") or page.get("ContinuationToken")
-        token = token or page.get("NextMarker") or page.get("Marker") or page.get("PaginationToken")
+        token = page.get("NextToken") or page.get("nextToken") or page.get("ContinuationToken") or page.get("position")
+        token = token or page.get("NextMarker") or page.get("PaginationToken") or page.get("LastEvaluatedTableName")
+        token = token or page.get("NextPageMarker")
+        # Some APIs echo the request Marker, even on the final page.
+        if operation not in ("list_hosted_zones", "describe_file_systems"):
+            token = token or page.get("Marker")
         if page.get("IsTruncated", page.get("Truncated", False)) and not token:
             raise ValueError("Missing next page marker")
         if token:
@@ -60,7 +74,8 @@ def pages(client: Any, operation: str, key: str, **kwargs: Any) -> Iterator[Any]
                 raise ValueError("Repeated page token")
             seen.add(token)
         last_page = not token
-        yield from rows(page[key])
+        # SQS can omit QueueUrls when no queues are present.
+        yield from rows(page.get(key, []) if operation == "list_queues" else page[key])
     if not last_page:
         raise ValueError("Missing final page")
 
@@ -110,8 +125,11 @@ class AWS:
         self.session = session
         self.config = config
         self.clients: dict[tuple[str, str], Any] = {}
+        self.known_arns: set[str] = set()
         self.region = session.region_name or "us-east-1"
-        self.account = identifier(self.client("sts").get_caller_identity()["Account"])
+        identity = self.client("sts").get_caller_identity()
+        self.account = identifier(identity["Account"])
+        self.partition = identity.get("Arn", "arn:aws:").split(":")[1]
         if not re.fullmatch(r"[0-9]{12}", self.account):
             raise ValueError("Invalid AWS account")
         self.scope = f"aws://{self.account}"
@@ -141,7 +159,38 @@ class AWS:
             policies = partial(
                 pages, client, "list_attached_user_policies", "AttachedPolicies", UserName=user["UserName"]
             )
-            yield user["UserId"], {"policies": policies, "mfa": partial(user_mfa, client, user["UserName"])}
+            if user.get("Arn"):
+                self.known_arns.add(identifier(user["Arn"]))
+            yield (
+                user["UserId"],
+                {
+                    "policies": policies,
+                    "mfa": partial(user_mfa, client, user["UserName"]),
+                },
+            )
+
+    def _global(self, kind: str) -> Iterator[tuple[str, Row]]:
+        if kind == "iam/role":
+            for role in pages(self.client("iam"), "list_roles", "Roles"):
+                if role.get("Arn"):
+                    self.known_arns.add(identifier(role["Arn"]))
+                yield role["RoleId"], role
+        elif kind == "route53/hostedzone":
+            for zone in pages(self.client("route53"), "list_hosted_zones", "HostedZones"):
+                yield identifier(zone["Id"]).removeprefix("/hostedzone/"), zone
+        elif kind == "route53domains/domain":
+            if self.partition != "aws":
+                raise ValueError("Route 53 Domains is unavailable in this partition")
+            for domain in pages(self.client("route53domains", "us-east-1"), "list_domains", "Domains"):
+                yield domain["DomainName"], domain
+        elif kind == "cloudfront/distribution":
+            paginator = self.client("cloudfront").get_paginator("list_distributions")
+            for page in paginator.paginate():
+                listing = page["DistributionList"]
+                if listing["IsTruncated"] and not listing.get("NextMarker"):
+                    raise ValueError("Incomplete distribution list")
+                for distribution in counted_items(listing):
+                    yield distribution["Id"], distribution
 
     def _buckets(self) -> Iterator[tuple[str, Row]]:
         client = self.client("s3")
@@ -159,6 +208,8 @@ class AWS:
 
     def _regional(self, region: str, kind: str) -> Iterator[tuple[str, Row]]:
         service = kind.split("/")[0]
+        if service == "elasticloadbalancing":
+            service = "elbv2"
         client = self.client(service, region)
         if kind == "ec2/instance":
             for reservation in pages(client, "describe_instances", "Reservations"):
@@ -176,6 +227,29 @@ class AWS:
                         logs = Unavailable.ERROR
                 key = vpc["VpcId"]
                 yield key, {"logging": logs if logs is Unavailable.ERROR else key in logs}
+        elif kind == "ec2/elastic-ip":
+            for address in rows(client.describe_addresses()["Addresses"]):
+                yield address["AllocationId"], address
+        elif kind == "ec2/snapshot":
+            for snap in pages(client, "describe_snapshots", "Snapshots", OwnerIds=["self"]):
+                if snap.get("OwnerId", self.account) != self.account:
+                    raise ValueError("Unexpected snapshot owner")
+                yield snap["SnapshotId"], snap
+        elif kind == "ec2/image":
+            for image in pages(client, "describe_images", "Images", Owners=["self"]):
+                yield image["ImageId"], image
+        elif kind == "ecs/cluster":
+            for arn in pages(client, "list_clusters", "clusterArns"):
+                yield arn, {"clusterArn": arn}
+        elif kind == "dynamodb/table":
+            for name in pages(client, "list_tables", "TableNames"):
+                yield name, {}
+        elif kind == "sqs/queue":
+            for url in pages(client, "list_queues", "QueueUrls", MaxResults=1000):
+                _, account, name = identifier(url).rsplit("/", 2)
+                if account != self.account:
+                    raise ValueError("Unexpected queue account")
+                yield name, {}
         elif kind == "eks/cluster":
             for name in pages(client, "list_clusters", "clusters"):
                 yield name, {"details": partial(client.describe_cluster, name=name)}
@@ -191,40 +265,157 @@ class AWS:
                 )
         elif kind == "cloudtrail/region":
             trails = rows(client.describe_trails(includeShadowTrails=True)["trailList"])
+            self.known_arns.update(identifier(trail["TrailARN"]) for trail in trails)
             active = any(self._logging(trail) for trail in trails)
             yield region, {"logging": active}
         else:
             operation, field, primary = REGIONAL_LISTS[kind]
             for item in pages(client, operation, field):
+                if kind == "cloudformation/stack" and item["StackStatus"] == "DELETE_COMPLETE":
+                    continue
+                if kind == "backup/protected" and not self._local_arn(item[primary], region):
+                    continue
+                if kind == "ec2/security-group" and item.get("OwnerId", self.account) != self.account:
+                    continue
                 yield item[primary], item
 
     def _logging(self, trail: Row) -> bool:
         home = self.client("cloudtrail", identifier(trail["HomeRegion"]))
         return boolean(home.get_trail_status(Name=trail["TrailARN"])["IsLogging"])
 
-    def _tagged(self, inventory: Inventory, scope: str, region: str) -> None:
+    def _managed_nodes(self, region: str) -> Iterator[tuple[str, Row]]:
+        ssm = self.client("ssm", region)
+        info = pages(
+            ssm,
+            "describe_instance_information",
+            "InstanceInformationList",
+            Filters=[{"Key": "ResourceType", "Values": ["EC2Instance"]}],
+        )
+        # DescribeInstancePatchStates accepts at most 50 instance IDs per call.
+        batch = {}
+        try:
+            for node in info:
+                batch[identifier(node["InstanceId"])] = node
+                if len(batch) == 50:
+                    yield from patch_evidence(ssm, batch)
+                    batch.clear()
+        except Exception:
+            if batch:
+                yield from patch_evidence(ssm, batch)
+            raise
+        if batch:
+            yield from patch_evidence(ssm, batch)
+
+    def _collect_region(self, inventory: Inventory, scope: str, region: str, max_age: int | None) -> None:
+        data = RegionalEvidence(inventory, scope)
+        for kind in (
+            "ec2/instance",
+            "ec2/snapshot",
+            "ec2/image",
+            "ec2/vpc",
+            "ec2/elastic-ip",
+            *REGIONAL_LISTS,
+            "ecs/cluster",
+            "dynamodb/table",
+            "sqs/queue",
+            "eks/cluster",
+            "kms/key",
+            "cloudtrail/region",
+        ):
+            inventory.collect(scope, kind, self._regional(region, kind), data.observe)
+        inventory.collect(scope, "ssm/managed-instance", self._managed_nodes(region), data.observe)
+        inventory.collect(scope, "ec2/volume", data.volumes(self, region, max_age), data.observe)
+        for arn in data.clusters:
+            inventory.collect(scope, "ecs/service", self._services(region, arn))
+        for group, balancers in data.target_groups.items():
+            try:
+                targets = self.client("elbv2", region).describe_target_health(TargetGroupArn=group)
+                for target in rows(targets["TargetHealthDescriptions"]):
+                    server = resource_id(scope, "ec2/instance", target["Target"]["Id"])
+                    inventory.associate(server, resource_id(scope, "elasticloadbalancing/targetgroup", group))
+                    for arn in balancers:
+                        inventory.associate(server, resource_id(scope, "elasticloadbalancing/loadbalancer", arn))
+            except Exception:
+                target_group = resource_id(scope, "elasticloadbalancing/targetgroup", group)
+                inventory.unavailable(target_group, "elasticloadbalancing/targetgroup", "TARGETS_UNAVAILABLE")
+        data.resolve()
+
+    def _services(self, region: str, cluster: str) -> Iterator[tuple[str, Row]]:
+        for arn in pages(self.client("ecs", region), "list_services", "serviceArns", cluster=cluster):
+            yield arn, {}
+
+    def _discover(self, inventory: Inventory, region: str) -> None:
+        scope = f"{self.scope}/{region}"
+        # ListResources uses the existing regional view. MaxResults=1000 can
+        # suppress the continuation token, even if more resources are visible.
+        try:
+            explorer = self.client("resource-explorer-2", region)
+            filters = {"FilterString": f"accountid:{self.account} region:{region},global"}
+            for item in pages(explorer, "list_resources", "Resources", Filters=filters, MaxResults=100):
+                if identifier(item["OwningAccountId"]) != self.account or item["Region"] not in (region, "global"):
+                    continue
+                self._discovered(inventory, region, item["Arn"], "resource-explorer-2", item["ResourceType"])
+        except Exception:
+            inventory.unavailable(scope, "resource-explorer-2/view", "RESOURCE_EXPLORER_UNAVAILABLE")
         try:
             client = self.client("resourcegroupstaggingapi", region)
             for item in pages(client, "get_resources", "ResourceTagMappingList"):
-                prefix, _, service, _, account, resource = identifier(item["ResourceARN"]).split(":", 5)
-                if prefix != "arn" or not service or not resource:
-                    raise ValueError("Invalid AWS resource")
-                if account and account != self.account:
-                    continue
-                # ARNs without a type separator can contain a resource name or identifier.
-                category = re.match(r"([A-Za-z][A-Za-z0-9_-]{0,63})[:/]", resource)
-                kind = service + "/" + (category[1] if category else "other")
-                if kind in inventory.readers or kind in ("s3/other", "cloudtrail/trail"):
-                    continue
-                inventory.unsupported[kind] += 1
+                self._discovered(inventory, region, item["ResourceARN"], "tagging")
         except Exception:
             inventory.unavailable(scope, "tagging/resources")
 
-    def inventory(self, regions: list[str] | None = None) -> Inventory:
-        inventory = Inventory("aws", self.scope, READERS, LIMITS)
+    def _local_arn(self, arn: str, region: str) -> bool:
+        prefix, partition, service, location, account, suffix = identifier(arn).split(":", 5)
+        if prefix != "arn" or not service or not suffix:
+            raise ValueError("Malformed discovery result")
+        return partition == self.partition and location in ("", region) and account in ("", self.account)
+
+    def _discovered(self, inventory: Inventory, region: str, arn: str, source: str, asset_type: str = "") -> None:
+        """Keep discovery-only resources visible without manufacturing evidence or repeating native rows."""
+        if identifier(arn) in self.known_arns or not self._local_arn(arn, region):
+            return
+        _, _, service, location, _, suffix = arn.split(":", 5)
+        scope = f"{self.scope}/{location}" if location else self.scope
+        self.known_arns.add(arn)
+        match = re.fullmatch(r"([A-Za-z0-9_-]+)[:/](.+)", suffix.lstrip("/"))
+        kind = f"{service}/{match[1] if match else 'other'}"
+        name = match[2] if match else suffix
+        if service == "s3" and not match:
+            kind = "s3/bucket"
+        elif service in ("sns", "sqs") and not match:
+            kind = "sns/topic" if service == "sns" else "sqs/queue"
+        elif kind == "ec2/eip-allocation":
+            kind = "ec2/elastic-ip"
+        elif kind == "elasticloadbalancing/loadbalancer" and "/" not in name:
+            kind = "elb/loadbalancer"
+        elif kind == "elasticfilesystem/file-system":
+            kind = "efs/file-system"
+        elif kind == "autoscaling/autoScalingGroup":
+            kind = "autoscaling/group"
+        elif kind == "apigateway/apis":
+            kind = "apigatewayv2/apis"
+        if (
+            resource_id(scope, kind, name) in inventory.resources
+            or resource_id(scope, kind, arn) in inventory.resources
+        ):
+            return
+        if asset_type:
+            service_name, _, category = identifier(asset_type).partition(":")
+            if service_name == service and category:
+                kind = f"{service}/{category}"
+        extra = inventory.record(scope, kind, arn, {}, inventory_only=True)
+        extra.attributes["discovered_by"] = source
+
+    def inventory(self, regions: list[str] | None = None, max_age: int | None = None) -> Inventory:
+        self.known_arns.clear()
+        inventory = Inventory("aws", self.scope, snapshot_readers(READERS, "ec2/volume", max_age), LIMITS)
+        if max_age:
+            inventory.coverage["max_snapshot_age_days"] = max_age
         inventory.collect(self.scope, "iam/account", self._account_summary())
         inventory.collect(self.scope, "iam/user", self._users())
         inventory.collect(self.scope, "s3/bucket", self._buckets())
+        for kind in ("iam/role", "route53/hostedzone", "route53domains/domain", "cloudfront/distribution"):
+            inventory.collect(self.scope, kind, self._global(kind))
         try:
             enabled = {identifier(r["RegionName"]) for r in rows(self.client("ec2").describe_regions()["Regions"])}
             if not enabled:
@@ -237,19 +428,247 @@ class AWS:
             inventory.unavailable(f"{self.scope}/{region}", "ec2/regions", "REGION_UNAVAILABLE")
         for region in sorted(selected & enabled):
             scope = f"{self.scope}/{region}"
-            for kind in (*REGIONAL_LISTS, "ec2/instance", "ec2/vpc", "eks/cluster", "kms/key", "cloudtrail/region"):
-                inventory.collect(scope, kind, self._regional(region, kind))
-            self._tagged(inventory, scope, region)
+            self._collect_region(inventory, scope, region, max_age)
+            self._discover(inventory, region)
+            # SDK clients retain connection pools. Limit their lifetime to the
+            # region being scanned, keeping the default region for global calls.
+            for key in list(self.clients):
+                if key[1] != self.region:
+                    client = self.clients.pop(key)
+                    if hasattr(client, "close"):
+                        client.close()
         inventory.coverage["regions"] = sorted(selected & enabled)
         inventory.coverage["excluded_regions"] = sorted(enabled - selected)
+        inventory.coverage["servers"] = {
+            "patch_evidence": dict(
+                Counter(
+                    inventory.resources[key].attributes.get("patch_evidence", "unknown")
+                    for key in sorted(inventory.servers)
+                )
+            )
+        }
         return inventory
 
 
+def patch_evidence(client: Any, nodes: dict[str, Row]) -> Iterator[tuple[str, Row]]:
+    states = {}
+    missing = Unavailable.MISSING
+    try:
+        for state in pages(client, "describe_instance_patch_states", "InstancePatchStates", InstanceIds=list(nodes)):
+            key = identifier(state["InstanceId"])
+            if key not in nodes or key in states:
+                raise ValueError("Unexpected patch state")
+            states[key] = state
+    except Exception:
+        missing = Unavailable.ERROR
+    for key, node in nodes.items():
+        yield key, {**node, "patch_state": states.get(key, missing)}
+
+
+class RegionalEvidence:
+    """Join configuration evidence locally within a single authenticated account and region."""
+
+    def __init__(self, inventory: Inventory, scope: str) -> None:
+        self.inventory = inventory
+        self.scope = scope
+        self.snapshots: dict[str, Snapshots] = defaultdict(Snapshots)
+        self.disks: dict[str, set[str]] = defaultdict(set)
+        self.disk_assets: dict[str, set[str]] = defaultdict(set)
+        self.target_groups: dict[str, list[str]] = {}
+        self.clusters: list[str] = []
+        self.interfaces: dict[str, str] = {}
+        self.addresses: dict[str, str] = {}
+        self.subnets: dict[str, set[str]] = defaultdict(set)
+        self.vpcs: dict[str, str] = {}
+        self.acls: dict[str, str] = {}
+        self.tables: dict[str, str] = {}
+        self.main_tables: dict[str, str] = {}
+        self.gateways: dict[str, set[str]] = defaultdict(set)
+
+    def network(self, server: str, data: Row) -> None:
+        for key, kind in (
+            ("VpcId", "ec2/vpc"),
+            ("SubnetId", "ec2/subnet"),
+            ("NetworkInterfaceId", "ec2/network-interface"),
+        ):
+            if data.get(key):
+                self.inventory.associate(server, resource_id(self.scope, kind, data[key]), required_kind=kind)
+        for group in rows(data.get("Groups", data.get("SecurityGroups", []))):
+            self.inventory.associate(
+                server,
+                resource_id(self.scope, "ec2/security-group", group["GroupId"]),
+                required_kind="ec2/security-group",
+            )
+        if data.get("SubnetId"):
+            self.subnets[identifier(data["SubnetId"])].add(server)
+        if data.get("NetworkInterfaceId"):
+            self.interfaces[identifier(data["NetworkInterfaceId"])] = server
+
+    def observe(self, resource: Resource, item: Row) -> None:
+        kind, key = resource.resource_type, resource.resource_id
+        if kind == "ec2/instance":
+            self.inventory.servers.add(key)
+            resource.describe(item, "PlatformDetails", "InstanceType")
+            resource.attributes["patch_evidence"] = "not_observed"
+            resource.describe(
+                {
+                    "state": item.get("State", {}).get("Name"),
+                    "availability_zone": item.get("Placement", {}).get("AvailabilityZone"),
+                    "public_ipv4_assigned": bool(item.get("PublicIpAddress")),
+                    "ipv6_assigned": bool(
+                        item.get("Ipv6Address")
+                        or any(nic.get("Ipv6Addresses") for nic in rows(item.get("NetworkInterfaces", [])))
+                    ),
+                },
+                "state",
+                "availability_zone",
+                "public_ipv4_assigned",
+                "ipv6_assigned",
+            )
+            self.network(key, item)
+            for interface in rows(item.get("NetworkInterfaces", [])):
+                self.network(key, interface)
+            if item.get("ImageId"):
+                self.inventory.associate(key, resource_id(self.scope, "ec2/image", item["ImageId"]))
+            for mapping in rows(item.get("BlockDeviceMappings", [])):
+                if mapping.get("Ebs"):
+                    self.disks[identifier(mapping["Ebs"]["VolumeId"])].add(key)
+        elif kind == "ec2/network-interface":
+            server = item.get("Attachment", {}).get("InstanceId")
+            if server:
+                self.network(resource_id(self.scope, "ec2/instance", server), item)
+        elif kind == "ec2/subnet" and item.get("VpcId"):
+            self.vpcs[item["SubnetId"]] = identifier(item["VpcId"])
+        elif kind == "ec2/network-acl":
+            for link in rows(item["Associations"]):
+                self.acls[identifier(link["SubnetId"])] = key
+        elif kind == "ec2/route-table":
+            for link in rows(item["Associations"]):
+                if link.get("AssociationState", {}).get("State", "associated") != "associated":
+                    continue
+                if link.get("SubnetId"):
+                    self.tables[identifier(link["SubnetId"])] = key
+                elif link.get("Main") is True:
+                    self.main_tables[identifier(item["VpcId"])] = key
+            for route in rows(item["Routes"]):
+                if route.get("State") == "active":
+                    for field, gateway in (("GatewayId", "ec2/internet-gateway"), ("NatGatewayId", "ec2/natgateway")):
+                        if route.get(field) and route[field] != "local":
+                            self.gateways[key].add(resource_id(self.scope, gateway, route[field]))
+        elif kind == "ec2/elastic-ip":
+            if item.get("InstanceId"):
+                self.inventory.associate(resource_id(self.scope, "ec2/instance", item["InstanceId"]), key)
+            elif item.get("NetworkInterfaceId"):
+                self.addresses[key] = identifier(item["NetworkInterfaceId"])
+        elif kind == "ec2/volume":
+            resource.describe(item, "State", "snapshot_count", "latest_snapshot_at")
+            for attachment in rows(item.get("Attachments", [])):
+                if attachment.get("InstanceId") and attachment.get("State") == "attached":
+                    self.disks[item["VolumeId"]].add(resource_id(self.scope, "ec2/instance", attachment["InstanceId"]))
+        elif kind == "ec2/snapshot":
+            resource.describe(item, "State")
+            volume = item.get("VolumeId")
+            if volume:
+                self.disk_assets[identifier(volume)].add(key)
+                if item["State"] == "completed":
+                    self.snapshots[volume].observe(item.get("StartTime"), self.inventory.observed_at)
+        elif kind == "backup/protected":
+            arn = identifier(item["ResourceArn"]).split(":", 5)
+            if arn[2] == "ec2" and arn[5].startswith("instance/"):
+                self.inventory.associate(resource_id(self.scope, "ec2/instance", arn[5].split("/")[1]), key)
+            if arn[2] == "ec2" and arn[5].startswith("volume/"):
+                self.disk_assets[arn[5].split("/")[1]].add(key)
+            resource.attributes["last_backup_at"] = timestamp(item["LastBackupTime"]).isoformat()
+        elif kind == "ssm/managed-instance":
+            server = resource_id(self.scope, "ec2/instance", item["InstanceId"])
+            self.inventory.associate(server, key)
+            resource.describe(item, "PlatformType", "PingStatus")
+            if server in self.inventory.servers:
+                reported = type(resource.facts.get("patch_compliant")) is bool
+                self.inventory.resources[server].attributes["patch_evidence"] = "reported" if reported else "unknown"
+            if isinstance(item["patch_state"], dict):
+                state = item["patch_state"]
+                resource.describe(state, "MissingCount", "FailedCount", "InstalledPendingRebootCount")
+                resource.attributes["last_patch_operation"] = timestamp(state["OperationEndTime"]).isoformat()
+        elif kind == "elasticloadbalancing/targetgroup" and item["TargetType"] == "instance":
+            self.target_groups[item["TargetGroupArn"]] = rows(item["LoadBalancerArns"])
+        elif kind in ("elb/loadbalancer", "autoscaling/group"):
+            for member in rows(item["Instances"]):
+                self.inventory.associate(resource_id(self.scope, "ec2/instance", member["InstanceId"]), key)
+        elif kind == "ecs/cluster":
+            self.clusters.append(identifier(item["clusterArn"]))
+
+    def volumes(self, aws: AWS, region: str, max_age: int | None) -> Iterator[tuple[str, Row]]:
+        unavailable = any(
+            gap["resource_type"] == "ec2/snapshot"
+            and (gap["scope"] == self.scope or gap["scope"].startswith(self.scope + "/"))
+            for gap in self.inventory.gaps
+        )
+        for volume in pages(aws.client("ec2", region), "describe_volumes", "Volumes"):
+            key = identifier(volume["VolumeId"])
+            if unavailable:
+                evidence = {"snapshots": Unavailable.ERROR, "snapshot_fresh": Unavailable.ERROR}
+            else:
+                evidence = self.snapshots[key].evidence(self.inventory.observed_at, max_age)
+            yield key, {**volume, **evidence}
+
+    def resolve(self) -> None:
+        for subnet, servers in self.subnets.items():
+            table = self.tables.get(subnet) or self.main_tables.get(self.vpcs.get(subnet, ""))
+            for server in servers:
+                if subnet in self.acls:
+                    self.inventory.associate(server, self.acls[subnet])
+                if table:
+                    self.inventory.associate(server, table)
+                    for gateway in self.gateways.get(table, ()):
+                        self.inventory.associate(server, gateway)
+        for volume, servers in self.disks.items():
+            for server in servers:
+                self.inventory.associate(
+                    server, resource_id(self.scope, "ec2/volume", volume), required_kind="ec2/volume"
+                )
+                for asset in self.disk_assets.get(volume, ()):
+                    self.inventory.associate(server, asset)
+        for key, interface in self.addresses.items():
+            if interface in self.interfaces:
+                self.inventory.associate(self.interfaces[interface], key)
+
+
 REGIONAL_LISTS = {
+    "ec2/launch-template": ("describe_launch_templates", "LaunchTemplates", "LaunchTemplateId"),
+    "autoscaling/group": ("describe_auto_scaling_groups", "AutoScalingGroups", "AutoScalingGroupARN"),
+    "cloudformation/stack": ("list_stacks", "StackSummaries", "StackId"),
+    "efs/file-system": ("describe_file_systems", "FileSystems", "FileSystemId"),
+    "redshift/cluster": ("describe_clusters", "Clusters", "ClusterIdentifier"),
+    "elb/loadbalancer": ("describe_load_balancers", "LoadBalancerDescriptions", "LoadBalancerName"),
     "ec2/security-group": ("describe_security_groups", "SecurityGroups", "GroupId"),
-    "ec2/volume": ("describe_volumes", "Volumes", "VolumeId"),
+    "ec2/network-interface": ("describe_network_interfaces", "NetworkInterfaces", "NetworkInterfaceId"),
+    "ec2/subnet": ("describe_subnets", "Subnets", "SubnetId"),
+    "ec2/route-table": ("describe_route_tables", "RouteTables", "RouteTableId"),
+    "ec2/internet-gateway": ("describe_internet_gateways", "InternetGateways", "InternetGatewayId"),
+    "ec2/natgateway": ("describe_nat_gateways", "NatGateways", "NatGatewayId"),
+    "ec2/network-acl": ("describe_network_acls", "NetworkAcls", "NetworkAclId"),
+    "ec2/vpc-endpoint": ("describe_vpc_endpoints", "VpcEndpoints", "VpcEndpointId"),
+    "ec2/vpc-peering-connection": (
+        "describe_vpc_peering_connections",
+        "VpcPeeringConnections",
+        "VpcPeeringConnectionId",
+    ),
     "rds/db": ("describe_db_instances", "DBInstances", "DBInstanceIdentifier"),
     "rds/cluster": ("describe_db_clusters", "DBClusters", "DBClusterIdentifier"),
+    "elasticloadbalancing/loadbalancer": ("describe_load_balancers", "LoadBalancers", "LoadBalancerArn"),
+    "elasticloadbalancing/targetgroup": ("describe_target_groups", "TargetGroups", "TargetGroupArn"),
+    "elasticache/replicationgroup": ("describe_replication_groups", "ReplicationGroups", "ReplicationGroupId"),
+    "elasticache/cluster": ("describe_cache_clusters", "CacheClusters", "CacheClusterId"),
+    "ecr/repository": ("describe_repositories", "repositories", "repositoryName"),
+    "backup/backup-vault": ("list_backup_vaults", "BackupVaultList", "BackupVaultName"),
+    "backup/backup-plan": ("list_backup_plans", "BackupPlansList", "BackupPlanId"),
+    "backup/protected": ("list_protected_resources", "Results", "ResourceArn"),
+    "logs/log-group": ("describe_log_groups", "logGroups", "logGroupName"),
+    "lambda/function": ("list_functions", "Functions", "FunctionName"),
+    "sns/topic": ("list_topics", "Topics", "TopicArn"),
+    "apigateway/restapis": ("get_rest_apis", "items", "id"),
+    "apigatewayv2/apis": ("get_apis", "Items", "ApiId"),
     "secretsmanager/secret": ("list_secrets", "SecretList", "ARN"),
 }
 
@@ -325,15 +744,51 @@ def key_rotation(item: Row) -> bool | Unavailable:
     return boolean(item["rotation"]())
 
 
-def root_mfa(summary: Row) -> bool:
-    flag = summary["AccountMFAEnabled"]
+def account_flag(summary: Row, field: str) -> bool:
+    flag = summary[field]
     if type(flag) is not int or flag not in (0, 1):
-        raise ValueError("Unknown MFA state")
+        raise ValueError("Unknown account flag")
     return bool(flag)
 
 
+def counted_items(collection: Row) -> list[Row]:
+    items = rows(collection.get("Items", []))
+    if type(collection["Quantity"]) is not int or len(items) != collection["Quantity"]:
+        raise ValueError("Inconsistent collection size")
+    return items
+
+
+def https_only(distribution: Row) -> bool:
+    behaviors = [distribution["DefaultCacheBehavior"], *counted_items(distribution["CacheBehaviors"])]
+    return all(
+        {"redirect-to-https": True, "https-only": True, "allow-all": False}[item["ViewerProtocolPolicy"]]
+        for item in behaviors
+    )
+
+
+def cache_tls(group: Row) -> bool:
+    if not boolean(group["TransitEncryptionEnabled"]):
+        return False
+    return {"required": True, "preferred": False}[group["TransitEncryptionMode"]]
+
+
+def patch_compliant(node: Row) -> bool | Unavailable:
+    state = node["patch_state"]
+    if isinstance(state, Unavailable):
+        return state
+    timestamp(state["OperationEndTime"])
+    counts = (state["MissingCount"], state["FailedCount"])
+    if any(type(value) is not int or value < 0 for value in counts):
+        raise ValueError("Invalid patch counts")
+    return not any(counts)
+
+
 READERS: Readers = {
-    "iam/account": {"mfa": root_mfa},
+    "iam/account": {
+        "mfa": lambda s: account_flag(s, "AccountMFAEnabled"),
+        "root_access_key": lambda s: account_flag(s, "AccountAccessKeysPresent"),
+    },
+    "iam/role": {"public_binding": lambda r: public_grant(r["AssumeRolePolicyDocument"]["Statement"], trust=True)},
     "iam/user": {
         "mfa": lambda user: user["mfa"](),
         "direct_admin": lambda u: any(
@@ -348,8 +803,25 @@ READERS: Readers = {
     },
     "ec2/security-group": {"ingress": ingress},
     "ec2/vpc": {"flow_logs": lambda vpc: vpc["logging"]},
+    "ec2/subnet": {"public_ipv4_default": lambda subnet: subnet["MapPublicIpOnLaunch"]},
     "ec2/instance": {"metadata_tokens": metadata_tokens},
-    "ec2/volume": {"encrypted": lambda volume: volume["Encrypted"]},
+    "ec2/volume": {"encrypted": lambda volume: volume["Encrypted"], "snapshots": lambda volume: volume["snapshots"]},
+    "ec2/snapshot": {"encrypted": lambda snapshot: snapshot["Encrypted"]},
+    "ssm/managed-instance": {"patch_compliant": patch_compliant},
+    "cloudfront/distribution": {"https_only": https_only},
+    "route53domains/domain": {"domain_locked": lambda domain: domain["TransferLock"]},
+    "efs/file-system": {"encrypted": lambda fs: fs["Encrypted"]},
+    "redshift/cluster": {
+        "database_public": lambda cluster: boolean(cluster["PubliclyAccessible"]),
+        "encrypted": lambda cluster: cluster["Encrypted"],
+    },
+    "elasticache/replicationgroup": {
+        "encrypted": lambda group: group["AtRestEncryptionEnabled"],
+        "database_tls": cache_tls,
+    },
+    "ecr/repository": {
+        "immutable_tags": lambda repo: {"MUTABLE": False, "IMMUTABLE": True}[repo["imageTagMutability"]]
+    },
     "rds/db": {
         "database_public": lambda db: boolean(db["PubliclyAccessible"]),
         "encrypted": lambda db: db["StorageEncrypted"],

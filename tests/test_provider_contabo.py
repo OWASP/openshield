@@ -1,6 +1,7 @@
 """Offline Contabo API and S3 compatibility checks."""
 
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,7 +10,7 @@ import pytest
 from scanner.engine import ScanEngine
 
 from scanner import contabo_client as contabo
-from scanner.cloud import AuthenticationFailed
+from scanner.cloud import AuthenticationFailed, ScopeUnavailable
 
 ALLOW = {
     "status": "active",
@@ -39,10 +40,21 @@ def payload(items: list, page: int = 1, pages: int = 1, total: int | None = None
 class Session:
     def __init__(self) -> None:
         self.data = {
-            "users": [payload([{"userId": "user", "enabled": True, "totp": False, "email": "private"}])],
+            "users": [payload([{"userId": "user", "enabled": True, "totp": False, "roles": [], "email": "private"}])],
             "firewalls": [payload([FIREWALL])],
             "compute/instances": [payload([{"instanceId": 1}], 1, 2, 2), payload([{"instanceId": 2}], 2, 2, 2)],
-            "compute/instances/1/snapshots": [payload([{"snapshotId": "snap", "instanceId": 1}])],
+            "compute/instances/1/snapshots": [
+                payload(
+                    [
+                        {
+                            "snapshotId": "snap",
+                            "instanceId": 1,
+                            "createdDate": "2022-01-01T00:00:00Z",
+                            "autoDeleteDate": "2999-01-01T00:00:00Z",
+                        }
+                    ]
+                )
+            ],
             "object-storages": [payload([STORAGE])],
         }
 
@@ -84,6 +96,7 @@ def test_native_scan_and_bucket_metadata(monkeypatch) -> None:
         {"Grants": [{"Grantee": {"Type": "CanonicalUser"}}]},
     ]
     s3.get_bucket_versioning.side_effect = [{}, {"Status": "Enabled"}]
+    s3.get_bucket_policy.return_value = {"Policy": json.dumps({"Statement": [{"Effect": "Deny"}]})}
     monkeypatch.setattr(contabo, "storage_client", lambda *args: s3)
     result = ScanEngine(inventory=contabo.Contabo(Session(), {"object": {}}).inventory()).run_scan()
     assert result["scope"] == "contabo://test"
@@ -97,21 +110,21 @@ def test_native_scan_and_bucket_metadata(monkeypatch) -> None:
         "STOR-013",
         "STOR-011",
     }
-    assert result["coverage"]["evaluations"] == {"PASS": 5, "FAIL": 6}
+    assert result["coverage"]["evaluations"] == {"PASS": 8, "FAIL": 6, "NOT_APPLICABLE": 1}
     s3.list_buckets.assert_called_with(ContinuationToken="second")
 
 
 def test_compliant_firewall_and_user() -> None:
     session = Session()
     session.data["users"] = [
-        payload([{"enabled": True, "userId": "a", "totp": True}, {"enabled": False, "userId": "b"}])
+        payload([{"enabled": True, "userId": "a", "totp": True, "roles": []}, {"enabled": False, "userId": "b"}])
     ]
     session.data["firewalls"] = [payload([dict(FIREWALL, rules={"inbound": [dict(ALLOW, destPorts=["443"])]})])]
     session.data["object-storages"] = [payload([])]
     result = ScanEngine(inventory=contabo.Contabo(session, {}).inventory()).run_scan()
     assert result["status"] == "completed"
     assert {f["rule_id"] for f in result["findings"]} == {"BAK-008", "NET-028"}
-    assert result["coverage"]["evaluations"]["NOT_APPLICABLE"] == 3
+    assert result["coverage"]["evaluations"]["NOT_APPLICABLE"] == 6
 
 
 def test_firewall_denial_and_no_storage_keys(monkeypatch) -> None:
@@ -173,3 +186,177 @@ def test_credentials_only_sent_to_fixed_token_endpoint(monkeypatch) -> None:
 def test_untrusted_storage_endpoint_rejected_before_sdk_import() -> None:
     with pytest.raises(ValueError):
         contabo.storage_client({"s3Url": "https://eu2.contabostorage.com.example.org"}, {})
+
+
+def report(session, max_age=None):
+    session.data.pop("object-storages", None)
+    return ScanEngine(inventory=contabo.Contabo(session, {}).inventory("test", max_age)).run_scan()
+
+
+def test_server_inventory_links_customer_services_without_disclosing_records():
+    session = Session()
+    session.data["compute/instances"][0]["data"][0].update(
+        imageId="custom", region="EU", osType="Linux", productName="Core VPS"
+    )
+    session.data["compute/images"] = [payload([{"imageId": "custom", "url": "private-url"}])]
+    session.data["tags"] = [payload([{"tagId": "tag", "name": "not exported"}])]
+    session.data["tags/tag/assignments"] = [payload([{"tagId": "tag", "resourceType": "instance", "resourceId": "1"}])]
+    session.data["vips"] = [payload([{"vipId": "vip", "resourceType": "instances", "resourceId": 1}])]
+    session.data["private-networks"] = [payload([{"privateNetworkId": 14, "instances": [{"instanceId": 1}]}])]
+    session.data["dns/zones"] = [payload([{"zoneName": "example.org"}])]
+    session.data["domains"] = [payload([{"domain": "example.org", "locked": False}])]
+    session.data["dns/zones/example.org/records"] = [payload([{"recordId": 2, "data": "secret-txt", "type": "TXT"}])]
+    session.data["roles"] = [payload([{"roleId": "role"}])]
+    session.data["users"][0]["data"][0]["roles"] = [{"admin": "true", "roleId": "role"}]
+    result = report(session)
+    assert result["status"] == "completed" and result["score"] is None
+    assert {"IDN-026", "NET-031"} <= {f["rule_id"] for f in result["findings"]}
+    servers = {e["resource_id"]: e for e in result["inventory"] if "related_resource_ids" in e}
+    first = "contabo://test/compute/instances/1"
+    assert len(servers) == 2 and servers[first]["attributes"]["region"] == "EU"
+    assert set(servers[first]["related_resource_ids"]) == {
+        "contabo://test/" + suffix
+        for suffix in [
+            "compute/images/custom",
+            "tags/tag",
+            "private-networks/14",
+            "vips/vip",
+            "firewalls/fw",
+            "compute/instances/1/snapshots/snap",
+        ]
+    }
+    grant = next(f for f in result["findings"] if f["rule_id"] == "NET-002")
+    assert grant["metadata"]["related_server_ids"] == [first]
+    assert not any(word in json.dumps(result) for word in ("secret-txt", "private-url", "not exported"))
+    assert any(e["resource_type"] == "dns/records" and e["attributes"] == {"type": "TXT"} for e in result["inventory"])
+
+
+def test_scope_discovery_never_switches_and_wrong_customer_aborts():
+    session = Session()
+    session.data["me/accounts"] = [payload([{"customerId": "one"}, {"customerId": "two"}])]
+    client = contabo.Contabo(session, {})
+    assert list(client.customers()) == ["one", "two"] and client.customer is None
+    session.get = Mock(wraps=session.get)
+    with pytest.raises(ScopeUnavailable):
+        client.inventory("other")
+    assert session.get.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "age,expiry,expected", [(2, 1, ["PASS", "PASS"]), (8, 1, ["PASS", "FAIL"]), (8, -1, ["FAIL", "NOT_APPLICABLE"])]
+)
+def test_snapshot_age_and_expiry(age, expiry, expected):
+    session = Session()
+    now = datetime.now(timezone.utc)
+    session.data["compute/instances/1/snapshots"][0]["data"][0].update(
+        createdDate=(now - timedelta(days=age)).isoformat(), autoDeleteDate=(now + timedelta(days=expiry)).isoformat()
+    )
+    result = report(session, 7)
+    assert [
+        e["status"]
+        for e in result["evaluations"]
+        if e["rule_id"] in {"BAK-008", "BAK-009"} and e["resource_id"].endswith("/instances/1")
+    ] == expected
+    assert result["coverage"]["max_snapshot_age_days"] == 7
+
+
+def test_snapshot_metadata_gaps_and_ineligible_products():
+    session = Session()
+    session.data["compute/instances/1/snapshots"][0]["data"][0]["createdDate"] = "invalid"
+    session.data["compute/instances"][1]["data"][0].update(productName="Storage VPS 10")
+    session.data["compute/instances/2/snapshots"] = [403]
+    result = report(session)
+    assert result["status"] == "incomplete"
+    assert [e["status"] for e in result["evaluations"] if e["rule_id"] == "BAK-008"] == ["UNKNOWN", "NOT_APPLICABLE"]
+    assert "BAK-009" not in result["coverage"]["control_ids"]
+
+
+def test_public_and_conditional_storage_grants():
+    client = Mock()
+    grant = {"Effect": "Allow", "Principal": {"AWS": ["*"]}, "Action": "s3:GetObject", "Resource": "example"}
+    client.get_bucket_policy.return_value = {"Policy": json.dumps({"Statement": [grant]})}
+    assert contabo.bucket_public_policy(client, "example") is True
+    grant["Condition"] = {"example": "restriction"}
+    client.get_bucket_policy.return_value = {"Policy": json.dumps({"Statement": grant})}
+    assert contabo.bucket_public_policy(client, "example") is contabo.Unavailable.MISSING
+
+
+def test_malformed_permission_retains_both_confirmed_ports_and_flags_incomplete_evidence():
+    session = Session()
+    good = dict(ALLOW, destPorts=["22", "3389"])
+    bad = dict(ALLOW, destPorts="[malformed")
+    session.data["firewalls"] = [payload([dict(FIREWALL, rules={"inbound": [bad, good]})])]
+    scan = report(session)
+    assert scan["status"] == "incomplete" and scan["score"] is None
+    assert {"NET-001", "NET-002"} <= {finding["rule_id"] for finding in scan["findings"]}
+    assert [gap["reason_code"] for gap in scan["coverage"]["gaps"]] == ["PARTIAL_EVIDENCE"]
+
+
+@pytest.mark.parametrize(
+    "product", ["Cloud VDS XL", "VDS", "Max Performance VPS 20", "Storage VPS 10", "Dedicated Server X"]
+)
+def test_known_product_exclusions_do_not_attempt_snapshots(product):
+    session = Session()
+    session.data["compute/instances"] = [payload([{"instanceId": 1, "productName": product}])]
+    session.get = Mock(wraps=session.get)
+    scan = report(session, 7)
+    assert all(not call.args[0].endswith("/snapshots") for call in session.get.call_args_list)
+    checks = {e["rule_id"]: e["status"] for e in scan["evaluations"]}
+    assert checks["BAK-008"] == checks["BAK-009"] == "NOT_APPLICABLE"
+    assert checks["NET-028"] == ("NOT_APPLICABLE" if product.startswith("Dedicated") else "PASS")
+
+
+def test_shared_firewall_and_private_server_metadata():
+    session = Session()
+    session.data["compute/instances"][0]["data"][0].update(
+        ipConfig={"v4": {"ip": "192.0.2.22"}, "v6": {"ip": "2001:db8::4"}},
+        cpuCores=4,
+        ramMb="4096",
+        defaultUser="private",
+    )
+    session.data["firewalls"] = [
+        payload(
+            [
+                dict(
+                    FIREWALL,
+                    instances=[{"instanceId": 1}, {"instanceId": 2}],
+                    instanceStatus=[{"instanceId": 1, "status": "ok"}, {"instanceId": 2, "status": "ok"}],
+                )
+            ]
+        )
+    ]
+    scan = report(session)
+    findings = [finding for finding in scan["findings"] if finding["rule_id"] == "NET-002"]
+    assert len(findings) == 1
+    assert findings[0]["metadata"]["related_server_ids"] == [
+        "contabo://test/compute/instances/1",
+        "contabo://test/compute/instances/2",
+    ]
+    first = next(e for e in scan["inventory"] if e["resource_id"].endswith("instances/1"))
+    assert first["attributes"]["ipv4_assigned"] and first["attributes"]["ipv6_assigned"]
+    assert first["attributes"]["cpuCores"] == 4 and first["attributes"]["ramMb"] == "4096"
+    assert not any(value in str(scan) for value in ("192.0.2.22", "2001:db8::4", "defaultUser"))
+
+
+def test_contabo_admin_booleans_and_expired_snapshot_preflight():
+    assert not contabo.direct_admin({"enabled": True, "roles": [{"admin": "false"}]})
+    assert contabo.direct_admin({"enabled": True, "admin": True, "roles": []})
+    assert contabo.direct_admin({"enabled": False, "admin": True}) is contabo.Unavailable.NOT_APPLICABLE
+    session = Session()
+    client = contabo.Contabo(session, {})
+    assert client.has_snapshot("1")
+    snapshot = session.data["compute/instances/1/snapshots"][0]["data"][0]
+    snapshot["autoDeleteDate"] = "2022-02-01T00:00:00Z"
+    assert not client.has_snapshot("1")
+    snapshot["autoDeleteDate"] = "bad"
+    with pytest.raises(ValueError):
+        client.has_snapshot("1")
+
+
+def test_denied_customer_discovery_preserves_current_scope_but_reports_partial():
+    session = Session()
+    session.data["me/accounts"] = [403]
+    accounts = contabo.Contabo(session, {}).customers()
+    assert next(accounts) == "test"
+    with pytest.raises(PermissionError):
+        next(accounts)
