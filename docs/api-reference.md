@@ -471,9 +471,13 @@ Unknown framework response (HTTP 400):
 
 ## GET /api/resources
 
-Returns unique Azure resources derived from the most recent scan that has findings. Resources are aggregated from findings — one entry per distinct `resource_id`. Risk level is computed from the maximum severity finding on each resource.
+Returns unique Azure resources derived from the most recent **completed** scan. Resources are aggregated from findings — one entry per distinct `resource_id`. Risk level is computed from the maximum severity finding on each resource. A scan that completed with zero findings is the current inventory, so a remediated resource stops being reported.
 
-Query parameters: none
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `subscription_id` | UUID string | No | Scopes the "most recent completed scan" lookup to one Azure subscription. Defaults to the deployment's `AZURE_SUBSCRIPTION_ID`; if neither is set the latest completed scan from *any* subscription is used, which is only correct for a single-tenant database. A malformed value is a `400`, never a silently unscoped result. |
 
 Example response:
 
@@ -513,9 +517,13 @@ No findings response (no scan with findings exists):
 
 ## GET /api/prioritization
 
-Returns findings from the most recent scan grouped and ranked by risk score (`severity_weight × affected_resource_count`). Produces a matrix view, a ranked list, and recommended action items.
+Returns findings from the most recent **completed** scan grouped and ranked by risk score (`severity_weight × affected_resource_count`). Produces a matrix view, a ranked list, and recommended action items. Fixes that have already landed drop out of the ranking.
 
-Query parameters: none
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `subscription_id` | UUID string | No | Scopes the "most recent completed scan" lookup to one Azure subscription. Defaults to the deployment's `AZURE_SUBSCRIPTION_ID`; if neither is set the latest completed scan from *any* subscription is used, which is only correct for a single-tenant database. A malformed value is a `400`, never a silently unscoped result. |
 
 Example response:
 
@@ -568,9 +576,13 @@ Example response:
 
 ## GET /api/drift
 
-Compares the two most recent scans that have findings to surface configuration changes. Returns `ADDED` events (rule fired in latest scan but not the previous) and `REMOVED` events (rule fired in previous scan but not the latest). Returns an empty events list when fewer than two scans with findings exist.
+Compares the two most recent **completed** scans to surface configuration changes. Returns `ADDED` events (rule fired in latest scan but not the previous) and `REMOVED` events (rule fired in previous scan but not the latest). A scan that completed with zero findings is the latest side, so the findings it cleared are reported as `REMOVED`. Returns an empty events list when fewer than two completed scans exist.
 
-Query parameters: none
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `subscription_id` | UUID string | No | Scopes the pair of scans being compared to one Azure subscription, so both sides describe the same one rather than straddling two. Defaults to the deployment's `AZURE_SUBSCRIPTION_ID`; if neither is set the latest completed scan from *any* subscription is used, which is only correct for a single-tenant database. A malformed value is a `400`, never a silently unscoped result. |
 
 Example response:
 

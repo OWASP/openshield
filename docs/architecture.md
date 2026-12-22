@@ -194,9 +194,10 @@ run_scan()
     →   findings rows: one per finding with full metadata + CVE fields
     → return scan result JSON
 
-All dashboard data endpoints are scoped to the most recent scan that has findings
-(WHERE total_findings > 0 ORDER BY started_at DESC LIMIT 1), so seeded or last
-good scan data is always visible even if a later scan produces zero results.
+All dashboard data endpoints are scoped to the most recent completed scan
+(WHERE status = 'completed' ORDER BY started_at DESC LIMIT 1). A scan that
+completed with zero findings is the current posture, so remediated findings stop
+being reported instead of persisting from an older scan.
 
 GET /api/findings
     → db.get_findings(filters)       # reads from PostgreSQL, latest scan only
@@ -217,7 +218,7 @@ GET /api/prioritization
     → returns { matrix[], rankings[], action_items[], summary }
 
 GET /api/drift
-    → compares two most recent scans with findings
+    → compares the two most recent completed scans
     → returns { summary, events[] } with ADDED / REMOVED events
 
 GET /api/findings/<id>/playbook
