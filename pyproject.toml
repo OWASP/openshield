@@ -67,7 +67,7 @@ include-package-data = false
 
 [tool.setuptools.packages.find]
 include = ["openshield", "openshield.*", "scanner*", "playbooks*", "contracts*"]
-exclude = ["api*", "tests*", "website*", "frontend*"]
+exclude = ["api*", "tests*", "website*", "frontend*", "scanner.hosted_cloud*"]
 
 [tool.setuptools.package-data]
 "contracts" = ["severity.v1.json", "collection.v1.json"]
