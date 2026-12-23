@@ -42,7 +42,10 @@ services:
       PORT: "8000"
       ALLOWED_ORIGINS: ${SITE_ADDRESS:?run deploy/install.sh first}
       # Only the worker connects to a cloud. The API needs to know that a change identity exists.
+      AWS_ACCESS_KEY_ID: ""
       AWS_SECRET_ACCESS_KEY: ""
+      AWS_SESSION_TOKEN: ""
+      OPENSHIELD_AWS_EXTERNAL_ID: ""
       OPENSHIELD_GCP_CREDENTIALS: ""
       CONTABO_ACCESS_TOKEN: ""
       CONTABO_CLIENT_ID: ""

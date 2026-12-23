@@ -185,6 +185,13 @@ def test_unauthorized_token() -> None:
         contabo.Contabo(session, {}).inventory()
 
 
+@pytest.mark.parametrize("value", ["", "  ", "{}"])
+def test_optional_storage_credentials_can_be_blank(monkeypatch, value):
+    monkeypatch.setenv("CONTABO_ACCESS_TOKEN", "test")
+    monkeypatch.setenv("CONTABO_S3_CREDENTIALS", value)
+    assert contabo.connect().keys == {}
+
+
 def test_credentials_only_sent_to_fixed_token_endpoint(monkeypatch) -> None:
     monkeypatch.delenv("CONTABO_ACCESS_TOKEN", raising=False)
     monkeypatch.delenv("CONTABO_S3_CREDENTIALS", raising=False)

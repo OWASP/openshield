@@ -60,7 +60,7 @@ LIMITS = (
 
 def connect() -> "Contabo":
     try:
-        keys = json.loads(os.environ.get("CONTABO_S3_CREDENTIALS", "{}"))
+        keys = json.loads(os.environ.get("CONTABO_S3_CREDENTIALS", "").strip() or "{}")
         if not isinstance(keys, dict):
             raise InvalidConfiguration
     except ValueError as exc:
