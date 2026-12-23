@@ -27,9 +27,10 @@ export default function Posture({ name }) {
   const Page = pages[name];
   // Wait for the account list so the page does not load twice.
   const ready = known('accounts') || status !== 'Connecting';
-  const notices = data.accounts.filter(account => account.status === 'Failed' && (!scope || account.id === scope))
-    .map(account => 'The latest assessment of ' + account.provider + ' ' + account.name + ' failed. ' + (account.synced
-      ? 'Results from ' + formatDate(account.synced) + ' are shown.' : 'It has no completed assessment.'));
+  const notices = data.accounts.filter(account => ['Failed', 'Incomplete'].includes(account.status) && (!scope || account.id === scope))
+    .map(account => 'The latest assessment of ' + account.provider + ' ' + account.name
+      + (account.status === 'Incomplete' ? ' is incomplete. Review the gaps in Tasks. ' : ' failed. ') + (account.synced
+        ? 'The last completed assessment was ' + formatDate(account.synced) + '.' : 'It has no completed assessment.'));
   if (!scope && data.accounts.length > 1 && assessed) {
     notices.unshift('Showing all environments.' + (singleAccount[name]
       ? ' ' + singleAccount[name] + ' ' + assessed.provider + ' ' + assessed.name + ', the most recently assessed one.' : ''));

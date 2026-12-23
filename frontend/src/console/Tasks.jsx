@@ -4,7 +4,7 @@ import { LuArchive, LuArrowLeft, LuArrowUpDown, LuPause, LuPencil, LuPin, LuPlay
 import { api } from '../utils/api';
 import { findingLink, formatDate, matches, taskLink, unique } from './catalog';
 import { pollScan } from '../utils/scanPolling';
-import { errorText, isActive, liveFinding, liveTask } from './live';
+import { coverageFacts, errorText, inventoryTarget, isActive, liveFinding, liveTask } from './live';
 import { useWorkspace } from './workspace';
 import { Badge, Button, Card, Copy, Empty, Facts, Field, FormActions, Modal, PageTitle, Refresh, Search, Select, Table, Tabs } from './ui';
 import { InvestigationDetail, NewInvestigation } from './Investigations';
@@ -19,18 +19,20 @@ const categories = ['Storage', 'Identity', 'Network', 'Database', 'Compute', 'Ke
 
 const scanTarget = account => account?.provider === 'Azure' ? account.accountId : account?.id;
 
-export function NewTask({ close }) {
+export function NewTask({ close, initialAccount }) {
   const { data, save, preview, scope, refresh, notify, setScope } = useWorkspace();
   const [template, setTemplate] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState(categories[0]);
   const scannable = data.accounts.filter(a => preview || a.capabilities.includes('scan'));
-  const initial = scannable.find(a => a.id === scope) || scannable[0];
+  const initial = scannable.find(a => a.id === (initialAccount || scope)) || scannable[0];
   const [account, setAccount] = useState((preview ? scope || initial?.id : scanTarget(initial)) || '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [attack, setAttack] = useState(false);
+  const [requestedTest, setAttack] = useState(false);
+  const readOnly = inventoryTarget(account, data.accounts);
+  const attack = requestedTest && !readOnly;
   const requestKey = useRef(null);
   const navigate = useNavigate();
   function applyTemplate(value) {
@@ -112,12 +114,13 @@ export function NewTask({ close }) {
         </details>
         <p>Creates a sample task in this tab. No cloud scan will run.</p>
       </> : <>
-        <p>Request a posture scan of an Azure, AWS or Google Cloud account through your connected OpenShield server. The server checks your role and account.</p>
+        <p>Choose an authorized Azure subscription, AWS account, Contabo customer or Google Cloud project. The server checks your role and scope.</p>
         {data.worker && !data.worker.available && <WorkerNotice />}
-        <Field label="Account" value={account} onChange={e => setAccount(e.target.value)} disabled={busy}
-          list="scan-accounts" autoComplete="off" hint="An Azure subscription ID, aws:123456789012 or gcp:my-project. Leave blank to use the deployment default." />
+        <Field label="Account" value={account} onChange={e => { setAccount(e.target.value); setAttack(false); }} disabled={busy}
+          list="scan-accounts" autoComplete="off" hint="Use an Azure subscription ID, aws:123456789012, contabo:customer-id or gcp:my-project. A blank account uses the deployment default." />
         <datalist id="scan-accounts">{scannable.map(a => <option key={a.id} value={scanTarget(a)} />)}</datalist>
-        {data.session?.role === 'admin' && <>
+        {readOnly && <p className="os-info">Inventory scans are read-only. Contabo requires a customer pinned on the worker.</p>}
+        {data.session?.role === 'admin' && !readOnly && <>
           <label className="os-check"><input type="checkbox" checked={attack} disabled={busy} onChange={e => setAttack(e.target.checked)} />
             Attack test: I am authorized to test this account</label>
           {attack && <p className="os-info">Tries from the internet to reach what the scan finds exposed. It opens connections and asks for file lists without signing in. It does not log in, open files or change anything.</p>}
@@ -273,7 +276,7 @@ function ScanDetail() {
   const tab = params.get('tab') || 'Overview';
   const [result, setResult] = useState(null);
   const id = task?.id;
-  const finished = task?.status === 'Completed';
+  const finished = ['Completed', 'Incomplete'].includes(task?.status);
   const refreshed = useRef(refresh);
   useEffect(() => { refreshed.current = refresh; });
   // Read the scan by ID so an older one, outside the latest 100, still opens from its URL.
@@ -312,9 +315,15 @@ function ScanDetail() {
   const events = data.activity.filter(event => event.task === id);
   const attackResult = !preview && finished && task.attack;
   const evidence = preview || finished;
+  const coverage = coverageFacts(task.coverage);
+  const limited = !preview && finished && result?.id === id && result.rows && findings.length < task.total;
   const resources = preview ? data.assets.filter(a => a.account === task.account && (task.rules?.length ? task.rules.includes(a.category) : task.category === a.category))
     : [...new Map(findings.map(f => [f.resourceId, { id: f.resourceId, name: f.resourceName, category: f.category, resourceGroup: f.resourceGroup }])).values()];
-  const report = ['# ' + task.name, task.description, ...task.goals.map(g => (g.done ? '[x] ' : '[ ] ') + g.text),
+  const report = ['# ' + task.name, task.description, task.status,
+    ...coverage.map(([label, value]) => label + ' · ' + value),
+    ...(task.failedRules?.length ? ['Unresolved controls · ' + task.failedRules.join(', ')] : []),
+    ...(limited ? ['Only ' + findings.length + ' of ' + task.total + ' findings are shown.'] : []),
+    ...task.goals.map(g => (g.done ? '[x] ' : '[ ] ') + g.text),
     ...(attackResult ? attackText(attackResult) : []),
     ...findings.map(f => '## ' + f.severity + ' · ' + f.ruleName + '\n' + f.resourceName + '\n' + f.remediation)].join('\n\n');
   return <div className="os-stack">
@@ -328,7 +337,10 @@ function ScanDetail() {
     {!preview && task.status === 'Queued' && data.worker?.available === false && <WorkerNotice />}
     {task.status === 'Failed' && <div className="os-alert" role="alert"><p>This scan failed, so it has no results. {task.error}</p>
       <p>Findings from the last completed scan are unchanged.</p></div>}
-    {!preview && finished && result?.id === id && result.rows?.length === 0 &&
+    {task.status === 'Incomplete' && <p className="os-alert" role="alert">Some evidence is missing. This task retains verified findings.
+      Account totals still use the last completed scan. Review coverage and retry after resolving failed reads.</p>}
+    {limited && <p className="os-alert" role="status">Showing {findings.length} of {task.total} findings. The report contains the displayed subset.</p>}
+    {!preview && task.status === 'Completed' && !task.failedRules?.length && !task.coverage?.score_withheld && result?.id === id && result.rows?.length === 0 &&
       <p className="os-info" role="status">This scan completed and reported no findings.</p>}
     {!preview && finished && task.failedRules?.length > 0 && <p className="os-alert" role="alert">
       This result is incomplete. OpenShield could not read everything for {task.failedRules.length === 1 ? 'this check' : 'these checks'}: {task.failedRules.slice(0, 12).join(', ')}{task.failedRules.length > 12 ? ' and more' : ''}. Check the permissions of the scanning identity.</p>}
@@ -341,13 +353,16 @@ function ScanDetail() {
             ['Model', data.profiles.find(p => p.id === task.profile)?.name || 'Follow default config']] : [])]} />
         {task.linked?.map(link => <Link className="os-link" key={link} to={taskLink(link)}>{data.tasks.find(t => t.id === link)?.name}</Link>)}
       </Card>
+      {coverage.length > 0 && <Card title="Coverage"><Facts items={coverage} /></Card>}
       {preview && <Goals task={task} />}
     </>}
     {tab === 'Attack test' && attackResult && <AttackResult report={attackResult} findings={findings} />}
     {tab === 'Sessions' && <Table rows={events} columns={[[ 'Time', e => formatDate(e.time)], ['Type', 'type'], ['Event', 'message']]} empty="No session events for this task." />}
     {tab === 'Findings' && (evidence ? <FindingTable rows={findings} grouped /> : <Empty>Findings appear after the scan completes.</Empty>)}
     {tab === 'Scope' && <Table rows={resources} columns={[[ 'Resource', 'name'], ['Resource group', 'resourceGroup'], ['Category', 'category']]} />}
-    {tab === 'Report' && <Card title="Assessment report" actions={<Copy text={report} />}><pre>{report}</pre></Card>}
+    {tab === 'Report' && (preview || (result?.id === id && result.rows)
+      ? <Card title="Assessment report" actions={<Copy text={report} />}><pre>{report}</pre></Card>
+      : <Empty>The report is available once the scan and its findings have loaded.</Empty>)}
     {tab === 'Reverify' && <Card title="Verification history">
       {findings.map(f => <SettingRow key={f.id} finding={f} />)}
       {!findings.length && <Empty>{evidence ? 'No findings to verify.' : 'Findings appear after the scan completes.'}</Empty>}
