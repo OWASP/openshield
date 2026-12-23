@@ -2,10 +2,11 @@
 
 import logging
 import os
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, g, jsonify
 
+from api.access import AccountForbidden, forbidden_account, requested_accounts
 from api.models.finding import DatabaseManager
-from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError, uuid_string
+from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError
 
 score_bp = Blueprint("score", __name__)
 logger = logging.getLogger(__name__)
@@ -36,13 +37,12 @@ def get_score():
     try:
         # Same scoping contract as GET /api/compliance/<framework>: explicit
         # query parameter first, then this deployment's configured default.
-        subscription_id = request.args.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
-        if subscription_id:
-            subscription_id = uuid_string(subscription_id, "subscription_id")
-
+        accounts = requested_accounts(use_default=True)
         db = _get_db()
-        result = db.get_score(subscription_id=subscription_id)
+        result = db.get_score(accounts=accounts)
         return jsonify(result)
+    except AccountForbidden:
+        return forbidden_account()
     except ValidationError:
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
@@ -59,13 +59,12 @@ def get_cve_summary():
     describe the same subscription.
     """
     try:
-        subscription_id = request.args.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
-        if subscription_id:
-            subscription_id = uuid_string(subscription_id, "subscription_id")
-
+        accounts = requested_accounts(use_default=True)
         db = _get_db()
-        result = db.get_cve_summary(subscription_id=subscription_id)
+        result = db.get_cve_summary(accounts=accounts)
         return jsonify(result)
+    except AccountForbidden:
+        return forbidden_account()
     except ValidationError:
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:

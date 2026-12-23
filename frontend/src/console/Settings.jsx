@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { LuActivity, LuBot, LuMessageSquare, LuNetwork, LuSettings2, LuShieldCheck } from 'react-icons/lu';
 import { useWorkspace } from './workspace';
-import { Button, Card, Field, PageTitle, Select, Setting, Switch } from './ui';
+import { Button, Card, Field, LocalNotice, PageTitle, Select, Setting, Switch } from './ui';
 
 function Preference({ name, title, description, fallback = false }) {
   const { data, settings } = useWorkspace();
@@ -38,10 +38,12 @@ function WorkerSettings() {
 }
 
 export function Settings() {
+  const { preview } = useWorkspace();
   return <div className="os-page">
     <PageTitle title="System settings" />
+    <LocalNotice>Refresh, rows per page and the send shortcut are yours. An administrator sets everything else for the whole server.</LocalNotice>
     <Card title="Traffic capture" icon={LuActivity}>
-      <Preference name="capture" title="Capture API traffic" description="Record request paths, response codes and timings for this tab." />
+      <Preference name="capture" title="Capture API traffic" description={'Record request paths, response codes and timings ' + (preview ? 'for this tab.' : 'on this server.')} />
       <Preference name="recording" title="LLM recording" description="Track new chat request metadata. Message content stays out of recordings." />
       <PreferenceList name="interval" title="Automatic refresh" description="Refresh data from the connected API." numeric
         options={[[0, 'Manual'], [30, '30 seconds'], [60, '1 minute'], [300, '5 minutes'], [900, '15 minutes']]} />
@@ -52,7 +54,8 @@ export function Settings() {
     </Card>
     <div className="os-stack">
       <h2><LuSettings2 />Server preferences</h2>
-      <p className="os-info">These settings are local drafts. Server configuration and cloud permissions stay unchanged.</p>
+      <p className="os-info">{preview ? 'These settings are local drafts. Server configuration and cloud permissions stay unchanged.'
+        : 'These settings change how this server works. Cloud permissions stay unchanged.'}</p>
     </div>
     <Card title="Automatic agent traffic binding" icon={LuNetwork}>
       <Preference name="binding" title="Associate traffic with tasks" description="Group recorded requests by task and agent." fallback />

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { LuChartColumn, LuDownload, LuGlobe, LuPause, LuPlay } from 'react-icons/lu';
 import { exportRows, findingLink, formatDate, groupBy, matches, taskLink, unique } from './catalog';
+import { LiveApprovals } from './Reviews';
 import { useWorkspace } from './workspace';
 import { Badge, Button, Card, Empty, Facts, Field, Modal, PageTitle, Refresh, Search, Select, Switch, Table, Tabs } from './ui';
 
@@ -45,7 +46,7 @@ export function Executions() {
   const rows = data.calls.filter(call => (!task || call.task === task) && matches(q, call.tool, call.input, call.agent));
   const shown = rows.filter(call => (!tool || call.tool === tool) && (!status || call.status === status));
   return <div className="os-stack">
-    <PageTitle title="Tool executions" description={preview ? 'Tool activity across assessments' : 'Tool names reported by agent answers in this tab'} />
+    <PageTitle title="Tool executions" description={preview ? 'Tool activity across assessments' : 'Tools the agents called on this server'} />
     <div className="os-row">
       <Search value={q} onChange={setQ} placeholder="Search tools / arguments…" />
       <TaskFilter value={task} set={setTask} />
@@ -79,7 +80,7 @@ export function Traffic() {
   const rows = data.traffic.filter(item => matches(query, item.method, item.path, item.code) &&
     (!code || String(item.code) === code) && (!method || item.method === method) && matches(path, item.path));
   return <div className="os-stack">
-    <PageTitle title="Traffic" description={preview ? 'Sample API exchanges' : 'Console refresh requests in this tab · Metadata only'}>
+    <PageTitle title="Traffic" description={preview ? 'Sample API exchanges' : data.session?.role === 'admin' ? 'Requests to this server · Metadata only' : 'Console refresh requests in this tab · Metadata only'}>
       <Switch label="Record request metadata" checked={data.settings.capture} onChange={capture => settings({ capture })} />
       <Badge tone={data.settings.capture ? 'active' : 'off'}>{data.settings.capture ? 'Recording' : 'Off'}</Badge>
       <span className="os-muted">{data.traffic.length} records</span>
@@ -114,6 +115,15 @@ export function Traffic() {
 }
 
 export function Browser() {
+  const { data, preview } = useWorkspace();
+  const address = !preview && data.connected.browser;
+  if (address) return <div className="os-page">
+    <PageTitle title="Shared browser" description="View a connected cloud console session." />
+    <Card title="Browser session" icon={LuGlobe}>
+      <p>Your administrator connected a shared browser. It opens in a new tab and asks for its own sign-in.</p>
+      <a href={address} target="_blank" rel="noreferrer" className="os-link">Open shared browser</a>
+    </Card>
+  </div>;
   return <div className="os-page">
     <PageTitle title="Shared browser" description="View a connected cloud console session." />
     <Card title="Browser unavailable" icon={LuGlobe}>
@@ -124,14 +134,14 @@ export function Browser() {
 }
 
 export function Recordings() {
-  const { data, settings } = useWorkspace();
+  const { data, preview, settings } = useWorkspace();
   const [q, setQ] = useState('');
   const [task, setTask] = useState('');
   const [model, setModel] = useState('');
   const [detail, setDetail] = useState(null);
   const rows = data.recordings.filter(r => (!task || r.task === task) && matches(q, r.session, r.id) && matches(model, r.model));
   return <div className="os-stack">
-    <PageTitle title="LLM recording" description="Chat request metadata in this tab">
+    <PageTitle title="LLM recording" description={preview ? 'Chat request metadata in this tab.' : 'Model call metadata on this server. Message content is never recorded.'}>
       <span>{data.settings.recording ? 'Recording' : 'Off'}</span>
       <Switch label="Record chat metadata" checked={data.settings.recording} onChange={recording => settings({ recording })} />
     </PageTitle>
@@ -152,7 +162,7 @@ export function Recordings() {
 }
 
 export function Logs() {
-  const { data } = useWorkspace();
+  const { data, preview } = useWorkspace();
   const [frozen, setFrozen] = useState(null);
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState('All');
@@ -160,7 +170,8 @@ export function Logs() {
   const rows = (frozen ?? data.activity).filter(row => !hidden.has(row.id) &&
     (level === 'All' || row.level === level) && matches(query, row.type, row.message));
   return <div className="os-stack">
-    <PageTitle title="System logs" description="Console activity and API refresh history">
+    <PageTitle title="System logs" description={preview ? 'Console activity and API refresh history'
+      : 'Stored scan, review, investigation and configuration events, with console activity from this tab'}>
       <Button icon={frozen ? LuPlay : LuPause} onClick={() => setFrozen(frozen ? null : data.activity)}>
         {frozen ? 'Resume' : 'Pause'}</Button>
       <Button onClick={() => setHidden(hidden.size ? new Set() : new Set(data.activity.map(row => row.id)))}>
@@ -181,7 +192,12 @@ export function Logs() {
 }
 
 export function ApprovalRecords() {
-  const { data, preview, update } = useWorkspace();
+  const { preview } = useWorkspace();
+  return preview ? <SampleApprovals /> : <LiveApprovals />;
+}
+
+function SampleApprovals() {
+  const { data, update } = useWorkspace();
   const [status, setStatus] = useState('');
   const [actor, setActor] = useState('');
   const [source, setSource] = useState('');
@@ -204,10 +220,10 @@ export function ApprovalRecords() {
       <Select label="Decision source" value={source} onChange={setSource} options={unique(data.approvals, 'source')} all="All sources" />
       <Select label="Decided by" value={actor} onChange={setActor} options={unique(data.approvals, 'actor')} all="All actors" />
     </div>
-    {preview ? <Table label="Approval records" rows={rows} columns={[
+    <Table label="Approval records" rows={rows} columns={[
       ['Time', r => formatDate(r.time)], ['Request', r => <button className="os-link" onClick={() => { setActive(r); setNote(''); }}>{r.title}</button>],
       ['Task', r => <TaskName id={r.task} />], ['Status', r => <Badge>{r.status}</Badge>], ['Source', 'source'], ['Actor', 'actor'],
-    ]} /> : <Empty>The API does not expose approval records.</Empty>}
+    ]} />
     {active && <Modal title={active.title} drawer close={() => setActive(null)}>
       <Facts items={[['Status', active.status], ['Requested', formatDate(active.time)], ['Source', active.source], ['Actor', active.actor]]} />
       <h3>Proposed change</h3><p>{active.details}</p>

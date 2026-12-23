@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock, patch
 
+from api.services.model_pool import NoModel
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -42,7 +44,7 @@ class TestAgentQueryRoute:
     # 1. Valid request returns 200 with all expected fields
     def test_valid_request_returns_200(self, client, auth_headers):
         with (
-            patch("api.routes.agent.run_agent", return_value=_GOOD_RESULT),
+            patch("api.routes.agent.ask", return_value=_GOOD_RESULT),
             patch("api.routes.agent._get_db", return_value=_mock_db()),
         ):
             resp = self._post(
@@ -61,12 +63,12 @@ class TestAgentQueryRoute:
     def test_framework_is_appended_as_hint(self, client, auth_headers):
         captured = {}
 
-        def _capture(**kwargs):
-            captured.update(kwargs)
+        def _capture(_store, _db, question, **kwargs):
+            captured.update(kwargs, question=question)
             return _GOOD_RESULT
 
         with (
-            patch("api.routes.agent.run_agent", side_effect=_capture),
+            patch("api.routes.agent.ask", side_effect=_capture),
             patch("api.routes.agent._get_db", return_value=_mock_db()),
         ):
             resp = self._post(
@@ -77,6 +79,7 @@ class TestAgentQueryRoute:
         assert resp.status_code == 200
         assert "Am I compliant?" in captured["question"]
         assert "mcsb" in captured["question"]
+        assert captured["agent_id"] == "main", "without a name, the rules of the main agent apply"
 
     # 2. Missing question field returns 400
     def test_missing_question_returns_400(self, client, auth_headers):
@@ -94,7 +97,11 @@ class TestAgentQueryRoute:
 
     # 4. Missing AI_API_KEY returns 503 when using a provider that requires a key
     def test_missing_api_key_returns_503(self, client, auth_headers):
-        with patch.dict("os.environ", {"AI_PROVIDER": "openai", "AI_API_KEY": ""}):
+        with (
+            patch("api.routes.agent.ask", side_effect=NoModel()),
+            patch("api.routes.agent._get_db", return_value=_mock_db()),
+            patch.dict("os.environ", {"AI_PROVIDER": "openai", "AI_API_KEY": ""}),
+        ):
             resp = client.post(
                 "/api/agent/query",
                 json={"question": "What are my findings?", "subscription_id": "sub-001"},
@@ -106,7 +113,7 @@ class TestAgentQueryRoute:
     # 5. run_agent raises unexpected exception -> 500
     def test_run_agent_exception_returns_500(self, client, auth_headers):
         with (
-            patch("api.routes.agent.run_agent", side_effect=RuntimeError("boom")),
+            patch("api.routes.agent.ask", side_effect=RuntimeError("boom")),
             patch("api.routes.agent._get_db", return_value=_mock_db()),
             patch.dict(
                 "os.environ",
@@ -129,7 +136,7 @@ class TestAgentQueryRoute:
     def test_rate_limit_blocks_excess_requests(self, client, auth_headers):
         """21st request within the window must return 429."""
         with (
-            patch("api.routes.agent.run_agent", return_value=_GOOD_RESULT),
+            patch("api.routes.agent.ask", return_value=_GOOD_RESULT),
             patch("api.routes.agent._get_db", return_value=_mock_db()),
             patch.dict(
                 "os.environ",

@@ -97,6 +97,7 @@ export function emptyWorkspace() {
 }
 
 export const taskLink = id => '/function/tasks/detail?id=' + encodeURIComponent(id);
+export const runLink = id => '/function/tasks/detail?run=' + encodeURIComponent(id);
 export const findingLink = id => '/function/findings/detail?id=' + encodeURIComponent(id);
 export const agentLink = id => '/system/agents/detail?id=' + encodeURIComponent(id);
 

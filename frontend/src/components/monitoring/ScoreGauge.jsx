@@ -12,8 +12,8 @@ function getScoreLabel(score) {
   return 'Poor';
 }
 
-export default function ScoreGauge({ score, maxScore = 100 }) {
-  // A null score (no completed scan yet) is a distinct fact from a real,
+export default function ScoreGauge({ score, maxScore = 100, status }) {
+  // A null score (no completed scan, or checks that did not run) is a distinct fact from a real,
   // evaluated 0 - it must render as "no data", never as a gauge, a
   // percentage, or the "Poor" label a confirmed worst-case score would get.
   if (score === null || score === undefined) {
@@ -26,7 +26,7 @@ export default function ScoreGauge({ score, maxScore = 100 }) {
           </div>
         </div>
         <p className="text-sm font-semibold text-text-primary dark:text-text-dark-primary mt-2">Security Score</p>
-        <p className="text-xs text-text-secondary dark:text-text-dark-tertiary">No completed scan yet</p>
+        <p className="text-xs text-text-secondary dark:text-text-dark-tertiary">{status === 'INCOMPLETE' ? 'Some checks could not run' : 'No completed scan yet'}</p>
       </div>
     );
   }

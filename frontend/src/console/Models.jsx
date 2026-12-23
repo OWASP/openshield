@@ -5,7 +5,7 @@ import { Badge, Button, Card, Field, FormActions, LocalNotice, Modal, PageTitle,
 import { AddCard, RemoveItem } from './RegistryControls';
 
 function ProfileForm({ item, close }) {
-  const { data, save } = useWorkspace();
+  const { data, preview, save } = useWorkspace();
   const [provider, setProvider] = useState(item.provider || 'Azure OpenAI');
   const [error, setError] = useState('');
   function submit(event) {
@@ -29,7 +29,8 @@ function ProfileForm({ item, close }) {
         <Field label="Max output tokens" name="output" type="number" min="1" max="2000000" defaultValue={item.output || 4096} />
         <Field label="Temperature" name="temperature" type="number" min="0" max="2" step="0.1" defaultValue={item.temperature ?? 0.3} />
       </div>
-      <p className="os-info">Profiles are local drafts. Configure connections and credentials on the OpenShield server.</p>
+      <p className="os-info">{preview ? 'Profiles are local drafts. Configure connections and credentials on the OpenShield server.'
+        : 'Set the key and address for this provider on the OpenShield server. They are never stored here.'}</p>
       {error && <p role="alert" className="tone-error">{error}</p>}
       <FormActions close={close} />
     </form>
@@ -74,7 +75,7 @@ function Pool({ close }) {
 }
 
 export function Models() {
-  const { data, settings, update } = useWorkspace();
+  const { data, preview, settings, update } = useWorkspace();
   const [tab, setTab] = useState('Model profiles');
   const [edit, setEdit] = useState(null);
   const [pool, setPool] = useState(false);
@@ -93,7 +94,8 @@ export function Models() {
         <Button icon={LuStar} className="os-ghost" aria-label={'Use ' + item.name} aria-pressed={item.active} onClick={() => activate(item)} />
       }>
         <div className="os-stack">
-          <div className="os-row"><Badge>{item.provider}</Badge>{item.active && <Badge tone="success">Active</Badge>}{item.excluded && <Badge>Excluded from pool</Badge>}</div>
+          <div className="os-row"><Badge>{item.provider}</Badge>{item.active && <Badge tone="success">Active</Badge>}{item.excluded && <Badge>Excluded from pool</Badge>}
+            {!preview && !data.connected.profiles?.includes(item.id) && <Badge>No credentials on server</Badge>}</div>
           <code>{item.model}</code>
           <div className="os-between"><small>{item.limit} requests / min</small><div className="os-row">
             <Button icon={LuPencil} aria-label={'Edit ' + item.name} onClick={() => setEdit(item)} />

@@ -5,7 +5,10 @@ import {
   LuKeyRound, LuNetwork, LuPlus, LuServer, LuShield, LuUpload,
 } from 'react-icons/lu';
 import { useWorkspace } from './workspace';
-import { download, exportRows, findingLink, formatDate, groupBy, matches } from './catalog';
+import { download, exportRows, findingLink, formatDate, groupBy, matches, taskLink } from './catalog';
+import { NewTask } from './Tasks';
+import { errorText } from './live';
+import { api } from '../utils/api';
 import { Badge, Button, Card, Copy, Empty, Facts, Field, FormActions, Modal, PageTitle, Refresh, Search, Table, Tabs } from './ui';
 
 const inventoryTabs = [
@@ -40,7 +43,8 @@ function AddAccount({ close }) {
       {error && <p role="alert">{error}</p>}
       <FormActions close={close} />
     </form> : <>
-      <p>The API discovers accounts from authorised Azure scans. Configure the subscription on the server, then request a scan.</p>
+      <p>An administrator authorises accounts on the server. Authorised Azure, AWS and Google Cloud accounts appear here and can be scanned.
+        An account of another cloud appears once it is authorised or its collector reports results.</p>
       <Link className="os-btn os-primary" to="/function/tasks">Open tasks</Link>
     </>}
   </Modal>;
@@ -76,7 +80,7 @@ export function Assets() {
     setParams({});
   }
   return <div className="os-stack">
-    <PageTitle title="Assets" description={preview ? '' : 'Resources with findings in the latest non-empty scan'}>
+    <PageTitle title="Assets" description={preview ? '' : 'Resources with findings in the latest completed scan of each environment'}>
       <span className="os-muted">{data.assets.length} assets in total</span>
       <Refresh /><Button primary icon={LuPlus} onClick={() => setAdding(true)}>Add cloud account</Button>
     </PageTitle>
@@ -86,7 +90,7 @@ export function Assets() {
       <Table label="Cloud accounts" paginate={false} rows={accounts} empty="No accounts in scope." columns={[
         ['Account', a => <button className="os-row os-link" onClick={() => { setScope(a.id); changeTab('All'); }}><LuCloud />{a.name}</button>],
         ['Provider', 'provider'], ['Assets', a => data.assets.filter(r => r.account === a.id).length],
-        ['Asset scope', a => a.scope || a.id],
+        preview ? ['Asset scope', a => a.scope || a.id] : ['Latest assessment', a => <Badge>{a.status}</Badge>],
         ['Actions', a => <Button onClick={() => { setScope(a.id); changeTab('All'); setMode('Tree'); }}>View resources</Button>],
       ]} />
       {scope && <Button className="os-ghost" onClick={() => setScope('')}>Show all accounts</Button>}
@@ -129,40 +133,51 @@ export function Assets() {
 }
 
 export function AssetSync() {
-  const { preview, data, save, refresh, lastUpdate, status } = useWorkspace();
+  const { preview, data, save, lastUpdate, status, known } = useWorkspace();
+  const [scanning, setScanning] = useState(false);
   const [tab, setTab] = useState('Azure');
   const [adding, setAdding] = useState(false);
   const accounts = data.accounts.filter(a => a.provider === tab);
+  const scannable = ['Azure', 'AWS', 'GCP'].includes(tab);
+  const clouds = [...new Set(['Azure', 'Contabo', 'AWS', 'GCP', ...data.accounts.map(a => a.provider)])];
   return <div className="os-page">
     <PageTitle title="Asset sync" description="Refresh cloud inventory from your assessment records" />
-    <Tabs label="Data source" value={tab} options={['Azure', 'AWS', 'GCP']} onChange={setTab} />
+    <Tabs label="Data source" value={tab} options={preview ? ['Azure', 'AWS', 'GCP'] : clouds} onChange={setTab} />
     <Card title="Data source status" actions={<Refresh />} className="os-stack">
       <Facts items={[['Provider', tab], ['Accounts', accounts.length],
-        ['Source', preview ? 'Sample data' : tab === 'Azure' ? status : 'Unavailable'],
+        ['Source', preview ? 'Sample data' : status],
         ['Last refresh', lastUpdate ? formatDate(lastUpdate) : 'No refresh yet']]} />
       {preview && <Button icon={LuPlus} onClick={() => setAdding(true)}>Add sample account</Button>}
-      {!preview && <p>{tab === 'Azure' ? 'Resources come from the latest scan with findings. Refresh reads the API again.' : 'This API supports Azure inventory only.'}</p>}
+      {!preview && <p>{scannable ? tab + ' inventory comes from completed scans. Request a scan to collect new results.'
+        : tab + ' results are sent by an external collector. This server cannot start a collection.'}</p>}
+      {!preview && scannable && <Button icon={LuPlus} primary onClick={() => setScanning(true)}>Request scan</Button>}
     </Card>
-    <Table label="Sync sources" rows={accounts} columns={[
+    <Table label="Sync sources" rows={accounts} empty={preview || known('accounts') ? 'No matching records.' : 'Accounts are unavailable. Sign in or retry.'} columns={[
       ['Account', 'name'], ['ID', 'id'], ['Last sync', a => a.synced ? formatDate(a.synced) : 'No sync recorded'],
-      ['Actions', a => <Button onClick={() => preview ? save('accounts', { ...a, synced: new Date().toISOString() }, 'Sample sync recorded') : refresh()}>
-        {preview ? 'Simulate sync' : 'Refresh inventory'}</Button>],
+      preview ? ['Actions', a => <Button onClick={() => save('accounts', { ...a, synced: new Date().toISOString() }, 'Sample sync recorded')}>Simulate sync</Button>]
+        : ['Latest run', a => <>{a.scanId ? <Link to={taskLink(a.scanId)}>{a.status}</Link> : a.status}{a.error && <p>{a.error}</p>}</>],
     ]} />
+    {scanning && <NewTask close={() => setScanning(false)} />}
     {adding && <AddAccount close={() => setAdding(false)} />}
   </div>;
 }
 
 export function Workspace() {
-  const { data, save, update, notify } = useWorkspace();
+  const { data, preview, save, update, notify } = useWorkspace();
   const [path, setPath] = useState('');
   const [open, setOpen] = useState(null);
   const [folder, setFolder] = useState(false);
   const [error, setError] = useState('');
   const rows = data.files.filter(file => file.folder === path);
+  // The server lists files without their text.
+  async function read(file, then) {
+    try { then({ ...file, text: file.text ?? await api.getConsoleFile(file.id) }); }
+    catch (failure) { notify('Could not open ' + file.name + '. ' + errorText(failure)); }
+  }
   function add(name, text, directory) {
     if (!name.trim() || /[\\/]/.test(name) || ['.', '..'].includes(name.trim())) return setError('Use a single file or folder name.');
     if (rows.some(row => row.name === name.trim())) return setError('That name already exists here.');
-    save('files', { name: name.trim(), text, directory, folder: path, time: new Date().toISOString() }, 'Added to this tab');
+    save('files', { name: name.trim(), text, directory, folder: path, time: new Date().toISOString() }, preview ? 'Added to this tab' : 'Added ' + name.trim());
     setError('');
     setFolder(false);
   }
@@ -177,7 +192,8 @@ export function Workspace() {
     catch { setError('Could not read that file.'); }
   }
   return <div className="os-stack">
-    <PageTitle title="Workspace" description="Local files stay in memory until you reload this tab.">
+    <PageTitle title="Workspace" description={preview ? 'Local files stay in memory until you reload this tab.'
+      : 'Files on this server, readable by everyone who signs in.'}>
       <Button icon={LuFolder} onClick={() => { setError(''); setFolder(true); }}>New folder</Button>
       <label className="os-btn"><LuUpload />Upload<input className="sr-only" type="file" accept=".txt,.md,.json,.csv" onChange={loadFile} /></label>
     </PageTitle>
@@ -188,11 +204,11 @@ export function Workspace() {
     </div>
     {!folder && error && <p role="alert">{error}</p>}
     <Table rows={rows} label="Files" columns={[
-      ['Name', file => <button className="os-row os-link" onClick={() => file.directory ? setPath([path, file.name].filter(Boolean).join('/')) : setOpen(file)}>
+      ['Name', file => <button className="os-row os-link" onClick={() => file.directory ? setPath([path, file.name].filter(Boolean).join('/')) : read(file, setOpen)}>
         {file.directory && <LuFolder />}{file.name}</button>],
-      ['Size', file => file.directory ? 'Folder' : new Blob([file.text]).size + ' B'],
+      ['Size', file => file.directory ? 'Folder' : (file.size ?? new Blob([file.text]).size) + ' B'],
       ['Modified', file => formatDate(file.time)],
-      ['Actions', file => file.directory ? null : <Button icon={LuDownload} onClick={() => download(file.name, file.text)}>Download</Button>],
+      ['Actions', file => file.directory ? null : <Button icon={LuDownload} onClick={() => read(file, full => download(full.name, full.text))}>Download</Button>],
     ]} />
     {folder && <Modal title="New folder" close={() => setFolder(false)}>
       <form onSubmit={e => { e.preventDefault(); add(new FormData(e.currentTarget).get('name'), '', true); }}>
@@ -204,9 +220,9 @@ export function Workspace() {
     {open && <Modal title={open.name} wide close={() => setOpen(null)}>
       <pre>{open.text}</pre><div className="os-row"><Copy text={open.text} />
         <Button onClick={() => {
-          update(current => ({ ...current, files: current.files.filter(f => f.id !== open.id) }), 'Removed local copy');
+          update(current => ({ ...current, files: current.files.filter(f => f.id !== open.id) }), preview ? 'Removed local copy' : 'Removed ' + open.name);
           setOpen(null);
-        }}>Remove local copy</Button></div>
+        }}>{preview ? 'Remove local copy' : 'Remove file'}</Button></div>
     </Modal>}
   </div>;
 }

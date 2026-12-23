@@ -38,13 +38,21 @@ function RuleForm({ item, asset, close }) {
   </Modal>;
 }
 
+function covers(rule, asset) {
+  const match = rule.match.trim().toLowerCase().replace(/\/$/, '');
+  const value = String(asset[targets[rule.target]] || '').toLowerCase();
+  if (rule.target === 'Resource ID') return value === match || value.startsWith(match + '/');
+  return value === match || (rule.target === 'Subscription' && value.split(':')[1] === match);
+}
+
 function RulePreview({ close }) {
-  const { data } = useWorkspace();
+  const { data, preview } = useWorkspace();
   const [assetId, setAsset] = useState(data.assets[0]?.id || '');
   const [action, setAction] = useState('Remediation');
   const item = data.assets.find(row => row.id === assetId);
-  const blocked = item && data.exclusions.find(row => row.enabled &&
-    String(item[targets[row.target]] || '').toLowerCase() === row.match.toLowerCase());
+  // The connected server records no region, so it blocks every change while a region rule is on.
+  const blocked = item && data.exclusions.find(row => row.enabled && (preview || row.target !== 'Region'
+    ? covers(row, item) : action === 'Remediation'));
   const match = blocked || (item && [...data.policies].sort((a, b) => b.priority - a.priority).find(row =>
     row.enabled && [action, 'All actions'].includes(row.target) &&
     (row.match === 'All resources' || matches(row.match, item.id))));
@@ -67,7 +75,7 @@ function ToolScope({ close }) {
       settings({ scopeTools: value }, 'Saved tool scope');
       close();
     }}>
-      <Bindings items={data.tools} value={value} onChange={setValue} label="Tools included in the local review policy" />
+      <Bindings items={data.tools} value={value} onChange={setValue} label="Tools these rules apply to" />
       <FormActions close={close} />
     </form>
   </Modal>;
@@ -93,7 +101,7 @@ function ModelReview() {
 }
 
 export function Policies({ asset = false }) {
-  const { data, save } = useWorkspace();
+  const { data, preview, save } = useWorkspace();
   const [tab, setTab] = useState('Interception rules');
   const [query, setQuery] = useState('');
   const [edit, setEdit] = useState(null);
@@ -105,7 +113,8 @@ export function Policies({ asset = false }) {
   const columns = asset ? [['Type', 'target'], ['Match content', 'match'], ['Note', 'name']] :
     [['Priority', 'priority'], ['Rule', 'name'], ['Action', 'target'], ['Match content', 'match'], ['Decision', row => <Badge>{row.policy}</Badge>]];
   return <div className="os-page">
-    <PageTitle title={title} description="Review policy drafts locally. Changes here do not enforce rules on your cloud accounts.">
+    <PageTitle title={title} description={preview ? 'Review policy drafts locally. Changes here do not enforce rules on your cloud accounts.'
+      : 'Checked when a change is requested, approved and applied. Every change still needs an approval.'}>
       {!asset && <Button icon={LuSlidersHorizontal} onClick={() => setModal('scope')}>Scoped tools</Button>}
       <Button icon={LuShieldCheck} disabled={!data.assets.length} onClick={() => setModal('preview')}>Preview rules</Button>
       <Button primary icon={LuPlus} onClick={() => setEdit({})}>Create rule</Button>

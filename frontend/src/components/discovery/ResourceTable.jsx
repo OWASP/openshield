@@ -1,4 +1,5 @@
 import { FiDatabase, FiServer, FiWifi, FiUser, FiHardDrive, FiKey, FiEye } from 'react-icons/fi';
+import { Link } from 'react-router';
 import RiskBadge from '../shared/RiskBadge';
 import EmptyState from '../shared/EmptyState';
 import { formatDate } from '../../utils/helpers';
@@ -39,11 +40,13 @@ function TableHead() {
   );
 }
 
-function TableRow({ resource, issueCount }) {
+function TableRow({ resource }) {
   return (
     <tr className="hover:bg-bg-secondary dark:hover:bg-bg-dark-tertiary transition-colors duration-150">
       <td className="px-4 py-3 text-sm font-medium text-text-primary dark:text-text-dark-primary whitespace-nowrap">
-        {resource.name}
+        {resource.findingCount > 0
+          ? <Link className="hover:underline" to={'/function/findings?resource=' + encodeURIComponent(resource.id)}>{resource.name}</Link>
+          : resource.name}
       </td>
       <td className="px-4 py-3 text-xs text-text-secondary dark:text-text-dark-tertiary whitespace-nowrap">
         {resource.type?.split('/').pop()}
@@ -58,7 +61,7 @@ function TableRow({ resource, issueCount }) {
         <RiskBadge risk={resource.risk} />
       </td>
       <td className="px-4 py-3 text-center">
-        <IssueBadge count={issueCount} />
+        <IssueBadge count={resource.findingCount} />
       </td>
       <td className="px-4 py-3 text-xs text-text-secondary dark:text-text-dark-tertiary whitespace-nowrap">
         {formatDate(resource.discoveredAt)}
@@ -67,7 +70,7 @@ function TableRow({ resource, issueCount }) {
   );
 }
 
-function FlatTable({ resources, issueCounts }) {
+function FlatTable({ resources }) {
   if (!resources.length) return <EmptyState title="No resources found" description="Try adjusting your filters." />;
   return (
     <div className="overflow-x-auto custom-scrollbar">
@@ -75,7 +78,7 @@ function FlatTable({ resources, issueCounts }) {
         <TableHead />
         <tbody className="divide-y divide-border-light dark:divide-border-dark">
           {resources.map((r) => (
-            <TableRow key={r.id} resource={r} issueCount={issueCounts[r.name] ?? 0} />
+            <TableRow key={r.id} resource={r} />
           ))}
         </tbody>
       </table>
@@ -83,7 +86,7 @@ function FlatTable({ resources, issueCounts }) {
   );
 }
 
-function GroupedTable({ resources, issueCounts }) {
+function GroupedTable({ resources }) {
   const grouped = CATEGORY_ORDER.reduce((acc, cat) => {
     const items = resources.filter((r) => r.category === cat);
     if (items.length) acc[cat] = items;
@@ -112,7 +115,7 @@ function GroupedTable({ resources, issueCounts }) {
                 <TableHead />
                 <tbody className="divide-y divide-border-light dark:divide-border-dark">
                   {items.map((r) => (
-                    <TableRow key={r.id} resource={r} issueCount={issueCounts[r.name] ?? 0} />
+                    <TableRow key={r.id} resource={r} />
                   ))}
                 </tbody>
               </table>
@@ -124,8 +127,8 @@ function GroupedTable({ resources, issueCounts }) {
   );
 }
 
-export default function ResourceTable({ resources, issueCounts = {}, groupByCategory }) {
+export default function ResourceTable({ resources, groupByCategory }) {
   return groupByCategory
-    ? <GroupedTable resources={resources} issueCounts={issueCounts} />
-    : <FlatTable resources={resources} issueCounts={issueCounts} />;
+    ? <GroupedTable resources={resources} />
+    : <FlatTable resources={resources} />;
 }

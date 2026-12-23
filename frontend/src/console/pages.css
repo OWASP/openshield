@@ -43,6 +43,8 @@
 .os-console .os-message.mine { align-self: flex-end; background: var(--soft); padding: 10px 16px; border-radius: 16px; }
 .os-console .os-compose { width: min(100%, 860px); margin: 0 auto; border-radius: 16px; border: 1px solid var(--border); padding: 12px; background: var(--panel); }
 .os-console .os-compose textarea { border: 0; min-height: 55px; width: 100%; padding: 6px; background: transparent; max-height: 180px; }
+.os-console .os-posture input.pl-9 { padding-left: 2.25rem; }
+.os-console .os-code code { white-space: pre-wrap; }
 .os-console .os-code { display: flex; justify-content: space-between; gap: 10px; align-items: center; background: var(--canvas); border: 1px solid var(--border); padding: 10px; border-radius: 9px; overflow-wrap: anywhere; }
 .os-console .os-registry { grid-template-columns: repeat(auto-fill, minmax(min(300px,100%), 1fr)); }
 .os-console .os-registry .os-stack { gap: 10px; }

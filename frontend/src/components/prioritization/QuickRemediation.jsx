@@ -125,7 +125,7 @@ export default function QuickRemediation({ ranking, finding }) {
           </p>
           <button
             onClick={() =>
-              navigate('/scan', {
+              navigate('/scan?rule=' + encodeURIComponent(ranking.ruleId), {
                 state: {
                   ruleId: ranking.ruleId,
                   fromPrioritization: true,

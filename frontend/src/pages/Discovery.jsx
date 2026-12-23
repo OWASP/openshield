@@ -31,36 +31,10 @@ function applyFilters(resources, filters) {
   });
 }
 
-// Merge findings + prioritization matrix, deduplicate by (ruleId, resourceName).
-function buildIssueCounts(findings, matrix) {
-  const seen = new Set();
-  const counts = {};
-  const add = (ruleId, name) => {
-    if (!ruleId || !name) return;
-    const key = `${ruleId}:${name}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    counts[name] = (counts[name] || 0) + 1;
-  };
-  findings.forEach((f) => add(f.ruleId, f.resourceName));
-  matrix.forEach((m) => add(m.ruleId, m.resource));
-  return counts;
-}
-
-export default function Discovery() {
+export default function Discovery({ account }) {
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
-  const loadDiscovery = useCallback(async () => {
-    const [resourceData, findings, prio] = await Promise.all([
-      api.getResources(),
-      api.getFindings(),
-      api.getPrioritization(),
-    ]);
-    return {
-      resourceData,
-      issueCounts: buildIssueCounts(findings, prio.matrix),
-    };
-  }, []);
-  const { status, data, retry } = usePageData(loadDiscovery);
+  const loadDiscovery = useCallback(() => api.getResources({ account }), [account]);
+  const { status, data: resourceData, retry } = usePageData(loadDiscovery);
 
   if (status === 'loading') return <Loader rows={8} />;
   if (status === 'error') return (
@@ -71,7 +45,6 @@ export default function Discovery() {
     />
   );
 
-  const { resourceData, issueCounts } = data;
   if (resourceData.resources.length === 0) return (
     <EmptyState
       title="No resources discovered"
@@ -113,13 +86,12 @@ export default function Discovery() {
               )}
             </div>
           </div>
-          <ResourceFilter filters={filters} onChange={setFilters} />
+          <ResourceFilter resources={resourceData.resources} filters={filters} onChange={setFilters} />
         </div>
 
         <div className="p-4">
           <ResourceTable
             resources={filtered}
-            issueCounts={issueCounts}
             groupByCategory={filters.groupByCategory}
           />
         </div>

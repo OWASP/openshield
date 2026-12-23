@@ -6,7 +6,9 @@ import os
 import psycopg2.extras
 from flask import Blueprint, g, jsonify, request
 
+from api.access import is_allowed
 from api.models.finding import DatabaseManager
+from openshield.accounts import AZURE
 
 patterns_bp = Blueprint("patterns", __name__)
 logger = logging.getLogger(__name__)
@@ -54,6 +56,8 @@ def _effective_subscription(subscription_id_param: str | None) -> str:
     if subscription:
         if subscription_id_param and subscription_id_param.lower() != subscription.lower():
             raise _ValidationError("Verified subscription scope is required")
+        if not is_allowed(AZURE, subscription):
+            raise _ValidationError("Verified subscription scope is required")
         return subscription
     tenant = _effective_tenant()
     deployment_tenant = (os.environ.get("OPENSHIELD_TENANT_ID") or os.environ.get("AZURE_TENANT_ID") or "").lower()
@@ -63,6 +67,8 @@ def _effective_subscription(subscription_id_param: str | None) -> str:
     allowed = {item.strip().lower() for item in raw.split(",") if item.strip()}
     selected = subscription_id_param.lower() if subscription_id_param else next(iter(allowed), None)
     if not selected or selected not in allowed or (not subscription_id_param and len(allowed) != 1):
+        raise _ValidationError("Verified subscription scope is required")
+    if not is_allowed(AZURE, selected):
         raise _ValidationError("Verified subscription scope is required")
     return selected
 

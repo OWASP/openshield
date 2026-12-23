@@ -17,6 +17,7 @@ import re
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 from collections import OrderedDict, deque
 from functools import wraps
 from typing import Callable, Deque, Dict, Optional, Tuple
@@ -174,6 +175,30 @@ def configure_logging(level: int = logging.INFO) -> None:
 # --------------------------------------------------------------------------- #
 # Sentry (optional)                                                            #
 # --------------------------------------------------------------------------- #
+def _host_only(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.hostname or ''}"
+
+
+def _hide_address(crumb: dict, _hint: dict) -> dict:
+    data = crumb.get("data")
+    if crumb.get("type") == "http" and isinstance(data, dict):
+        crumb["data"] = {
+            key: data[key] for key in ("http.method", "http.response.status_code", "reason") if key in data
+        }
+        crumb["data"]["url"] = _host_only(str(data.get("url", "")))
+    return crumb
+
+
+def _hide_span_addresses(event: dict, _hint: dict) -> dict:
+    for span in event.get("spans") or []:
+        if span.get("op") == "http.client":
+            method, _, url = str(span.get("description", "")).partition(" ")
+            span["description"] = f"{method} {_host_only(url)}"
+            span["data"] = {}
+    return event
+
+
 def init_sentry() -> bool:
     """Initialise Sentry error tracking only when ``SENTRY_DSN`` is set.
 
@@ -194,6 +219,10 @@ def init_sentry() -> bool:
             dsn=dsn,
             environment=os.environ.get("OPENSHIELD_ENV", "development"),
             traces_sample_rate=float(os.environ.get("SENTRY_TRACES_SAMPLE_RATE", "0.0")),
+            # Local variables and outgoing addresses can hold tokens, such as a webhook's.
+            include_local_variables=False,
+            before_breadcrumb=_hide_address,
+            before_send_transaction=_hide_span_addresses,
         )
     except Exception as exc:
         # A malformed DSN must never take down the API or the worker.

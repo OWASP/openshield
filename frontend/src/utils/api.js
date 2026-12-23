@@ -7,8 +7,10 @@
 
 import { normalizeRisk, normalizeSeverity } from './severity.js';
 
-const API_BASE = import.meta.env.VITE_API_URL
+const configuredBase = import.meta.env.VITE_API_URL
   || (import.meta.env.DEV ? 'http://localhost:5000' : 'https://openshield-api.onrender.com');
+// "same-origin" is the self-hosted build: the API serves this page.
+export const API_BASE = configuredBase === 'same-origin' ? window.location.origin : configuredBase;
 
 // Bearer tokens live in memory only, for the life of the page (issue #294).
 // They are never baked into the bundle as a Vite build-time variable and never
@@ -55,11 +57,13 @@ export class ApiCancellationError extends ApiRequestError {
 }
 
 export class ApiHttpError extends ApiRequestError {
-  constructor(response) {
+  constructor(response, body = null) {
     super(`API ${response.status} ${response.statusText}`, { code: 'HTTP_ERROR' });
     this.name = 'ApiHttpError';
     this.status = response.status;
     this.statusText = response.statusText;
+    // Conflict responses say which rule refused the request.
+    this.reason = body?.code ?? null;
   }
 }
 
@@ -76,8 +80,10 @@ function isOptionalDataError(err) {
     || err instanceof ApiTimeoutError;
 }
 
+// An `account` option ("azure:<id>") limits a read to one cloud account.
 export async function apiFetch(path, options = {}) {
   const {
+    account,
     timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
     signal: callerSignal,
     headers,
@@ -112,7 +118,8 @@ export async function apiFetch(path, options = {}) {
 
   try {
     const token = getToken();
-    const res = await fetch(`${API_BASE}/api${path}`, {
+    const query = account ? `${path.includes('?') ? '&' : '?'}account=${encodeURIComponent(account)}` : '';
+    const res = await fetch(`${API_BASE}/api${path}${query}`, {
       ...fetchOptions,
       signal: controller.signal,
       headers: {
@@ -122,7 +129,7 @@ export async function apiFetch(path, options = {}) {
       },
     });
     responseReceived = true;
-    if (!res.ok) throw new ApiHttpError(res);
+    if (!res.ok) throw new ApiHttpError(res, await res.json().catch(() => null));
     return await res.json();
   } catch (err) {
     if (abortSource === 'timeout') throw new ApiTimeoutError(timeoutMs, err);
@@ -157,6 +164,8 @@ function normalizeScore(raw) {
 function normalizeFinding(f) {
   return {
     id:               f.id,
+    provider:         f.provider || 'azure',
+    subscriptionId:   f.subscription_id ?? f.subscriptionId ?? (f.resource_id || f.resourceId)?.split('/')?.[2],
     scanId:           f.scan_id ?? f.scanId,
     status:           f.state ?? f.status,
     ruleId:           f.rule_id          || f.ruleId,
@@ -189,6 +198,7 @@ function normalizeResource(r) {
     type:          r.type,
     category:      r.category,
     resourceGroup: r.resource_group  || r.resourceGroup,
+    provider:      r.provider || 'azure',
     subscription:  r.subscription_id || r.subscription,
     location:      r.location,
     risk:          normalizeRisk(r.risk_level || r.risk),
@@ -261,6 +271,7 @@ function normalizePrioritizationResponse(data) {
 function normalizeDriftEvent(e) {
   return {
     id:            e.id,
+    findingId:     e.finding_id    ?? e.findingId,
     type:          e.type,
     severity:      normalizeSeverity(e.severity),
     ruleId:        e.rule_id       || e.ruleId,
@@ -398,10 +409,13 @@ export const api = {
   },
 
   // ── Findings  GET /api/findings ────────────────────────────────────────────
-  getFindings: async (filters = {}, options = {}) => {
+  getFindings: async (filters = {}, options = {}) => (await api.getFindingsPage(filters, options)).findings,
+
+  // `truncated` is true when the server left out findings beyond its page limit.
+  getFindingsPage: async (filters = {}, options = {}) => {
     const params = new URLSearchParams(Object.entries(filters).filter(([, v]) => v != null && v !== ''));
     const data = await apiFetch(`/findings${params.toString() ? '?' + params : ''}`, options);
-    return (data.findings || data).map(normalizeFinding);
+    return { findings: (data.findings || data).map(normalizeFinding), truncated: Boolean(data.truncated) };
   },
 
   // ── Single finding  GET /api/findings/:id ─────────────────────────────────
@@ -435,10 +449,13 @@ export const api = {
   getScans: async (options = {}) => normalizeScans(await apiFetch('/scans', options)),
 
   // ── Trigger scan  POST /api/scans/trigger ─────────────────────────────────
-  triggerScan: async (subscriptionId, options = {}) => apiFetch('/scans/trigger', {
+  triggerScan: async (account, { attackTest = false, ...options } = {}) => apiFetch('/scans/trigger', {
     ...options,
     method: 'POST',
-    body: JSON.stringify(subscriptionId ? { subscription_id: subscriptionId } : {}),
+    body: JSON.stringify({
+      ...(!account ? {} : account.includes(':') ? { account } : { subscription_id: account }),
+      ...(attackTest ? { attack_test: true } : {}),
+    }),
   }),
 
   // ── Single scan  GET /api/scans/:id (falls back to list) ──────────────────
@@ -467,6 +484,60 @@ export const api = {
     return buildComplianceFromFrameworks(cis, nist, iso, soc2);
   },
   getFrameworks: async (options = {}) => { const d = await api.getCompliance(options); return d.frameworks; },
+
+  // ── Accounts, worker and stored activity (sign-in required) ────────────────
+  getAccounts: async (options = {}) => apiFetch('/accounts', options),
+  getWorker:   async (options = {}) => apiFetch('/worker', options),
+  getActivity: async (options = {}) => (await apiFetch('/activity', options)).events,
+
+  // ── Console workspace ──────────────────────────────────────────────────────
+  getConsole: async ({ revision, ...options } = {}) =>
+    apiFetch('/console' + (revision ? '?revision=' + encodeURIComponent(revision) : ''), options),
+  getConsoleFile: async id => (await apiFetch('/console/files/' + encodeURIComponent(id))).text,
+  saveConsoleItem: async (collection, id, item, version) => (await apiFetch(
+    '/console/' + collection + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify({ item, version }) })).version,
+  deleteConsoleItem: async (collection, id, version) =>
+    apiFetch('/console/' + collection + '/' + encodeURIComponent(id) + '?version=' + version, { method: 'DELETE' }),
+  saveConsolePreferences: async patch => apiFetch('/console-preferences', { method: 'PATCH', body: JSON.stringify(patch) }),
+  getConsoleServers: async (fresh, options) => (await apiFetch('/console-servers' + (fresh ? '?fresh=1' : ''), options)).servers,
+  testConsoleChannel: async id => apiFetch('/console-channels/' + encodeURIComponent(id) + '/test', { method: 'POST' }),
+  testConsoleBot: async () => (await apiFetch('/console-bot/test', { method: 'POST' })).name,
+  saveConsoleSettings: async patch => apiFetch('/console-settings', { method: 'PATCH', body: JSON.stringify(patch) }),
+
+  // ── Finding reviews ────────────────────────────────────────────────────────
+  getReviews: async (filters = {}, options = {}) => {
+    const params = new URLSearchParams(Object.entries(filters).filter(([, v]) => v != null && v !== ''));
+    return apiFetch(`/reviews${params.toString() ? '?' + params : ''}`, options);
+  },
+  getReview: async (id, options = {}) => apiFetch(`/reviews/${encodeURIComponent(id)}`, options),
+  submitReview: async (findingId, note, options = {}) => apiFetch(`/findings/${findingId}/reviews`, {
+    ...options, method: 'POST', body: JSON.stringify(note ? { note } : {}),
+  }),
+  decideReview: async (id, decision, note, options = {}) => apiFetch(`/reviews/${encodeURIComponent(id)}/decision`, {
+    ...options, method: 'POST', body: JSON.stringify({ decision, note }),
+  }),
+
+  // ── Investigations and change proposals ────────────────────────────────────
+  getModelProfiles: async (options = {}) => (await apiFetch('/model-profiles', options)).profiles,
+  getInvestigations: async (options = {}) => (await apiFetch('/investigations', options)).investigations,
+  getInvestigation: async (id, options = {}) => apiFetch(`/investigations/${encodeURIComponent(id)}`, options),
+  createInvestigation: async (body, options = {}) => apiFetch('/investigations', {
+    ...options, method: 'POST', body: JSON.stringify(body),
+  }),
+  controlInvestigation: async (id, command, options = {}) => apiFetch(`/investigations/${encodeURIComponent(id)}/${command}`, {
+    ...options, method: 'POST', body: '{}',
+  }),
+  getOpenProposals: async (options = {}) => (await apiFetch('/proposals', options)).proposals,
+  // The hash ties the decision to the version that was on screen.
+  decideProposal: async (proposal, decision, note, options = {}) => apiFetch(`/proposals/${proposal.proposal_id}/decision`, {
+    ...options, method: 'POST', body: JSON.stringify({ decision, note, content_sha256: proposal.content_sha256 }),
+  }),
+  fixDisplayed: async (message, proposals, options = {}) => apiFetch('/proposals/fix', {
+    ...options, method: 'POST', body: JSON.stringify({
+      message, displayed: proposals.map(({ proposal_id, content_sha256 }) => ({ proposal_id, content_sha256 })),
+    }),
+  }),
+  checkProposal: async (id, options = {}) => apiFetch(`/proposals/${id}/check`, { ...options, method: 'POST', body: '{}' }),
 
   // ── In-memory bearer token helpers ─────────────────────────────────────────
   setToken,

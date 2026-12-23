@@ -1,0 +1,10 @@
+# HTTPS is automatic when SITE_ADDRESS is a public hostname.
+{$SITE_ADDRESS} {
+	# Process metrics are for the internal network only.
+	respond /metrics 404
+	encode gzip
+	reverse_proxy api:8000 {
+		# The API trusts exactly one proxy, so never forward a caller's own value.
+		header_up X-Forwarded-For {remote_host}
+	}
+}

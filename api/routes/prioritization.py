@@ -4,7 +4,9 @@ import logging
 import os
 from flask import Blueprint, g, jsonify
 
+from api.access import AccountForbidden, assessment, forbidden_account, requested_accounts
 from api.models.finding import DatabaseManager
+from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError
 from openshield.severity import (
     normalize_severity,
     severity_rank,
@@ -54,7 +56,7 @@ def _get_db() -> DatabaseManager:
 
 @prioritization_bp.get("/api/prioritization")
 def get_prioritization():
-    """Return a risk-ranked prioritization view derived from the latest scan's findings.
+    """Return a risk-ranked prioritization view of each account's latest completed scan.
 
     Aggregates findings by rule, scores each rule by (severity_weight × affected_resource_count),
     and sorts descending to surface the highest-priority fixes first.
@@ -62,17 +64,14 @@ def get_prioritization():
     try:
         import psycopg2.extras
 
+        accounts = requested_accounts()
         db = _get_db()
-        conn = db._get_conn()
+        scans = db.get_latest_completed_scans(accounts)
+        if not scans:
+            return jsonify({"matrix": [], "rankings": [], "action_items": [], "summary": {}, "assessments": []})
+        scan_ids = [str(scan["scan_id"]) for scan in scans]
 
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT scan_id FROM scans WHERE total_findings > 0 ORDER BY started_at DESC LIMIT 1")
-            row = cur.fetchone()
-            if not row:
-                empty = {"matrix": [], "rankings": [], "action_items": [], "summary": {}}
-                return jsonify(empty)
-            latest_scan_id = str(row["scan_id"])
-
+        with db._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 """
                 SELECT
@@ -81,14 +80,14 @@ def get_prioritization():
                     severity,
                     category,
                     remediation,
-                    COUNT(DISTINCT resource_id) AS affected_count,
+                    COUNT(DISTINCT (scan_id, resource_id)) AS affected_count,
                     MIN(resource_name)          AS resource_name
                 FROM findings
-                WHERE scan_id = %s
+                WHERE scan_id = ANY(%s::uuid[])
                 GROUP BY rule_id, rule_name, severity, category, remediation
                 ORDER BY affected_count DESC
                 """,
-                (latest_scan_id,),
+                (scan_ids,),
             )
             rules = cur.fetchall()
 
@@ -96,10 +95,10 @@ def get_prioritization():
                 """
                 SELECT UPPER(severity) AS severity, COUNT(*) AS count
                 FROM findings
-                WHERE scan_id = %s
+                WHERE scan_id = ANY(%s::uuid[])
                 GROUP BY UPPER(severity)
                 """,
-                (latest_scan_id,),
+                (scan_ids,),
             )
             severity_rows = cur.fetchall()
 
@@ -190,9 +189,14 @@ def get_prioritization():
                 "rankings": rankings[:25],
                 "action_items": action_items,
                 "summary": summary,
+                "assessments": [assessment(scan) for scan in scans],
             }
         )
 
+    except AccountForbidden:
+        return forbidden_account()
+    except ValidationError:
+        return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
         logger.error("Failed to build prioritization: %s", exc)
         return jsonify({"error": "Failed to retrieve prioritization"}), 500

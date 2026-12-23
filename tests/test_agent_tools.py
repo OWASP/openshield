@@ -85,7 +85,7 @@ class _FakeDM:
         self.quotas = []
         self.compliance_calls: list = []
 
-    def admit_scan(self, scan_id, subscription_id, *, idempotency_key=None, max_scans_per_hour=0):
+    def admit_scan(self, scan_id, subscription_id, *, provider="azure", idempotency_key=None, max_scans_per_hour=0):
         self.calls.append((scan_id, subscription_id))
         self.quotas.append(max_scans_per_hour)
         if self._raises is not None:
@@ -291,17 +291,11 @@ class TestGetCompliancePosture:
 
 
 class TestGetAttackPaths:
-    def test_returns_not_available_status(self):
-        """get_attack_paths returns a not_available dict until path traversal is deployed.
+    def test_no_scan_is_not_reported_as_no_paths(self):
+        assert get_attack_paths(_FakeConn(rows=[]), "", "sub-1", "tenant-1") == {"status": "no_completed_scan"}
 
-        An empty list would let the agent interpret zero results as "no attack paths
-        found", which is misleading before the traversal feature is live.
-        """
-        conn = _FakeConn(rows=[])
-        result = get_attack_paths(conn, scan_id="scan-1", tenant_id="tenant-1")
-        assert isinstance(result, dict)
-        assert result.get("status") == "not_available"
-        assert "reason" in result
+    def test_a_bad_scan_id_never_reaches_the_database(self):
+        assert "error" in get_attack_paths(None, "x' OR 1=1", "sub-1", "tenant-1")
 
 
 # ---------------------------------------------------------------------------

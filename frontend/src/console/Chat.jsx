@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { LuAtSign, LuBot, LuMessageSquare, LuPlus, LuSend, LuSquare } from 'react-icons/lu';
-import { apiFetch } from '../utils/api';
-import { useWorkspace, errorText } from './workspace';
+import { Link } from 'react-router';
+import { api, apiFetch } from '../utils/api';
+import { List, ProposalFacts } from './Investigations';
+import { errorText, isFixRequest } from './live';
+import { useWorkspace } from './workspace';
 import { Badge, Button, Modal, Search, Select } from './ui';
-import { matches } from './catalog';
+import { matches, runLink } from './catalog';
 
 function startTimer() {
   const started = performance.now();
@@ -24,8 +27,46 @@ function sampleReply(question, data) {
   };
 }
 
+// "Fix it" approves only what this conversation already shows. With nothing on
+// screen it lists the open proposals and approves none of them.
+async function fix(message, shown, scope, options) {
+  const list = async text => {
+    const open = (await api.getOpenProposals(options)).filter(row => !scope || row.provider + ':' + row.subscription_id === scope);
+    return { proposals: open, answer: text + (open.length
+      ? open.length > 1 ? 'These proposals are waiting for a decision. Choose one.' : 'This proposal is waiting for a decision. Say “fix it” to approve it.'
+      : 'No proposal is waiting for a decision in this scope.') };
+  };
+  if (!shown.length) return list('Nothing was approved. ');
+  try {
+    const { proposal } = await api.fixDisplayed(message, shown, options);
+    return { proposals: [], link: runLink(proposal.run_id) + '&tab=Proposal',
+      answer: 'Approved. The worker checks the container again, applies the change once, then reruns the original check.' };
+  } catch (failure) {
+    if (['proposal_expired', 'proposal_replaced', 'proposal_mismatch', 'already_decided', 'none_displayed'].includes(failure.reason)) {
+      return list(errorText(failure) + ' Nothing was approved. ');
+    }
+    if (failure.reason === 'ambiguous') return { proposals: shown, answer: errorText(failure) };
+    throw failure;
+  }
+}
+
+function ProposalCard({ proposal, choose }) {
+  return <div className="os-card os-stack">
+    <ProposalFacts proposal={proposal} />
+    <List title="Impact" items={proposal.content.impact} />
+    <List title="Not known" items={proposal.content.unknowns} />
+    <div className="os-row"><Link className="os-link" to={runLink(proposal.run_id) + '&tab=Proposal'}>View evidence and recovery</Link>
+      {choose && <Button onClick={choose}>Choose this one</Button>}</div>
+  </div>;
+}
+
 export function Chat() {
-  const { data, preview, update, scope } = useWorkspace();
+  const { data, preview, update, refresh, scope, assessed, known, sessionId } = useWorkspace();
+  // Without these, a question would go to another account or agent than the one shown.
+  const loading = !preview && sessionId && !(known('accounts') && known('console'));
+  // The agent answers for one account: the selected one, or the one assessed last.
+  const target = assessed || data.accounts.filter(account => account.synced)
+    .sort((a, b) => Date.parse(b.synced) - Date.parse(a.synced))[0];
   const [selected, select] = useState('');
   const [text, setText] = useState('');
   const [filter, setFilter] = useState('');
@@ -38,7 +79,7 @@ export function Chat() {
   const scroll = useRef(null);
   const input = useRef(null);
   const thread = data.conversations.find(c => c.id === selected);
-  const roles = preview ? data.agents.map(item => item.name) : ['Main'];
+  const roles = data.agents.length ? data.agents.filter(item => !item.disabled).map(item => item.name) : ['Main'];
   const records = [...data.tasks.map(t => t.name), ...data.findings.map(f => f.ruleName + ' (' + f.resourceName + ')')];
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
@@ -57,10 +98,16 @@ export function Chat() {
     setQuery('');
     input.current?.focus();
   }
+  function choose(proposal) {
+    const reply = { role: 'assistant', text: 'Say “fix it” to approve this change.', proposals: [proposal] };
+    update(current => ({
+      ...current, conversations: current.conversations.map(c => c.id === selected ? { ...c, messages: [...c.messages, reply] } : c),
+    }));
+  }
   async function send(event) {
     event.preventDefault();
     const question = text.trim();
-    if (!question || busy) return;
+    if (!question || busy || loading) return;
     const id = thread?.id || crypto.randomUUID();
     const userMessage = { role: 'user', text: question };
     const conversation = {
@@ -77,11 +124,15 @@ export function Chat() {
     const elapsed = startTimer();
     const controller = new AbortController();
     request.current = controller;
+    const fixing = !preview && isFixRequest(question);
     let result;
     try {
-      result = preview ? sampleReply(question, data) : await apiFetch('/agent/query', {
+      result = fixing ? await fix(question, thread?.messages.findLast(m => m.proposals)?.proposals || [], scope, { signal: controller.signal })
+        : preview ? sampleReply(question, data) : await apiFetch('/agent/query', {
         method: 'POST', signal: controller.signal, timeoutMs: 90000,
-        body: JSON.stringify({ question, subscription_id: scope || undefined }),
+        body: JSON.stringify({
+          question, account: target?.id, session: id, agent: data.agents.find(item => item.name === agent)?.id,
+        }),
       });
       if (controller.signal.aborted) return;
     } catch (err) {
@@ -100,12 +151,15 @@ export function Chat() {
     }));
     const recording = {
       id: crypto.randomUUID(), session: id, account: scope, time, agent, duration, status: result ? 'Success' : 'Failed',
-      model: preview ? 'Sample summary' : 'Server default',
+      model: 'Sample summary',
     };
-    const reply = { role: 'assistant', text: result?.answer || 'The question failed.', names, confidence: result?.confidence };
+    const reply = { role: 'assistant', text: result?.answer || (fixing ? 'The change was not confirmed.' : 'The question failed.'), names,
+      confidence: result?.confidence, proposals: result?.proposals, link: result?.link };
+    // The server records tool and model calls. Read them back instead of guessing.
+    if (!preview) refresh();
     update(current => ({
-      ...current, calls: [...calls, ...current.calls],
-      recordings: current.settings.recording ? [recording, ...current.recordings] : current.recordings,
+      ...current, calls: preview ? [...calls, ...current.calls] : current.calls,
+      recordings: preview && current.settings.recording ? [recording, ...current.recordings] : current.recordings,
       conversations: current.conversations.map(c => c.id === id ? { ...c, messages: [...c.messages, reply] } : c),
     }));
   }
@@ -129,13 +183,16 @@ export function Chat() {
         {!thread && <div className="os-empty">
           <LuBot size={36} />
           <h2>Start a conversation with {agent}</h2>
-          <p>{preview ? 'Explore sample findings and task summaries.' : 'Ask about your Azure posture. Each question runs independently.'}</p>
+          <p>{preview ? 'Explore sample findings and task summaries.' : 'Ask about ' + (assessed ? assessed.provider + ' ' + assessed.name : 'your cloud accounts') + '. Each question runs independently.'}</p>
           <Button onClick={() => { setText('Summarise critical findings'); input.current.focus(); }}>Summarise critical findings</Button>
         </div>}
         {thread?.messages.map((message, i) => <div key={i} className={'os-message' + (message.role === 'user' ? ' mine' : '')}>
           {message.names?.length > 0 && <details><summary>{message.names.length} reported tools</summary>
             {message.names.map((name, index) => <Badge key={index}>{name}</Badge>)}</details>}
           {message.text}{message.confidence && <p>Confidence · {message.confidence}</p>}
+          {message.link && <p><Link className="os-link" to={message.link}>Follow the change</Link></p>}
+          {message.proposals?.map(proposal => <ProposalCard key={proposal.proposal_id} proposal={proposal}
+            choose={message.proposals.length > 1 && i === thread.messages.length - 1 ? () => choose(proposal) : null} />)}
         </div>)}
         {busy && <p role="status">Waiting for an answer…</p>}
       </div>
@@ -155,9 +212,9 @@ export function Chat() {
           }} />
         <div className="os-between">
           <Button icon={LuAtSign} aria-label="Reference records" onClick={() => setReferences(true)} />
-          <small>{preview ? 'Sample summaries' : 'Server model'} · Tab history only</small>
+          <small>{preview ? 'Sample summaries · Tab history only' : 'Server model · Private history'}</small>
           {busy ? <Button icon={LuSquare} onClick={() => { request.current?.abort(); setError('Stopped waiting for an answer.'); }}>Stop</Button>
-            : <Button icon={LuSend} primary type="submit" disabled={!text.trim()}>Send</Button>}
+            : <Button icon={LuSend} primary type="submit" disabled={!text.trim() || loading}>Send</Button>}
         </div>
       </form>
     </div>

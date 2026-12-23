@@ -10,10 +10,10 @@ import EmptyState from '../components/shared/EmptyState';
 import ErrorState from '../components/shared/ErrorState';
 import usePageData from '../hooks/usePageData';
 
-export default function Compliance() {
+export default function Compliance({ assessed }) {
   const [selectedFw, setSelectedFw] = useState(null);
   const [statusFilter, setStatusFilter] = useState('All');
-  const loadCompliance = useCallback(() => api.getCompliance(), []);
+  const loadCompliance = useCallback(() => api.getCompliance({ account: assessed }), [assessed]);
   const { status, data, retry } = usePageData(loadCompliance);
 
   if (status === 'loading') return <Loader rows={8} />;

@@ -49,7 +49,7 @@ def test_get_findings_uses_completed_status_not_total_findings():
     with patch.object(db, "_get_conn", return_value=conn):
         db.get_findings()
 
-    executed_sql = conn.cursor.return_value.execute.call_args[0][0]
+    executed_sql = conn.cursor.return_value.execute.call_args_list[0][0][0]
     assert "status = 'completed'" in executed_sql
     assert "total_findings" not in executed_sql
 
@@ -124,6 +124,18 @@ def test_get_score_does_not_include_old_scan_findings():
         score = db.get_score()
 
     assert score == {"status": "OK", "score": 100, "max_score": 100}
+
+
+def test_get_score_is_withheld_when_checks_could_not_run():
+    db = _db()
+    conn = MagicMock()
+    conn.cursor.return_value = _mock_score_cursor((1, ["AZ-STOR-001", "AZ-KV-001"]), [])
+
+    with patch.object(db, "_get_conn", return_value=conn):
+        score = db.get_score()
+
+    assert (score["status"], score["score"]) == ("INCOMPLETE", None)
+    assert score["message"].startswith("2 checks could not run")
 
 
 def test_get_score_no_completed_scan_returns_no_scan_data_not_a_pass():
@@ -381,7 +393,7 @@ def test_get_score_without_subscription_id_is_unscoped():
 
     call = conn.cursor.return_value.execute.call_args
     assert "subscription_id = %s" not in call[0][0]
-    assert len(call[0]) == 1
+    assert call[0][1] == ()
 
 
 def test_get_score_ignores_a_stray_subscription_id_attribute():
@@ -439,7 +451,7 @@ def test_get_cve_summary_without_subscription_id_is_unscoped():
 
     call = conn.cursor.return_value.execute.call_args
     assert "subscription_id = %s" not in call[0][0]
-    assert len(call[0]) == 1
+    assert call[0][1] == ()
 
 
 def test_get_cve_summary_ignores_a_stray_subscription_id_attribute():

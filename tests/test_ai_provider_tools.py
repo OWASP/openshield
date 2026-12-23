@@ -11,6 +11,8 @@ Provider calls are plain HTTP, faked here via monkeypatch (no network).
 import json
 from urllib.parse import urlparse
 
+import pytest
+
 from api.services import ai_provider
 
 
@@ -32,7 +34,7 @@ def _capture_openai_style(monkeypatch, message):
     """Fake an OpenAI/Azure chat-completions response and capture the request."""
     captured = {}
 
-    def fake_post(url, headers=None, json=None, timeout=None):
+    def fake_post(url, headers=None, json=None, timeout=None, **_):
         captured["url"] = url
         captured["headers"] = headers
         captured["json"] = json
@@ -163,7 +165,7 @@ def test_openai_returns_normalized_tool_call(monkeypatch):
 def test_anthropic_returns_normalized_text(monkeypatch):
     captured = {}
 
-    def fake_post(url, headers=None, json=None, timeout=None):
+    def fake_post(url, headers=None, json=None, timeout=None, **_):
         captured["url"] = url
         captured["headers"] = headers
         captured["json"] = json
@@ -184,7 +186,7 @@ def test_anthropic_returns_normalized_text(monkeypatch):
 
 
 def test_anthropic_returns_normalized_tool_call(monkeypatch):
-    def fake_post(url, headers=None, json=None, timeout=None):
+    def fake_post(url, headers=None, json=None, timeout=None, **_):
         return _Resp(
             200,
             {
@@ -224,3 +226,27 @@ def test_empty_api_key_raises():
         assert "api_key" in str(exc)
     else:
         raise AssertionError("expected ValueError for empty api_key")
+
+
+# --- Self-hosted, OpenAI-compatible -----------------------------------------
+
+
+def test_self_hosted_server_is_called_without_a_key(monkeypatch):
+    captured = _capture_openai_style(monkeypatch, {"role": "assistant", "content": "hello"})
+    out = ai_provider.get_tool_completion(
+        "openai_compatible",
+        "",
+        "sys",
+        [{"role": "user", "content": "hi"}],
+        [],
+        "qwen3",
+        base_url="http://model.test/v1/",
+    )
+    assert out == {"type": "text", "text": "hello"}
+    assert captured["url"] == "http://model.test/v1/chat/completions"
+    assert captured["json"]["model"] == "qwen3" and "Authorization" not in captured["headers"]
+
+
+def test_self_hosted_server_needs_an_address():
+    with pytest.raises(ValueError, match="base_url"):
+        ai_provider.get_tool_completion("openai_compatible", "", "s", [], [], "m")

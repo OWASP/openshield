@@ -1,4 +1,5 @@
 import { FiPlusCircle, FiMinusCircle, FiEdit, FiUser, FiClock } from 'react-icons/fi';
+import { Link } from 'react-router';
 import SeverityBadge from '../shared/SeverityBadge';
 import { formatDateTime } from '../../utils/helpers';
 
@@ -20,7 +21,9 @@ export default function DriftEventCard({ event }) {
 
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between gap-2 mb-1">
-            <p className="text-sm font-semibold text-text-primary dark:text-text-dark-primary truncate">{event.resourceName}</p>
+            <p className="text-sm font-semibold text-text-primary dark:text-text-dark-primary truncate">{event.findingId
+              ? <Link className="hover:underline" to={'/function/findings/detail?id=' + event.findingId} state={{ from: '/drift' }}>{event.resourceName}</Link>
+              : event.resourceName}</p>
             <div className="flex items-center gap-2 flex-shrink-0">
               {event.ruleViolated && (
                 <span className="text-xs font-mono text-severity-high bg-red-50 dark:bg-red-900/20 px-2 py-0.5 rounded">

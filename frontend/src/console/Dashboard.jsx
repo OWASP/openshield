@@ -117,7 +117,7 @@ function Distribution({ items, field, icon, title, to }) {
 }
 
 export default function Dashboard() {
-  const { data, preview, status, lastUpdate } = useWorkspace();
+  const { data, preview, status, lastUpdate, known, scope } = useWorkspace();
   const { tasks, findings, assets, activity, usage, traffic, approvals } = data;
   const [filter, setFilter] = useState('');
   const counts = countBySeverity(findings);
@@ -126,22 +126,22 @@ export default function Dashboard() {
   const updated = lastUpdate ? 'Updated ' + formatDate(lastUpdate, true) : status;
   const totals = usage.reduce((sum, row) => sum + row.input + row.output, 0);
   const events = activity.filter(event => !filter || event.type === filter);
-  const known = preview || lastUpdate;
-  const value = n => known ? n.toLocaleString() : 'N/A';
+  const value = (key, n) => known(key) ? n.toLocaleString() : 'N/A';
+  const environments = data.accounts.filter(account => !scope || account.id === scope);
   return <div className="os-stack os-dashboard">
     <PageTitle title="Overview" description={preview ? 'System-wide status · Sample data' : 'Latest assessment · ' + updated} />
     <div className="os-metrics">
-      <Metric icon={LuTarget} label="Active tasks" to="/function/tasks" value={value(active)} extra={known && '/ ' + tasks.length}>
+      <Metric icon={LuTarget} label="Active tasks" to="/function/tasks" value={value('scans', active)} extra={known('scans') && '/ ' + tasks.length}>
         {active > 0 && <span className="tone-running">Running {active}</span>}
         {paused > 0 && <span className="tone-paused">Paused {paused}</span>}
-        {known && <span className="tone-completed">Completed {tasks.filter(t => t.status === 'Completed').length}</span>}
+        {known('scans') && <span className="tone-completed">Completed {tasks.filter(t => t.status === 'Completed').length}</span>}
       </Metric>
-      <Metric icon={LuBug} label="Findings" to="/function/findings" value={value(findings.length)}>
-        {known && SEVERITY_DEFINITIONS.filter(level => level.id !== 'INFO' || counts.INFO).map(level =>
+      <Metric icon={LuBug} label="Findings" to="/function/findings" value={value('findings', findings.length)}>
+        {known('findings') && SEVERITY_DEFINITIONS.filter(level => level.id !== 'INFO' || counts.INFO).map(level =>
           <span key={level.id} className={'tone-' + level.id.toLowerCase()}>{level.label} {counts[level.id]}</span>)}
       </Metric>
-      <Metric icon={LuNetwork} label="Cloud assets" to="/function/assets" value={value(assets.length)}>
-        {preview ? 'Shared across tasks' : 'Latest non-empty scan'}
+      <Metric icon={LuNetwork} label="Cloud assets" to="/function/assets" value={value('resources', assets.length)}>
+        {preview ? 'Shared across tasks' : 'Latest completed scans'}
       </Metric>
       <Metric icon={LuActivity} label="Traffic exchanges" to="/function/traffic" value={traffic.length}>
         <span className="os-legend"><i style={{ background: data.settings.capture ? 'var(--blue)' : 'var(--muted)' }} />
@@ -151,6 +151,13 @@ export default function Dashboard() {
         {usage.length ? 'All profiles · Last year' : 'No reported usage'}
       </Metric>
     </div>
+    {data.session && <Card title="Environments" icon={LuNetwork} actions={<More to="/function/sync">Asset sync</More>}>
+      {!environments.length && <Empty>No cloud account is assigned to this session.</Empty>}
+      {environments.map(account => <Link className="os-feed" key={account.id} to={account.scanId ? taskLink(account.scanId) : '/function/sync'}>
+        <Badge>{account.status}</Badge><span className="os-truncate">{account.provider} · {account.name}</span>
+        <span className="os-muted">{account.synced ? 'Last completed ' + formatDate(account.synced) : 'No completed assessment'}</span>
+      </Link>)}
+    </Card>}
     <Usage usage={usage} profiles={data.profiles} />
     <div className="os-two">
       <Card title="Activity feed" icon={LuActivity} actions={<More to="/system/logs">{activity.length} events</More>}>
@@ -164,7 +171,7 @@ export default function Dashboard() {
         </Link>)}
       </Card>
       <Card title="Findings" icon={LuBug} actions={<More to="/function/findings" />}>
-        {!findings.length && <Empty>{known ? 'No findings' : 'Findings unavailable'}</Empty>}
+        {!findings.length && <Empty>{known('findings') ? 'No findings' : 'Findings unavailable'}</Empty>}
         {findings.slice(0, 10).map(f => <Link className="os-feed" key={f.id} to={findingLink(f.id)}>
           <Badge>{f.severity}</Badge><span className="os-truncate">{f.ruleName}</span>
           <span className="os-muted os-truncate">{f.resourceName}</span>
@@ -172,7 +179,7 @@ export default function Dashboard() {
       </Card>
     </div>
     <Card title="Tasks" icon={LuClock} actions={<More to="/function/tasks" />}>
-      {!tasks.length && <Empty>{known ? 'No tasks' : 'Tasks unavailable'}</Empty>}
+      {!tasks.length && <Empty>{known('scans') ? 'No tasks' : 'Tasks unavailable'}</Empty>}
       {tasks.slice(0, 5).map(t => <Link className="os-feed" to={taskLink(t.id)} key={t.id}>
         <Badge>{t.status}</Badge><span className="os-truncate">{t.name}</span><span className="os-muted">{formatDate(t.started)}</span>
       </Link>)}
@@ -182,7 +189,7 @@ export default function Dashboard() {
       <Distribution items={traffic} field="code" icon={LuActivity} title="Traffic status codes" to="/function/traffic" />
       <Card title="System status" icon={LuShieldCheck}>
         <Link className="os-feed" to="/system/intercept/approvals"><LuCircleCheck />Pending approvals
-          <b>{preview ? approvals.filter(a => a.status === 'Pending').length : 'N/A'}</b></Link>
+          <b>{value('reviews', approvals.filter(a => a.status === 'Pending').length)}</b></Link>
         <Link className="os-feed" to="/system/llm"><LuZap />Model profiles<b>{data.profiles.length}</b></Link>
         <Link className="os-feed" to="/system/tools"><LuActivity />Tools<b>{data.tools.length}</b></Link>
       </Card>

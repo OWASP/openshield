@@ -60,7 +60,7 @@ export function Agents() {
         </Link>
       </article>)}
     </div>
-    {!data.agents.length && <Empty>No local agent profiles. The connected service uses its server configuration.</Empty>}
+    {!data.agents.length && <Empty>Agents are unavailable. Sign in or retry.</Empty>}
     {open && <CreateAgent close={() => setOpen(false)} />}
   </div>;
 }
@@ -86,7 +86,7 @@ function Assignments({ agent, collection }) {
 }
 
 function AgentEditor({ agent }) {
-  const { data, save } = useWorkspace();
+  const { data, preview, save } = useWorkspace();
   const [tab, setTab] = useState(sections[0]);
   const [draft, setDraft] = useState(agent);
   const [error, setError] = useState('');
@@ -139,7 +139,8 @@ function AgentEditor({ agent }) {
             <Field label="Run condition"><Select label="Run condition" value={draft.trigger} options={triggers} onChange={trigger => patch({ trigger })} /></Field>
             {draft.trigger === 'Scheduled' && <Field label="Daily time (UTC)" required type="time" value={draft.schedule || ''} onChange={e => patch({ schedule: e.target.value })} />}
             <Field label="Instructions"><textarea rows={5} maxLength="4000" value={draft.instructions || ''} onChange={e => patch({ instructions: e.target.value })} /></Field>
-            <p className="os-info">This local configuration does not schedule jobs or start an agent.</p>
+            <p className="os-info">{preview ? 'This local configuration does not schedule jobs or start an agent.'
+              : 'The worker starts this agent and saves its report under Workspace, in Agent reports. A triggered agent can only read.'}</p>
           </>}
           {error && <p role="alert" className="tone-error">{error}</p>}
           <div className="os-row os-actions">
