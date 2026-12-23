@@ -125,6 +125,24 @@ def test_a_scan_that_cannot_run_says_why_without_internal_details(aws, monkeypat
     assert "secret" not in scan["error_message"]
 
 
+@pytest.mark.parametrize("profile", ["", "aws"])
+def test_worker_rechecks_cloud_authorization_before_connecting(aws, monkeypatch, profile):
+    from unittest.mock import Mock
+
+    client, account, ref, headers = aws
+    monkeypatch.setenv("OPENSHIELD_INVENTORY_PROVIDERS", profile)
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", ref)
+    scan_id = client.post("/api/scans/trigger", json={"account": ref}, headers=headers).get_json()["scan_id"]
+    # Between admission and execution only a different provider remains authorized.
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", "contabo:" + account)
+    engine = Mock(side_effect=AssertionError("unexpected cloud access"))
+    run_worker_once(monkeypatch, engine)
+    engine.assert_not_called()
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", ref)
+    scan = client.get("/api/scans/" + scan_id, headers=headers).get_json()
+    assert scan["status"] == "failed" and "authorized" in scan["error_message"]
+
+
 def test_scan_requests_are_limited_to_the_callers_accounts(aws):
     client, _, ref, headers = aws
     send = lambda body, who=headers: client.post("/api/scans/trigger", json=body, headers=who).status_code  # noqa: E731
