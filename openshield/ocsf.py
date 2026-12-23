@@ -109,7 +109,7 @@ def convert(events: Any, account: str) -> Dict[str, Any]:
 def main(arguments: Any = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m openshield.ocsf", description="Send scan results to OpenShield.")
     parser.add_argument("file", help="results file, or - for standard input")
-    parser.add_argument("--account", help="<provider>:<account id>, required for OCSF results")
+    parser.add_argument("--account", help="Expected provider:account, required for OCSF results")
     parser.add_argument("--url", default="http://127.0.0.1:8000", help="address of the OpenShield server")
     options = parser.parse_args(arguments)
     token, address = os.environ.get(TOKEN_ENV, ""), urlsplit(options.url)
@@ -127,7 +127,12 @@ def main(arguments: Any = None) -> int:
             if not options.account:
                 parser.error("--account is required for OCSF results")
             document = convert(document, options.account)
-        parse_collection(document)
+        parsed = parse_collection(document)
+        if options.account is not None and parse_account_ref(options.account) != (
+            parsed["provider"],
+            parsed["account_id"],
+        ):
+            raise CollectionError("The collection does not match the expected account")
     except (OSError, ValueError) as exc:
         print(f"Not sent: {exc}", file=sys.stderr)
         return 1
