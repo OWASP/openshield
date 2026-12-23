@@ -4,6 +4,7 @@ Clients map native types to field readers. Each reader extracts one fact so
 that a denied API call doesn't discard other evidence for the same resource.
 """
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -16,6 +17,10 @@ from scanner.evaluation import INVENTORY_UNAVAILABLE
 
 Row = dict[str, Any]
 Readers = dict[str, dict[str, Callable[[Row], Any]]]
+SUBSCRIPTION_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+AWS_ACCOUNT = re.compile(r"[0-9]{12}")
+AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+")
+CONTABO_CUSTOMER = re.compile(r"[a-zA-Z0-9-]{1,64}")
 
 
 class AuthenticationFailed(Exception):

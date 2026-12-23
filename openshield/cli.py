@@ -14,10 +14,18 @@ from azure.core.exceptions import ClientAuthenticationError, HttpResponseError
 from azure.identity import CredentialUnavailableError
 from azure.mgmt.resource import SubscriptionClient
 
-from scanner.cloud import AuthenticationFailed, InvalidConfiguration, ScopeUnavailable, identifier
+from scanner.cloud import (
+    AWS_ACCOUNT,
+    AWS_REGION,
+    CONTABO_CUSTOMER,
+    SUBSCRIPTION_ID,
+    AuthenticationFailed,
+    InvalidConfiguration,
+    ScopeUnavailable,
+    identifier,
+)
 
 PROVIDERS = ("azure", "aws", "contabo", "gcp")
-_SUBSCRIPTION_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
 def _report(result: dict, output_format: str) -> None:
@@ -207,6 +215,13 @@ def main(argv: list[str] | None = None) -> int:
     _common_options(
         commands.add_parser("scopes", help="List visible cloud scopes without running checks"), required=True
     )
+    report = commands.add_parser("report", help="Summarize approved scan files locally without cloud access")
+    report.add_argument("--plan", required=True, help="Local JSON file listing the client's approved targets")
+    report.add_argument("--format", choices=("text", "json"), default="text")
+    report.add_argument("scans", nargs="+", metavar="SCAN", help="JSON output from scan --provider ... --format json")
+    export = commands.add_parser("export", help="Convert one complete scan to collection JSON locally")
+    export.add_argument("--account", required=True, help="Expected non-Azure account in provider:account form")
+    export.add_argument("scan", metavar="SCAN", help="A complete explicit-provider JSON scan")
     scan = commands.add_parser("scan", help="Scan one cloud scope")
     _common_options(scan, required=False)
     scan.add_argument("--account-id", help="Require this AWS account ID before scanning")
@@ -225,6 +240,31 @@ def main(argv: list[str] | None = None) -> int:
         help="Azure subscription UUID (defaults to AZURE_SUBSCRIPTION_ID)",
     )
     args = parser.parse_args(argv)
+
+    if args.command == "export":
+        from openshield.report import ReportError, export_collection
+
+        try:
+            document = export_collection(args.scan, args.account)
+        except ReportError as exc:
+            print(f"OpenShield export failed. {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(document, indent=2))
+        return 0
+
+    if args.command == "report":
+        from openshield.report import ReportError, build_report, render_text
+
+        try:
+            result = build_report(args.plan, args.scans)
+        except ReportError as exc:
+            if args.format == "json":
+                print(json.dumps({"status": "invalid_report", "error": str(exc)}))
+            else:
+                print(f"OpenShield report failed. {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2) if args.format == "json" else render_text(result))
+        return 0 if result["status"] == "completed" else 2
 
     if args.profile is not None and (args.provider != "aws" or not args.profile.strip()):
         return _failure(args, "invalid_configuration", "--profile requires AWS and a nonempty profile name.")
@@ -247,15 +287,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.provider in (None, "azure"):
             if args.subscription_id is None:
                 args.subscription_id = os.environ.get("AZURE_SUBSCRIPTION_ID")
-            if not args.subscription_id or not _SUBSCRIPTION_RE.fullmatch(args.subscription_id):
+            if not args.subscription_id or not SUBSCRIPTION_ID.fullmatch(args.subscription_id):
                 return _failure(
                     args,
                     "invalid_configuration",
                     "Provide a valid UUID with --subscription-id or AZURE_SUBSCRIPTION_ID.",
                 )
-        if args.account_id is not None and not re.fullmatch(r"[0-9]{12}", args.account_id):
+        if args.account_id is not None and not AWS_ACCOUNT.fullmatch(args.account_id):
             return _failure(args, "invalid_configuration", "Provide a twelve-digit AWS account ID.")
-        if args.customer_id is not None and not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", args.customer_id):
+        if args.customer_id is not None and not CONTABO_CUSTOMER.fullmatch(args.customer_id):
             return _failure(args, "invalid_configuration", "Provide a valid Contabo customer ID.")
         if any(
             tag.strip() != tag or not tag or not tag.isprintable() or len(tag) > 128 for tag in args.owner_tag or []
@@ -272,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
 
             if not PROJECT_ID.fullmatch(args.project_id):
                 return _failure(args, "invalid_configuration", "Provide a Google Cloud project ID or number.")
-        if any(not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+", r) for r in args.region or ()):
+        if any(not AWS_REGION.fullmatch(r) for r in args.region or ()):
             return _failure(args, "invalid_configuration", "Provide a valid AWS region.")
 
     # Azure SDK and legacy rule exceptions can contain resource details. The
@@ -314,7 +354,7 @@ def _failure(args: argparse.Namespace, status: str, message: str) -> int:
         target = {}
         if args.provider in (None, "azure"):
             subscription = getattr(args, "subscription_id", None)
-            target["subscription_id"] = subscription if _SUBSCRIPTION_RE.fullmatch(subscription or "") else None
+            target["subscription_id"] = subscription if SUBSCRIPTION_ID.fullmatch(subscription or "") else None
         if args.provider:
             target["provider"] = args.provider
         print(json.dumps({"status": status, **target, "failed_rule_ids": [], "error": message}))

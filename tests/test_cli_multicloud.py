@@ -2,16 +2,18 @@
 
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from openshield import cli
+from openshield.collection import parse_collection
 from scanner import aws_client as aws, contabo_client as contabo, gcp_client as gcp
 from scanner.cloud import AuthenticationFailed
-from tests.test_provider_aws import Client
-from tests.test_provider_contabo import Session as ContaboSession
+from tests.test_provider_aws import Client, Estate, estate_report
+from tests.test_provider_contabo import ALLOW, FIREWALL, Session as ContaboSession, payload, report as contabo_report
 from tests.test_provider_gcp import Session as GoogleSession
 
 SUB = "00000000-0000-0000-0000-000000000001"
@@ -181,3 +183,207 @@ def test_extra_cloud_policies_are_opt_in(providers, capsys, provider, expected_c
     assert {"BAK-009", "GOV-011"} <= set(selected)
     assert ("BAK-011" in selected) == (provider == "contabo")
     assert "owner_tag" not in json.dumps(result["inventory"])
+
+
+@pytest.mark.parametrize("change", ["none", "inventory_region", "patch_total", "patch_mix"])
+def test_report_reconciles_aws_evidence_with_approved_scope(tmp_path, capsys, change):
+    result = estate_report(Estate())
+    plan = tmp_path / "plan.json"
+    scan = tmp_path / "scan.json"
+    target = {"name": "Orders", "scope": result["scope"], "regions": ["us-east-1"], "expected_servers": 2}
+    plan.write_text(json.dumps({"client": "Synthetic", "targets": [target]}), encoding="utf-8")
+    if change == "inventory_region":
+        # Preserve a consistent set of links and leave the region summary untouched.
+        result = json.loads(json.dumps(result).replace("/us-east-1/", "/eu-west-1/"))
+    elif change == "patch_total":
+        result["coverage"]["servers"]["patch_evidence"]["reported"] = 9
+    elif change == "patch_mix":
+        result["coverage"]["servers"]["patch_evidence"] = {"reported": 2}
+    scan.write_text(json.dumps(result), encoding="utf-8")
+    code = cli.main(["report", "--plan", str(plan), str(scan), "--format", "json"])
+    output = capsys.readouterr().out
+    assert "aws://" not in output and "123456789012" not in output and "sg-shared" not in output
+    report = json.loads(output)
+    if change == "none":
+        assert code == 0 and report["targets"][0]["servers_without_patch_evidence"] == 1
+        assert report["summary"]["servers"] == 2
+    else:
+        assert code == 2 and report["status"] == "invalid_report"
+        assert "priorities" not in report and "targets" not in report
+
+
+@pytest.fixture
+def client_files(tmp_path):
+    aws_scan = estate_report(Estate())
+    session = ContaboSession()
+    session.data["firewalls"] = [payload([dict(FIREWALL, rules={"inbound": [dict(ALLOW, destPorts=["22", "5432"])]})])]
+    store_scan = contabo_report(session)
+    store_scan["findings"][0].update(description="private-message", remediation="private-message")
+    store_scan["findings"][0]["metadata"]["secret"] = "private-message"
+    plan = {
+        "client": "Synthetic",
+        "max_scan_age_days": 7,
+        "targets": [
+            {
+                "account": "aws:123456789012",
+                "name": "Orders",
+                "regions": ["us-east-1"],
+                "expected_servers": 2,
+                "owner": "Platform",
+                "critical": True,
+                "required_controls": ["NET-001"],
+            },
+            {"account": "contabo:test", "name": "Shop", "owner": "Operations", "expected_servers": 2},
+        ],
+    }
+    files = []
+    for key, data in (("plan", plan), ("aws", aws_scan), ("contabo", store_scan)):
+        path = tmp_path / f"{key}.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        files.append(str(path))
+    return files
+
+
+def test_management_report_is_local_private_and_deduplicated(client_files, capsys, monkeypatch):
+    monkeypatch.setattr("socket.socket.connect", Mock(side_effect=AssertionError("Unexpected network")))
+    args = ["report", "--plan", *client_files]
+    assert cli.main(args + ["--format", "json"]) == 0
+    raw = capsys.readouterr().out
+    result = json.loads(raw)
+    assert all(key not in raw for key in ("123456789012", "contabo://", "sg-shared", "private-message", "score"))
+    assert result["summary"]["approved_targets"] == result["summary"]["scans_supplied"] == 2
+    assert result["summary"]["servers"] == 4
+    assert (
+        result["summary"]["inventory"]
+        == result["summary"]["directly_assessed"] + result["summary"]["without_direct_decision"]
+    )
+    first = result["priorities"][0]
+    assert first["rule_id"] == "NET-001" and first["findings"] == 2 and first["linked_servers"] == 3
+    assert first["owners"] == ["Operations", "Platform"] and first["critical_targets"] == 1
+    assert cli.main(["report", "--plan", client_files[0], *reversed(client_files[1:]), "--format", "json"]) == 0
+    assert result == json.loads(capsys.readouterr().out)
+    assert cli.main(args) == 0
+    text = capsys.readouterr().out
+    assert "Orders" in text and "Priorities" in text and "private-message" not in text
+
+
+@pytest.mark.parametrize("issue", ["missing", "denial", "stale", "required", "servers", "patch", "region"])
+def test_incomplete_report_preserves_confirmed_findings(client_files, capsys, issue):
+    plan, account, store = map(Path, client_files)
+    policy = json.loads(plan.read_text(encoding="utf-8"))
+    target = policy["targets"][0]
+    if issue == "missing":
+        client_files.pop()
+    elif issue == "denial":
+        session = ContaboSession()
+        session.data["firewalls"] = [403]
+        store.write_text(json.dumps(contabo_report(session)), encoding="utf-8")
+    elif issue == "stale":
+        scan = json.loads(account.read_text(encoding="utf-8"))
+        scan["started_at"] = "2021-01-01T00:00:00Z"
+        account.write_text(json.dumps(scan), encoding="utf-8")
+    elif issue == "required":
+        target["required_controls"] = ["BAK-009"]
+    elif issue == "patch":
+        target["required_controls"] = ["CMP-009"]
+    elif issue == "servers":
+        target["expected_servers"] = 3
+    else:
+        target["regions"].append("us-west-2")
+    plan.write_text(json.dumps(policy), encoding="utf-8")
+    assert cli.main(["report", "--plan", *client_files, "--format", "json"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "incomplete" and any(t["gaps"] for t in result["targets"])
+    assert any(p["rule_id"] == "NET-001" for p in result["priorities"])
+    if issue == "denial":
+        assert result["targets"][1]["evaluations"]["ERROR"] > 0
+    if issue == "missing":
+        assert result["targets"][1]["status"] == "missing" and "inventory" not in result["targets"][1]
+
+
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "duplicate",
+        "foreign",
+        "unverified",
+        "malformed",
+        "extra_field",
+        "wrong_region",
+        "provider",
+        "repeated_key",
+        "injected_id",
+    ],
+)
+def test_unsafe_report_is_rejected_atomically(client_files, capsys, issue):
+    plan, _, file = map(Path, client_files)
+    data = json.loads(file.read_text(encoding="utf-8"))
+    policy = json.loads(plan.read_text(encoding="utf-8"))
+    if issue == "foreign":
+        data["scope"] = "contabo://private-other"
+    elif issue == "unverified":
+        data["scope"] = "contabo://current"
+    elif issue == "duplicate":
+        client_files.append(str(file))
+    elif issue == "extra_field":
+        policy["targets"][0]["path"] = "private-message"
+    elif issue == "wrong_region":
+        policy["targets"][0]["regions"] = ["eu-west-1"]
+    elif issue == "provider":
+        data["provider"] = "aws"
+    elif issue == "malformed":
+        data["coverage"]["evaluations"] = {}
+    elif issue == "injected_id":
+        data["findings"][0]["resource_id"] = "contabo://private-other/users/user"
+    file.write_text(json.dumps(data), encoding="utf-8")
+    body = json.dumps(policy)
+    plan.write_text(
+        body.replace("{", '{"client":"private-message",', 1) if issue == "repeated_key" else body, encoding="utf-8"
+    )
+    assert cli.main(["report", "--plan", *client_files, "--format", "json"]) == 2
+    raw = capsys.readouterr().out
+    assert json.loads(raw)["status"] == "invalid_report"
+    assert all(x not in raw for x in ("Shop", "Orders", "private", "targets", "123456789012"))
+
+
+@pytest.mark.parametrize("provider,account", [("contabo", "test"), ("aws", "123456789012"), ("gcp", "demo-project")])
+def test_collection_export_round_trips_explicit_scans(providers, provider, account, tmp_path, capsys):
+    args = ["scan", "--provider", provider, "--format", "json"]
+    if provider == "gcp":
+        args += ["--project-id", account]
+    assert cli.main(args) == 0
+    raw = json.loads(capsys.readouterr().out)
+    raw["findings"][0]["metadata"]["secret"] = "private-message"
+    path = tmp_path / "scan.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    args = ["export", "--account", f"{provider}:{account}", str(path)]
+    assert cli.main(args) == 0
+    output = capsys.readouterr().out
+    assert "private-message" not in output
+    result = parse_collection(json.loads(output))
+    assert result["scan_id"] == raw["scan_id"] and len(result["findings"]) == raw["total_findings"]
+    assert (result["provider"], result["account_id"]) == (provider, account)
+    assert cli.main(args) == 0 and capsys.readouterr().out == output
+
+
+@pytest.mark.parametrize("issue", ["azure", "mismatch", "subset", "partial", "malformed"])
+def test_collection_export_never_publishes_incomplete_or_wrong_scope(client_files, issue, capsys):
+    _, subset, store = client_files
+    file = Path(store)
+    account = "contabo:test"
+    if issue == "azure":
+        account = "azure:" + SUB
+    elif issue == "subset":
+        account = "aws:123456789012"
+        file = Path(subset)
+    elif issue == "mismatch":
+        account = "contabo:foreign"
+    elif issue == "malformed":
+        file.write_text("invalid private-message", encoding="utf-8")
+    else:
+        session = ContaboSession()
+        session.data["users"] = [403]
+        file.write_text(json.dumps(contabo_report(session)), encoding="utf-8")
+    assert cli.main(["export", "--account", account, str(file)]) == 2
+    output = capsys.readouterr()
+    assert not output.out and output.err and "private-message" not in output.err
