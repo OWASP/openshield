@@ -117,7 +117,7 @@ def _build_call_tool(monkeypatch, fake_db=None, tool_overrides=None):
 
 
 def _run(fn, name, arguments):
-    return asyncio.new_event_loop().run_until_complete(fn(name, arguments))
+    return asyncio.run(fn(name, arguments))
 
 
 def test_call_tool_scan_denied_for_viewer_role(monkeypatch):
@@ -185,3 +185,43 @@ def test_get_compliance_posture_framework_schema_matches_backend():
     assert frameworks == sorted(FRAMEWORK_FILE_MAP.keys())
     assert set(frameworks) == {"cis", "nist", "iso27001", "soc2", "ncsc_pqc", "enisa_pqc"}
     assert "mcsb" not in frameworks
+
+
+def test_existing_tools_pass_the_same_authorized_account_and_tenant(monkeypatch):
+    monkeypatch.setenv("OPENSHIELD_MCP_ROLE", "operator")
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", "contabo:demo,aws:123456789012,gcp:demo-project")
+    monkeypatch.delenv("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS", raising=False)
+    monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+    fakes = {tool["name"]: MagicMock(return_value={}) for tool in TOOLS}
+    fn, db = _build_call_tool(monkeypatch, tool_overrides=fakes)
+    for name in fakes:
+        arguments = {"subscription_id": "CONTABO:DEMO", "finding_id": 1, "framework": "cis", "scan_id": "scan"}
+        assert json.loads(_run(fn, name, arguments)[0].text) == {}
+        args, kwargs = fakes[name].call_args
+        assert args[-2:] == ("demo", "expected-tenant")
+        assert kwargs["cloud"] == "contabo"
+        assert args[0] is (db if name in ("scan_subscription", "get_compliance_posture") else db.conn)
+        for invalid in ("contabo:other", "aws:12", "gcp:123", "demo", None):
+            arguments["subscription_id"] = invalid
+            assert "not authorized" in json.loads(_run(fn, name, arguments)[0].text)["error"]
+        assert fakes[name].call_count == 1
+    for ref in ("aws:123456789012", "gcp:demo-project"):
+        _run(fn, "get_findings", {"subscription_id": ref})
+        provider, account = ref.split(":")
+        fakes["get_findings"].assert_called_with(
+            db.conn, account, "expected-tenant", cloud=provider, severity=None, state=None
+        )
+
+
+def test_unlisted_cloud_and_tool_failures_cannot_expose_data(monkeypatch):
+    for variable in ("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS", "OPENSHIELD_AUTHORIZED_ACCOUNTS"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("AZURE_SUBSCRIPTION_ID", "default-azure")
+    detail = MagicMock(side_effect=RuntimeError("private details"))
+    fn, db = _build_call_tool(monkeypatch, tool_overrides={"explain_finding": detail})
+    result = _run(fn, "explain_finding", {"finding_id": 1, "subscription_id": "aws:123456789012"})
+    assert "not authorized" in result[0].text
+    detail.assert_not_called()
+    result = _run(fn, "explain_finding", {"finding_id": 1})
+    detail.assert_called_once_with(db.conn, 1, "default-azure", "expected-tenant", cloud="azure")
+    assert "private" not in result[0].text and "error" in result[0].text

@@ -16,7 +16,8 @@ Required environment variables:
 Optional environment variables:
     OPENSHIELD_MCP_ROLE                 -- viewer (default) | operator | admin.
                                            Write tools need operator/admin.
-    OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS -- comma-separated subscription allowlist.
+    OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS -- comma-separated Azure subscription allowlist.
+    OPENSHIELD_AUTHORIZED_ACCOUNTS      -- explicit provider:account allowlist for other clouds.
 """
 
 from __future__ import annotations
@@ -26,8 +27,10 @@ import json
 import logging
 import os
 
+from api.access import deployment_accounts
 from api.agent.guardrails import can_call
 from api.models.finding import FRAMEWORK_FILE_MAP
+from openshield.accounts import AZURE, account_ref, parse_account_ref
 from openshield.severity import LEVELS
 
 logger = logging.getLogger(__name__)
@@ -42,28 +45,31 @@ _VALID_SEVERITIES: list[str] = [level.id for level in LEVELS]
 # Tool definitions (plain dicts — loaded at import time, no mcp dependency).
 # ---------------------------------------------------------------------------
 
+_ACCOUNT = {
+    "type": "string",
+    "description": "Azure subscription UUID or an authorized provider:account reference such as aws:123456789012",
+}
 _TOOL_SPECS: list[dict] = [
     {
         "name": "scan_subscription",
-        "description": "Trigger an Azure subscription scan and return the scan_id.",
+        "description": "Queue a scan of an authorized cloud account and return the scan_id.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "subscription_id": {
-                    "type": "string",
-                    "description": "Azure subscription UUID",
-                },
+                "subscription_id": _ACCOUNT,
             },
             "required": ["subscription_id"],
         },
     },
     {
         "name": "get_findings",
-        "description": ("Return security findings for a subscription, optionally filtered by severity or state."),
+        "description": (
+            "Return the latest completed findings for an authorized account, optionally filtered by severity."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "subscription_id": {"type": "string"},
+                "subscription_id": _ACCOUNT,
                 "severity": {
                     "type": "string",
                     "enum": _VALID_SEVERITIES,
@@ -80,7 +86,7 @@ _TOOL_SPECS: list[dict] = [
     },
     {
         "name": "get_compliance_posture",
-        "description": (f"Return compliance score and gaps for a framework ({', '.join(_SUPPORTED_FRAMEWORKS)})."),
+        "description": f"Return Azure compliance score and gaps for a framework ({', '.join(_SUPPORTED_FRAMEWORKS)}).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -88,7 +94,7 @@ _TOOL_SPECS: list[dict] = [
                     "type": "string",
                     "enum": _SUPPORTED_FRAMEWORKS,
                 },
-                "subscription_id": {"type": "string"},
+                "subscription_id": _ACCOUNT,
             },
             "required": ["framework", "subscription_id"],
         },
@@ -99,6 +105,7 @@ _TOOL_SPECS: list[dict] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "subscription_id": _ACCOUNT,
                 "scan_id": {
                     "type": "string",
                     "description": "UUID of the completed scan",
@@ -113,6 +120,7 @@ _TOOL_SPECS: list[dict] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "subscription_id": _ACCOUNT,
                 "finding_id": {"type": "integer"},
             },
             "required": ["finding_id"],
@@ -124,6 +132,7 @@ _TOOL_SPECS: list[dict] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "subscription_id": _ACCOUNT,
                 "finding_id": {"type": "integer"},
             },
             "required": ["finding_id"],
@@ -167,16 +176,22 @@ TOOLS = _TOOL_SPECS
 # ---------------------------------------------------------------------------
 
 
-def _subscription_is_authorized(subscription_id: str) -> bool:
-    """Allowlist check mirroring api/routes/scans.py.
+def _target(value: str) -> tuple[str, str] | None:
+    """Keep unqualified Azure inputs compatible. Other providers require explicit authorization."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        provider, account = parse_account_ref(value) if ":" in value else (AZURE, value.strip().lower())
+    except ValueError:
+        return None
+    allowed = deployment_accounts()
+    if allowed is None:
+        return (provider, account) if provider == AZURE else None
+    return (provider, account) if account_ref(provider, account) in allowed else None
 
-    Reads OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS (comma-separated). When unset,
-    every subscription is accepted. This prevents prompt-injected calls from
-    scanning arbitrary subscriptions via the MCP server.
-    """
-    raw = os.environ.get("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS", "")
-    allowlist = {v.strip().lower() for v in raw.split(",") if v.strip()}
-    return not allowlist or subscription_id.lower() in allowlist
+
+def _subscription_is_authorized(subscription_id: str) -> bool:
+    return _target(subscription_id) is not None
 
 
 def _role_allows(tool_name: str) -> bool:
@@ -220,48 +235,36 @@ def _build_app():
         # Write tools are gated by the configured MCP role before anything else.
         if not _role_allows(name):
             return [TextContent(type="text", text=json.dumps({"error": "insufficient_permissions"}))]
+        target = _target(arguments.get("subscription_id", os.environ.get("AZURE_SUBSCRIPTION_ID", "")))
+        if target is None:
+            error = {"error": "subscription_id is not authorized for this deployment"}
+            return [TextContent(type="text", text=json.dumps(error))]
+        provider, account = target
         try:
             if name == "scan_subscription":
-                sub_id = arguments["subscription_id"]
-                if not _subscription_is_authorized(sub_id):
-                    result = {"error": "subscription_id is not authorized for this deployment"}
-                else:
-                    # scan_subscription takes the manager (shared admission path).
-                    result = scan_subscription(db, sub_id, tenant_id)
+                result = scan_subscription(db, account, tenant_id, cloud=provider)
             elif name == "get_findings":
-                sub_id = arguments["subscription_id"]
-                if not _subscription_is_authorized(sub_id):
-                    result = {"error": "subscription_id is not authorized for this deployment"}
-                else:
-                    result = get_findings(
-                        db.conn,
-                        sub_id,
-                        tenant_id,
-                        severity=arguments.get("severity"),
-                        state=arguments.get("state"),
-                    )
+                result = get_findings(
+                    db.conn,
+                    account,
+                    tenant_id,
+                    severity=arguments.get("severity"),
+                    state=arguments.get("state"),
+                    cloud=provider,
+                )
             elif name == "get_compliance_posture":
-                sub_id = arguments["subscription_id"]
-                if not _subscription_is_authorized(sub_id):
-                    result = {"error": "subscription_id is not authorized for this deployment"}
-                else:
-                    result = get_compliance_posture(
-                        db,
-                        arguments["framework"],
-                        sub_id,
-                        tenant_id,
-                    )
+                result = get_compliance_posture(db, arguments["framework"], account, tenant_id, cloud=provider)
             elif name == "get_attack_paths":
-                result = get_attack_paths(db.conn, arguments["scan_id"], tenant_id)
+                result = get_attack_paths(db.conn, arguments["scan_id"], account, tenant_id, cloud=provider)
             elif name == "explain_finding":
-                result = explain_finding(db.conn, arguments["finding_id"], tenant_id)
+                result = explain_finding(db.conn, arguments["finding_id"], account, tenant_id, cloud=provider)
             elif name == "suggest_remediation":
-                result = suggest_remediation(db.conn, arguments["finding_id"], tenant_id)
+                result = suggest_remediation(db.conn, arguments["finding_id"], account, tenant_id, cloud=provider)
             else:
-                result = {"error": f"unknown tool: {name}"}
-        except Exception as exc:
+                result = {"error": "Unknown tool"}
+        except Exception:
             logger.exception("Tool %s failed", name)
-            result = {"error": str(exc)}
+            result = {"error": "Tool failed. Check the input and server configuration."}
         return [TextContent(type="text", text=json.dumps(result))]
 
     return app, stdio_server
