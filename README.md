@@ -78,10 +78,10 @@ OpenShield is a free platform for finding and understanding those problems. It h
 | Azure | Full rule set, compliance, attack paths, attack tests and investigations | Yes |
 | AWS | Read-only checks, attack tests and investigations of public buckets | Yes |
 | Google Cloud | Read-only checks, attack tests and investigations of public buckets | Yes |
-| Contabo | Imported results | Yes |
+| Contabo | Read-only inventory for a pinned customer, or imported results | Yes |
 | Other clouds | Imported OCSF results | No |
 
-The hosted service and the command line currently use separate AWS and Google Cloud scanners, so their coverage differs. See [Connect your clouds](docs/multicloud.md) and the [CLI guide](docs/cli.md).
+Hosted AWS and Google Cloud scans keep their default profiles. Opt into read-only inventory mode to use the CLI checks instead. Use [one client plan](docs/cli.md#one-client-report) to report on coverage gaps and priorities across approved accounts in the CLI, console or API. See [Connect your clouds](docs/multicloud.md) and the [CLI guide](docs/cli.md).
 
 Not every path has been verified against real cloud and model provider accounts. See [what is verified](docs/console-integration.md#not-verified).
 
@@ -152,7 +152,7 @@ flowchart LR
     UI -->|REST with token| API["API<br/>Roles, scope, approvals"]
     API --> DB[("PostgreSQL<br/>Findings, evidence, audit")]
     W["Worker<br/>Scans, tests, investigations, agents"] --> DB
-    W -->|read-only| CL["Azure, AWS,<br/>Google Cloud"]
+    W -->|read-only| CL["Azure, AWS,<br/>Contabo, Google Cloud"]
     W --> AI["Model provider"]
     API --> AI
     W --> OUT["Notifications"]
@@ -170,6 +170,8 @@ python -m pip install .
 openshield --version
 openshield scopes --help
 openshield scan --help
+openshield report --help
+openshield export --help
 ```
 
 ![OpenShield terminal session showing the CLI help and scan options](docs/assets/demo/cli-help.gif)
@@ -220,8 +222,8 @@ openshield/
 ├── openshield/            # Standalone CLI and account tools
 ├── scanner/               # Rules, engine and workers
 │   ├── rules/             # Azure modules and shared cloud controls
-│   ├── hosted_cloud/      # AWS and Google Cloud scanners for the server
-│   ├── cloud.py           # Shared inventory and evidence for the CLI
+│   ├── hosted_cloud/      # Hosted cloud profiles and inventory adapters
+│   ├── cloud.py           # Shared cloud inventory and evidence
 │   └── *_client.py        # Azure, AWS, Contabo and Google Cloud readers
 ├── api/                   # Flask REST API, agent and services
 ├── frontend/              # CSPM console
@@ -248,8 +250,9 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md), which shows how to add your first
 - [x] Attack tests, investigations and recorded approvals
 - [x] Agents, MCP servers, skills, tools and notifications
 - [x] Self-hosted install
-- [ ] One shared AWS and Google Cloud scanner
-- [ ] Contabo scanning in the hosted service
+- [x] Shared AWS and Google Cloud inventory checks in the CLI and hosted service
+- [x] Hosted Contabo scanning for a pinned customer
+- [x] Client reports across approved cloud accounts
 - [ ] Applying approved fixes through the Remediation Gate
 
 See [ROADMAP.md](ROADMAP.md) for the full plan.
