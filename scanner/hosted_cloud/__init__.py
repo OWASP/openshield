@@ -1,9 +1,9 @@
 """Read-only scanners for clouds other than Azure."""
 
 import os
-from collections import Counter
 
 from openshield.accounts import AWS, CONTABO, GCP, can_scan, contabo_customer, inventory_mode
+from openshield.report import coverage_summary
 from scanner.cloud import AWS_REGION, InvalidConfiguration, Row, snapshot_days, valid_owner_tags
 from scanner.hosted_cloud.base import CloudEngine, ScanUnavailable
 
@@ -16,34 +16,6 @@ def _list(name: str) -> list[str]:
 def _days(name: str) -> int | None:
     value = os.environ.get(name, "").strip()
     return snapshot_days(value) if value else None
-
-
-def _coverage(scan: Row) -> Row:
-    """Expose counts only. Keep resource identifiers out of the scan summary."""
-    coverage = scan["coverage"]
-    decided = [row for row in scan["evaluations"] if row["status"] in ("PASS", "FAIL")]
-    return {
-        "inventory": len(scan["inventory"]),
-        "inventory_only": sum(coverage["unsupported"].values()),
-        "directly_assessed": len({row["resource_id"] for row in decided}),
-        "controls_selected": len(coverage["control_ids"]),
-        "controls_with_decisions": len({row["rule_id"] for row in decided}),
-        "gaps": dict(Counter(gap["reason_code"] for gap in coverage["gaps"])),
-        "score_withheld": scan["score"] is None,
-        **{
-            key: coverage[key]
-            for key in (
-                "evaluations",
-                "servers",
-                "regions",
-                "excluded_regions",
-                "read_time",
-                "max_snapshot_age_days",
-                "min_snapshot_valid_days",
-            )
-            if key in coverage
-        },
-    }
 
 
 class InventoryEngine:
@@ -93,7 +65,7 @@ class InventoryEngine:
             raise ScanUnavailable("Verify the worker credentials and authorized cloud account.") from None
         result = ScanEngine(inventory=inventory).run_scan(scan_id)
         result["cve_enrichment_status"] = None
-        result["coverage_summary"] = _coverage(result)
+        result["coverage_summary"] = coverage_summary(result)
         return result
 
 

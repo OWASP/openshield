@@ -447,6 +447,9 @@ export const api = {
 
   // ── Scans  GET /api/scans ──────────────────────────────────────────────────
   getScans: async (options = {}) => normalizeScans(await apiFetch('/scans', options)),
+  clientReport: (plan, options = {}) => apiFetch('/scans/report', {
+    ...options, account: '', method: 'POST', body: JSON.stringify(plan),
+  }),
 
   // ── Trigger scan  POST /api/scans/trigger ─────────────────────────────────
   triggerScan: async (account, { attackTest = false, ...options } = {}) => apiFetch('/scans/trigger', {

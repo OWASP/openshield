@@ -12,6 +12,7 @@ from api.access import (
     forbidden_account,
     is_allowed,
     requested_accounts,
+    require_principal,
 )
 from api.models.finding import DatabaseManager, ScanQuotaExceeded
 from api.validation import (
@@ -22,6 +23,7 @@ from api.validation import (
     uuid_string,
 )
 from openshield.accounts import AZURE, account_ref, can_scan, inventory_mode, parse_account_ref
+from openshield.report import ReportError, hosted_report, render_text
 
 scans_bp = Blueprint("scans", __name__)
 logger = logging.getLogger(__name__)
@@ -126,6 +128,30 @@ def get_scan_status(scan_id):
     except Exception as exc:
         logger.error("Failed to get scan status: %s", exc)
         return jsonify({"error": "Database error"}), 500
+
+
+@scans_bp.post("/api/scans/report")
+@require_principal()
+def client_report():
+    """Read only the accounts in the approved plan. Never open paths supplied by a request."""
+    try:
+        plan = require_json_object(request.get_json(silent=True))
+
+        def load(accounts):
+            allowed = allowed_accounts()
+            if allowed is not None and not set(accounts).issubset(allowed):
+                raise AccountForbidden
+            return _get_db().get_report_evidence(accounts)
+
+        report = hosted_report(plan, load)
+        return jsonify({**report, "text": render_text(report)})
+    except AccountForbidden:
+        return forbidden_account()
+    except (ValidationError, ReportError):
+        return jsonify({"error": "Check the approved plan, account references and scan regions."}), 400
+    except Exception:
+        logger.exception("Could not produce the client report")
+        return jsonify({"error": "Failed to produce the report"}), 500
 
 
 @scans_bp.post("/api/scans/trigger")

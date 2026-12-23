@@ -168,6 +168,79 @@ function TaskControls({ task, detail = false }) {
   </div>;
 }
 
+function ClientReport({ close }) {
+  const { data } = useWorkspace();
+  const [selected, setSelected] = useState([]);
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const accounts = data.accounts.filter(a => ['AWS', 'Azure', 'Contabo', 'GCP'].includes(a.provider));
+  async function submit(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const list = key => String(form.get(key) || '').split(',').map(item => item.trim()).filter(Boolean);
+    const plan = {
+      client: form.get('client').trim(),
+      max_scan_age_days: Number(form.get('days')),
+      targets: selected.map(account => {
+        const target = { account, name: form.get('name-' + account).trim(), critical: form.has('critical-' + account) };
+        for (const field of ['owner', 'environment']) {
+          const value = form.get(field + '-' + account).trim();
+          if (value) target[field] = value;
+        }
+        const expected = form.get('expected-' + account);
+        if (expected) target.expected_servers = Number(expected);
+        const regions = list('regions-' + account);
+        if (regions.length) target.regions = regions;
+        target.required_controls = list('controls-' + account);
+        return target;
+      }),
+    };
+    setBusy(true);
+    setError('');
+    try {
+      const report = await api.clientReport(plan);
+      setResult({ report, plan });
+    } catch (failure) {
+      setError(failure.status === 400 ? 'Check unique target names, approved regions and control IDs.' : errorText(failure));
+    } finally { setBusy(false); }
+  }
+  return <Modal title="Client report" close={close} wide>
+    {result ? <div className="os-stack">
+      <div className="os-row"><Badge>{result.report.status}</Badge><Copy label="Copy report" text={result.report.text} /></div>
+      <pre>{result.report.text}</pre>
+      <details><summary>Reuse the plan with the CLI</summary>
+        <p>The plan contains account identifiers. Save it privately as client.json.</p>
+        <Copy label="Copy plan" text={JSON.stringify(result.plan, null, 2)} />
+      </details>
+    </div> : <form onSubmit={submit}>
+      <p>Select only approved accounts. The report uses saved scans and the labels you enter. Keep identifiers and secrets out of labels.</p>
+      <div className="os-two">
+        <Field label="Client name" name="client" required maxLength={120} />
+        <Field label="Maximum scan age in days" name="days" type="number" min="1" max="999999" defaultValue="7" required />
+      </div>
+      {!accounts.length && <Empty>No authorized cloud accounts are available.</Empty>}
+      {accounts.map(({ id, provider }) => <div className="os-stack" key={id}>
+        <label className="os-check"><input type="checkbox" checked={selected.includes(id)} disabled={busy}
+          onChange={e => setSelected(e.target.checked ? [...selected, id] : selected.filter(ref => ref !== id))} />{id}</label>
+        {selected.includes(id) && <div className="os-two">
+          <Field label="Target name" name={'name-' + id} required maxLength={120} placeholder="Orders" />
+          <Field label="Owner" name={'owner-' + id} maxLength={120} placeholder="Platform team" />
+          <Field label="Environment" name={'environment-' + id} maxLength={120} placeholder="Production" />
+          <label className="os-check"><input name={'critical-' + id} type="checkbox" />Business critical</label>
+          {['AWS', 'Contabo'].includes(provider) &&
+            <Field label="Expected servers" type="number" min="0" name={'expected-' + id} placeholder="Optional" />}
+          {provider === 'AWS' && <Field label="Approved AWS regions" name={'regions-' + id} placeholder="All enabled regions"
+            hint="Separate region names with commas." />}
+          <Field label="Required controls" name={'controls-' + id} placeholder="Optional" hint="Separate control IDs with commas." />
+        </div>}
+      </div>)}
+      {error && <p role="alert" className="tone-error">{error}</p>}
+      <FormActions close={close} disabled={busy || !selected.length} submit={busy ? 'Preparing…' : 'Create report'} />
+    </form>}
+  </Modal>;
+}
+
 export function Tasks() {
   const { data, preview, settings, known, status: connection } = useWorkspace();
   const [modal, setModal] = useState('');
@@ -197,6 +270,7 @@ export function Tasks() {
     <PageTitle title="Tasks" description={preview ? 'Assessments across cloud accounts' : 'Latest cloud scans and investigations'}>
       {preview && <Button icon={LuSettings2} aria-label="Task concurrency settings" onClick={() => setModal('concurrency')} />}
       <Button icon={LuTags} aria-label="Task categories" onClick={() => setModal('category')} />
+      {!preview && data.session?.role && <Button onClick={() => setModal('report')}>Client report</Button>}
       <Refresh />{canInvestigate && <Button icon={LuSearch} onClick={() => setModal('investigate')}>New investigation</Button>}
       <Button icon={LuPlus} primary onClick={() => setModal('create')}>{preview ? 'New task' : 'New scan'}</Button>
     </PageTitle>
@@ -218,6 +292,7 @@ export function Tasks() {
       ['Actions', t => <div className="os-row"><Link to={t.link || taskLink(t.id)} className="os-link">Details</Link><TaskControls task={t} /></div>],
     ]} />}
     {modal === 'create' && <NewTask close={close} />}
+    {modal === 'report' && <ClientReport close={close} />}
     {modal === 'investigate' && <NewInvestigation close={close} />}
     {modal === 'category' && <Modal title="Task categories" close={close}><div className="os-choices">
       {unique(all, 'category').map(c => <button key={c} onClick={() => { setCategory(c); close(); }}>{c}

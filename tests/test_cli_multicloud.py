@@ -10,6 +10,7 @@ import pytest
 
 from openshield import cli
 from openshield.collection import parse_collection
+from openshield.severity import CONTRACT_VERSION
 from scanner import aws_client as aws, contabo_client as contabo, gcp_client as gcp
 from scanner.cloud import AuthenticationFailed
 from tests.test_provider_aws import Client, Estate, estate_report
@@ -267,6 +268,61 @@ def test_management_report_is_local_private_and_deduplicated(client_files, capsy
     assert "Orders" in text and "Priorities" in text and "private-message" not in text
 
 
+def test_four_cloud_report_retains_azure_unknowns_and_google_inventory_age(
+    client_files, tmp_path, providers, monkeypatch, capsys
+):
+    monkeypatch.setattr("socket.socket.connect", Mock(side_effect=AssertionError("Unexpected network")))
+    plan = Path(client_files[0])
+    policy = json.loads(plan.read_text(encoding="utf-8"))
+    policy["targets"].extend(
+        [
+            {"account": "azure:" + SUB, "name": "Payments", "required_controls": ["AZ-NET-001"]},
+            {"account": "gcp:demo-project", "name": "Marketing"},
+        ]
+    )
+    plan.write_text(json.dumps(policy), encoding="utf-8")
+    assert cli.main(["scan", "--provider", "gcp", "--project-id", "demo-project", "--format", "json"]) == 0
+    google = tmp_path / "google.json"
+    google.write_text(capsys.readouterr().out, encoding="utf-8")
+    resource = "/subscriptions/" + SUB + "/resourceGroups/private"
+    times = json.loads(Path(client_files[1]).read_text(encoding="utf-8"))
+    engine = Mock()
+    engine.snapshot.resources = [SimpleNamespace(resource_type="network", resource_id=resource)]
+    engine.run_scan.return_value = {
+        "scan_id": "azure-attempt",
+        "subscription_id": SUB,
+        "snapshot_status": "COMPLETE",
+        "status": "completed",
+        "severity_contract_version": CONTRACT_VERSION,
+        "started_at": times["started_at"],
+        "completed_at": times["completed_at"],
+        "findings": [{"rule_id": "AZ-NET-001", "resource_id": resource, "severity": "HIGH"}],
+        "evaluations": [{"rule_id": "AZ-NET-001", "status": "UNKNOWN", "resource_id": resource}],
+        "total_findings": 1,
+        "failed_rule_ids": [],
+        "score": 90,
+    }
+    monkeypatch.setattr("scanner.engine.ScanEngine", lambda sub: engine)
+    monkeypatch.setattr(cli, "_preflight", lambda *args: "tenant")
+    assert cli.main(["scan", "--provider", "azure", "--format", "json"]) == 0
+    azure = tmp_path / "azure.json"
+    azure.write_text(capsys.readouterr().out, encoding="utf-8")
+    assert cli.main(["report", "--plan", *client_files, str(azure), str(google), "--format", "json"]) == 2
+    raw = capsys.readouterr().out
+    assert all(
+        key not in raw
+        for key in (SUB, "demo-project", "resourceGroups/private", "private-message", "contabo://", "123456789012")
+    )
+    result = json.loads(raw)
+    assert result["summary"]["scans_supplied"] == 4
+    assert result["targets"][2]["unresolved_controls"] == ["AZ-NET-001"]
+    assert result["targets"][2]["required_without_decision"] == ["AZ-NET-001"]
+    assert "age limit" in " ".join(result["targets"][3]["gaps"])
+    ssh = [p for p in result["priorities"] if p["rule_id"] == "NET-001"]
+    assert len(ssh) == 1 and ssh[0]["findings"] == 4
+    assert ssh[0]["targets"] == ["Marketing", "Orders", "Payments", "Shop"]
+
+
 @pytest.mark.parametrize("issue", ["missing", "denial", "stale", "required", "servers", "patch", "region"])
 def test_incomplete_report_preserves_confirmed_findings(client_files, capsys, issue):
     plan, account, store = map(Path, client_files)
@@ -366,7 +422,7 @@ def test_collection_export_round_trips_explicit_scans(providers, provider, accou
     assert cli.main(args) == 0 and capsys.readouterr().out == output
 
 
-@pytest.mark.parametrize("issue", ["azure", "mismatch", "subset", "partial", "malformed"])
+@pytest.mark.parametrize("issue", ["azure", "mismatch", "subset", "partial", "malformed", "withheld"])
 def test_collection_export_never_publishes_incomplete_or_wrong_scope(client_files, issue, capsys):
     _, subset, store = client_files
     file = Path(store)
@@ -380,6 +436,10 @@ def test_collection_export_never_publishes_incomplete_or_wrong_scope(client_file
         account = "contabo:foreign"
     elif issue == "malformed":
         file.write_text("invalid private-message", encoding="utf-8")
+    elif issue == "withheld":
+        data = json.loads(file.read_text(encoding="utf-8"))
+        data["score"] = None
+        file.write_text(json.dumps(data), encoding="utf-8")
     else:
         session = ContaboSession()
         session.data["users"] = [403]

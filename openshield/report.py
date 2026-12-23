@@ -1,4 +1,4 @@
-"""Build a local management summary from explicit-provider CLI scan files.
+"""Build a management summary from approved local or hosted evidence.
 
 Only the operator's plan supplies business labels. Never forward cloud identifiers,
 provider error text, tag values or free-form finding text to the client report.
@@ -7,10 +7,11 @@ provider error text, tag values or free-form finding text to the client report.
 import json
 import re
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from openshield.accounts import parse_account_ref
+from openshield.accounts import account_ref, parse_account_ref
 from openshield.severity import CONTRACT_VERSION, normalize_severity, severity_rank
 from scanner.cloud import AWS_ACCOUNT, AWS_REGION, CONTABO_CUSTOMER, SUBSCRIPTION_ID, Row, identifier, rows, timestamp
 from scanner.evaluation import STATUSES
@@ -149,7 +150,7 @@ def _resource(key: str, scope: str) -> str:
     return key
 
 
-def _regions(target: Row, coverage: Row, gaps: list[str], scope: str, assets: dict[str, Row]) -> None:
+def _regions(target: Row, coverage: Row, gaps: list[str]) -> None:
     actual = _ids(coverage["regions"], AWS_REGION)
     excluded = _ids(coverage["excluded_regions"], AWS_REGION)
     if actual & excluded:
@@ -157,6 +158,139 @@ def _regions(target: Row, coverage: Row, gaps: list[str], scope: str, assets: di
     approved = set(target.get("regions", actual | excluded))
     if actual - approved:
         raise ReportError("A scan includes AWS regions outside the approved plan.")
+    if approved - actual:
+        gaps.append("Missing AWS regions " + ", ".join(sorted(approved - actual)))
+    if not actual:
+        gaps.append("No AWS regions verified.")
+    target["scanned_regions"] = sorted(actual)
+    target["excluded_region_count"] = len(excluded)
+
+
+def _assess(target: Row, scan: Row, cutoff: datetime | None, coverage: Row) -> None:
+    """Apply the same scope, age and evidence requirements to both sources."""
+    provider = target["provider"]
+    gaps = []
+    if scan["status"] == "incomplete":
+        gaps.append("Scan incomplete. Review the scan and retry failed reads.")
+    started, completed = timestamp(scan["started_at"]), timestamp(scan["completed_at"])
+    if completed < started or completed > datetime.now(timezone.utc) + timedelta(minutes=5):
+        raise ValueError("Invalid scan interval")
+    evidence_at = min(started, timestamp(coverage["read_time"])) if coverage.get("read_time") else started
+    if cutoff and evidence_at < cutoff:
+        gaps.append("Scan outside the approved age limit. Rescan this target.")
+    if provider == "aws":
+        _regions(target, coverage, gaps)
+    decisions = _ids(coverage["decided_controls"], _CONTROL_ID)
+    unresolved = _ids(coverage["unresolved_controls"], _CONTROL_ID)
+    if not decisions:
+        gaps.append("No pass or fail decisions. Check permissions and applicability.")
+    if unresolved:
+        gaps.append(f"Review {len(unresolved)} controls with missing or failed evidence.")
+    missing = sorted(set(target.get("required_controls", [])) - decisions)
+    if missing:
+        gaps.append("Required controls without a decision " + ", ".join(missing))
+    for code, count in sorted(coverage["gaps"].items()):
+        action = _GAP_ACTIONS.get(code, "Review the failed reads and collect fresh evidence.")
+        gaps.append(f"{action} ({count})")
+    if provider in _SERVER_TYPES:
+        reported = coverage["servers"]
+        count = reported["discovered"]
+        target.update(servers=count, linked_servers=reported["with_findings"])
+        if count != target.get("expected_servers", count):
+            gaps.append(f"Expected {target['expected_servers']} servers and found {count}. Reconcile inventory.")
+        if provider == "aws":
+            absent = count - reported["patch_evidence"].get("reported", 0)
+            target["servers_without_patch_evidence"] = absent
+            if absent and "CMP-009" in target.get("required_controls", []):
+                gaps.append(f"Missing required patch evidence on {absent} of {count} servers.")
+    target.update(
+        status="incomplete" if gaps else "completed",
+        completed_at=completed.isoformat(),
+        evidence_at=evidence_at.isoformat(),
+        findings=scan["total_findings"],
+        inventory=coverage["inventory"],
+        directly_assessed=coverage["directly_assessed"],
+        without_direct_decision=coverage["inventory"] - coverage["directly_assessed"],
+        inventory_only=coverage["inventory_only"],
+        controls_selected=coverage["controls_selected"],
+        controls_with_decisions=len(decisions),
+        evaluations=coverage["evaluations"],
+        unresolved_controls=sorted(unresolved),
+        required_without_decision=missing,
+        gaps=gaps,
+    )
+
+
+def add_azure_coverage(result: Row, snapshot) -> None:
+    """Describe Azure evidence without changing the legacy scan status or score."""
+    scope = f"/subscriptions/{result['subscription_id']}"
+    counts = Counter(e["status"] for e in result.get("evaluations", []))
+    gaps = []
+    if result.get("snapshot_status") != "COMPLETE":
+        gaps.append({"scope": scope, "reason_code": "INVENTORY_UNAVAILABLE", "resource_type": "Azure Resource Graph"})
+    if counts["ERROR"]:
+        gaps.append({"scope": scope, "reason_code": "EVALUATION_ERRORS"})
+    result.update(
+        provider="azure",
+        scope=scope,
+        inventory=[{"resource_type": r.resource_type, "resource_id": r.resource_id} for r in snapshot.resources]
+        if snapshot
+        else [],
+        coverage={
+            "control_ids": sorted(
+                {e["rule_id"] for e in result.get("evaluations", []) if "rule_id" in e} | set(result["failed_rule_ids"])
+            ),
+            "evaluations": dict(counts),
+            "gaps": gaps,
+            "unsupported": {},
+            "limitations": [
+                "Resource Graph inventory and Azure rules have different coverage. Legacy rules report UNKNOWN."
+            ],
+        },
+    )
+
+
+def coverage_summary(scan: Row) -> Row:
+    """Reduce engine output to counts and control IDs, without any resource or credential data."""
+    coverage = scan["coverage"]
+    decided = {row["rule_id"] for row in scan["evaluations"] if row["status"] in ("PASS", "FAIL")}
+    unresolved = {row["rule_id"] for row in scan["evaluations"] if row["status"] in ("ERROR", "UNKNOWN")}
+
+    def key(row):
+        return row["resource_id"].lower() if scan["provider"] == "azure" else row["resource_id"]
+
+    assessed = {key(row) for row in scan["evaluations"] if row["status"] in ("PASS", "FAIL")}
+    linked = defaultdict(set)
+    for finding in scan["findings"]:
+        linked[finding["rule_id"]].update(finding.get("metadata", {}).get("related_server_ids", []))
+    return {
+        "inventory": len(scan["inventory"]),
+        "inventory_only": sum(coverage["unsupported"].values()),
+        "directly_assessed": sum(key(row) in assessed for row in scan["inventory"]),
+        "controls_selected": len(coverage["control_ids"]),
+        "controls_with_decisions": len(decided),
+        "decided_controls": sorted(decided),
+        "unresolved_controls": sorted(unresolved.union(scan["failed_rule_ids"])),
+        "linked_by_control": {rule: len(ids) for rule, ids in linked.items() if ids},
+        "gaps": dict(Counter(gap["reason_code"] for gap in coverage["gaps"])),
+        "score_withheld": scan["score"] is None,
+        **{
+            key: coverage[key]
+            for key in (
+                "evaluations",
+                "servers",
+                "regions",
+                "excluded_regions",
+                "read_time",
+                "max_snapshot_age_days",
+                "min_snapshot_valid_days",
+            )
+            if key in coverage
+        },
+    }
+
+
+def _check_assets(scope: str, assets: dict[str, Row], actual: set[str]) -> None:
     # The account has both global and regional assets. Check the resource IDs
     # independently of the scan's declared region list before aggregating.
     for key, row in assets.items():
@@ -168,12 +302,6 @@ def _regions(target: Row, coverage: Row, gaps: list[str], scope: str, assets: di
             path = remainder
         if not path.startswith(identifier(row["resource_type"]) + "/"):
             raise ValueError("Inconsistent AWS resource path")
-    if approved - actual:
-        gaps.append("Missing AWS regions " + ", ".join(sorted(approved - actual)))
-    if not actual:
-        gaps.append("No AWS regions verified.")
-    target["scanned_regions"] = sorted(actual)
-    target["excluded_region_count"] = len(excluded)
 
 
 def _summarize(scan: Row, scope: str, target: Row, cutoff: datetime | None, priorities: dict) -> None:
@@ -185,15 +313,6 @@ def _summarize(scan: Row, scope: str, target: Row, cutoff: datetime | None, prio
     if provider == "azure" and scope != "/subscriptions/" + scan["subscription_id"].lower():
         raise ReportError("The Azure subscription does not match its scan scope.")
     coverage = scan["coverage"]
-    gaps = []
-    if scan["status"] == "incomplete":
-        gaps.append("Scan incomplete. Review the local scan and retry failed reads.")
-    started, completed = timestamp(scan["started_at"]), timestamp(scan["completed_at"])
-    if completed < started or completed > datetime.now(timezone.utc) + timedelta(minutes=5):
-        raise ValueError("Invalid scan interval")
-    evidence_at = min(started, timestamp(coverage["read_time"])) if coverage.get("read_time") else started
-    if cutoff and evidence_at < cutoff:
-        gaps.append("Scan outside the approved age limit. Rescan this target.")
     controls = _ids(coverage["control_ids"], _CONTROL_ID)
     if provider == "azure":
         if not all(rule.startswith("AZ-") for rule in controls):
@@ -205,7 +324,7 @@ def _summarize(scan: Row, scope: str, target: Row, cutoff: datetime | None, prio
     if len(assets) != len(scan["inventory"]):
         raise ValueError("Duplicate inventory entry")
     if provider == "aws":
-        _regions(target, coverage, gaps, scope, assets)
+        _check_assets(scope, assets, _ids(coverage["regions"], AWS_REGION))
     # Discovery-only assets can share the compute type but have no server evidence.
     servers = {
         key
@@ -219,7 +338,7 @@ def _summarize(scan: Row, scope: str, target: Row, cutoff: datetime | None, prio
             if linked_asset not in assets:
                 raise ValueError("Unknown server attachment")
             associations[linked_asset].add(server)
-    decisions, assessed, uncertain, failures = set(), set(), set(), set()
+    assessed, failures = set(), set()
     counts = Counter()
     observed = set()
     for row in rows(scan["evaluations"]):
@@ -232,28 +351,12 @@ def _summarize(scan: Row, scope: str, target: Row, cutoff: datetime | None, prio
             key = _resource(row["resource_id"], scope)
             if provider != "azure" and (key not in assets or assets[key]["resource_type"] != row["resource_type"]):
                 raise ValueError("Unmatched evaluation")
-            decisions.add(rule)
             if key in assets:
                 assessed.add(key)
             if status == "FAIL":
                 failures.add((rule, key))
-        elif status in ("ERROR", "UNKNOWN"):
-            uncertain.add(rule)
     if dict(counts) != coverage["evaluations"] or controls != (observed | failed):
         raise ValueError("Inconsistent control coverage")
-    if not decisions:
-        gaps.append("No pass or fail decisions. Check permissions and applicability.")
-    if failed or uncertain:
-        gaps.append(f"Review {len(failed | uncertain)} controls with missing or failed evidence.")
-    missing = sorted(set(target.get("required_controls", [])) - decisions)
-    if missing:
-        gaps.append("Required controls without a decision " + ", ".join(missing))
-    actions = Counter(
-        _GAP_ACTIONS.get(g["reason_code"], "Review the failed reads in the local scan and collect fresh evidence.")
-        for g in rows(coverage["gaps"])
-    )
-    gaps.extend(f"{action} ({count})" for action, count in sorted(actions.items()))
-
     linked = set()
     seen = set()
     for finding in rows(scan["findings"]):
@@ -270,7 +373,7 @@ def _summarize(scan: Row, scope: str, target: Row, cutoff: datetime | None, prio
             raise ValueError("Mismatched finding resource type")
         linked.update(related)
         group = priorities[_SHARED.get(rule, rule)]
-        group["severities"].append(normalize_severity(finding["severity"]))
+        group["severities"][normalize_severity(finding["severity"])] += 1
         group["targets"][target["name"]] = target
         group["servers"].update(related)
     if failures - seen or scan["total_findings"] != len(scan["findings"]):
@@ -280,9 +383,6 @@ def _summarize(scan: Row, scope: str, target: Row, cutoff: datetime | None, prio
         reported = coverage["servers"]
         if reported["discovered"] != len(servers) or reported["with_findings"] != len(linked):
             raise ValueError("Inconsistent server counts")
-        target.update(servers=len(servers), linked_servers=len(linked))
-        if len(servers) != target.get("expected_servers", len(servers)):
-            gaps.append(f"Expected {target['expected_servers']} servers and found {len(servers)}. Reconcile inventory.")
         if provider == "aws":
             states = Counter(assets[key]["attributes"]["patch_evidence"] for key in servers)
             summary = reported["patch_evidence"]
@@ -292,30 +392,10 @@ def _summarize(scan: Row, scope: str, target: Row, cutoff: datetime | None, prio
                 or dict(states) != summary
             ):
                 raise ValueError("Inconsistent AWS patch evidence")
-            absent = len(servers) - states["reported"]
-            target["servers_without_patch_evidence"] = absent
-            if absent and "CMP-009" in target.get("required_controls", []):
-                gaps.append(f"Missing required patch evidence on {absent} of {len(servers)} servers.")
-
     unsupported = coverage["unsupported"].values()
     if any(type(n) is not int or n < 0 for n in unsupported) or sum(unsupported) > len(assets) - len(assessed):
         raise ValueError("Invalid inventory-only count")
-    target.update(
-        status="incomplete" if gaps else "completed",
-        completed_at=completed.isoformat(),
-        evidence_at=evidence_at.isoformat(),
-        findings=len(scan["findings"]),
-        inventory=len(assets),
-        directly_assessed=len(assessed),
-        without_direct_decision=len(assets) - len(assessed),
-        inventory_only=sum(unsupported),
-        controls_selected=len(controls),
-        controls_with_decisions=len(decisions),
-        evaluations=dict(counts),
-        unresolved_controls=sorted(uncertain | failed),
-        required_without_decision=missing,
-        gaps=gaps,
-    )
+    _assess(target, scan, cutoff, coverage_summary(scan))
 
 
 def _priorities(groups: dict) -> list[Row]:
@@ -326,16 +406,16 @@ def _priorities(groups: dict) -> list[Row]:
         result.append(
             {
                 "rule_id": rule,
-                "title": control.title if control else f"Azure control {rule}",
+                "title": control.title if control else f"Review {rule}",
                 "action": control.remediation
                 if control
-                else "Review the Azure finding and its linked playbook locally.",
+                else "Review the original finding and its remediation guidance with the responsible team.",
                 "severity": max(group["severities"], key=severity_rank),
                 "critical_targets": sum(t["critical"] for t in targets),
                 "targets": sorted(t["name"] for t in targets),
                 "owners": sorted({t["owner"] for t in targets}),
-                "findings": len(group["severities"]),
-                "linked_servers": len(group["servers"]),
+                "findings": sum(group["severities"].values()),
+                "linked_servers": len(group["servers"]) + group["linked_count"],
             }
         )
     return sorted(
@@ -352,7 +432,7 @@ def _priorities(groups: dict) -> list[Row]:
 
 
 def _groups() -> defaultdict:
-    return defaultdict(lambda: {"severities": [], "targets": {}, "servers": set()})
+    return defaultdict(lambda: {"severities": Counter(), "targets": {}, "servers": set(), "linked_count": 0})
 
 
 def build_report(plan_path: str, scans: list[str]) -> Row:
@@ -381,6 +461,77 @@ def build_report(plan_path: str, scans: list[str]) -> Row:
             _summarize(scan, scope, targets[scope], cutoff, groups)
         except _BAD_INPUT:
             raise ReportError(f"Check scan {index}. Use unmodified JSON from an explicit-provider scan.") from None
+    return _finish(plan, targets, groups, len(scans))
+
+
+def hosted_report(plan: Row, load: Callable[[list[str]], list[Row]]) -> Row:
+    """Apply the same plan to authorized database aggregates. Never accept file paths."""
+    try:
+        refs = {}
+        for scope, target in _plan(plan).items():
+            provider = target["provider"]
+            ref = account_ref(provider, scope.removeprefix(_SCOPES[provider][0]))
+            parse_account_ref(ref)  # Hosted GCP accounts require project IDs.
+            if ref in refs:
+                raise ValueError("Repeated hosted account")
+            refs[ref] = target
+    except _BAD_INPUT:
+        raise ReportError("Invalid hosted account or client plan.") from None
+    days = plan.get("max_scan_age_days")
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days) if days else None
+    groups = _groups()
+    supplied = 0
+    for scan in load(list(refs)):
+        provider = scan["provider"]
+        target = refs[account_ref(provider, scan["subscription_id"])]
+        if scan["status"] not in ("completed", "incomplete"):
+            target.update(status="missing", gaps=["No finished evidence. Check the latest scan task."])
+            continue
+        supplied += 1
+        counts = scan["counts"]
+        total = sum(row["count"] for row in counts)
+        coverage = scan["coverage"]
+        if coverage:
+            _assess(target, scan, cutoff, coverage)
+        else:
+            # Historical runs and v1 imports contain findings but no resource coverage.
+            if target.get("regions"):
+                raise ReportError("The saved scan has no verifiable AWS region list.")
+            target.update(
+                findings=total,
+                completed_at=timestamp(scan["completed_at"]).isoformat(),
+                gaps=["Inventory coverage unavailable. Run a native inventory scan to verify this scope."],
+            )
+        if scan["latest_status"] != scan["status"]:
+            target["gaps"].append("A newer attempt has no results. Review the latest task before relying on this scan.")
+        if total != scan["total_findings"]:
+            target["gaps"].append("Saved finding counts disagree. Reconcile the scan before sign-off.")
+            target["findings"] = total
+        if target["gaps"]:
+            target["status"] = "incomplete"
+        seen = set()
+        for row in counts:
+            rule = row["rule_id"] or ""
+            # An external collector can supply arbitrary IDs. Keep its free text
+            # out of this report and never merge its controls with native ones.
+            if provider == "azure" and rule.startswith("AZ-") and _CONTROL_ID.fullmatch(rule):
+                key = _SHARED.get(rule, rule)
+            elif coverage and rule in _PORTABLE:
+                key = rule
+            elif re.fullmatch(r"(?:AWS|GCP)-[A-Z0-9]{2,10}-[0-9]{3}", rule) and rule.startswith(provider.upper() + "-"):
+                key = rule
+            else:
+                key = provider.upper() + " collection findings"
+            group = groups[key]
+            group["severities"][normalize_severity(row["severity"])] += row["count"]
+            group["targets"][target["name"]] = target
+            if coverage and rule not in seen:
+                group["linked_count"] += coverage["linked_by_control"].get(rule, 0)
+                seen.add(rule)
+    return _finish(plan, refs, groups, supplied)
+
+
+def _finish(plan: Row, targets: dict[str, Row], groups: dict, supplied: int) -> Row:
     for target in targets.values():
         if "status" not in target:
             target.update(status="missing", gaps=["Missing scan. Collect an approved scan for this target."])
@@ -397,10 +548,12 @@ def build_report(plan_path: str, scans: list[str]) -> Row:
             "linked_servers",
         )
     }
+    totals["targets_with_inventory"] = sum("inventory" in t for t in results)
+    totals["targets_with_server_counts"] = sum("servers" in t for t in results)
     return {
         "client": plan["client"],
         "status": "completed" if all(t["status"] == "completed" for t in results) else "incomplete",
-        "summary": {"approved_targets": len(results), "scans_supplied": len(scans), **totals},
+        "summary": {"approved_targets": len(results), "scans_supplied": supplied, **totals},
         "targets": results,
         "priorities": _priorities(groups),
         "limitations": [
@@ -416,19 +569,23 @@ def render_text(report: Row) -> str:
     lines = [
         f"OpenShield | {report['client']} | {report['status'].upper()}",
         f"{totals['scans_supplied']} of {totals['approved_targets']} approved scans supplied",
-        f"{totals['findings']} findings | "
-        f"{totals['directly_assessed']} of {totals['inventory']} resources directly assessed",
-        f"{totals['linked_servers']} of {totals['servers']} AWS and Contabo servers linked to findings",
-        "",
-        "Coverage and gaps",
+        f"{totals['findings']} findings | Inventory measured for "
+        f"{totals['targets_with_inventory']} of {totals['approved_targets']} targets",
     ]
+    if totals["targets_with_inventory"]:
+        lines.append(f"{totals['directly_assessed']} of {totals['inventory']} resources directly assessed")
+    if totals["targets_with_server_counts"]:
+        lines.append(
+            f"{totals['linked_servers']} of {totals['servers']} inventoried AWS and Contabo servers linked to findings"
+        )
+    lines.extend(["", "Coverage and gaps"])
     for target in report["targets"]:
         critical = " | critical" if target["critical"] else ""
         lines.append(
             f"{target['name']} | {target['provider']} | {target['environment']}{critical} | "
             f"{target['owner']} | {target['status'].upper()}"
         )
-        if target["status"] != "missing":
+        if "inventory" in target:
             lines.append(
                 f"  {target['completed_at']} | {target['findings']} findings | "
                 f"{target['controls_with_decisions']} of {target['controls_selected']} controls with decisions"
@@ -445,6 +602,8 @@ def render_text(report: Row) -> str:
             if target["unresolved_controls"]:
                 counts = target["evaluations"]
                 lines.append(f"  {counts.get('UNKNOWN', 0)} unknown and {counts.get('ERROR', 0)} error evaluations")
+        elif "findings" in target:
+            lines.append(f"  {target['completed_at']} | {target['findings']} findings | Coverage unknown")
         lines.extend(f"  * {gap}" for gap in target["gaps"])
     lines.extend(["", "Priorities by severity, business criticality and reach"])
     for index, p in enumerate(report["priorities"], start=1):
@@ -478,6 +637,12 @@ def export_collection(path: str, account: str) -> Row:
         _summarize(scan, scope, target, None, _groups())
         if target["status"] != "completed":
             raise ReportError("Export requires a complete scan with all enabled regions. Review gaps locally.")
+        if scan["score"] is None or target["inventory_only"]:
+            # v1 consumers compute a score from findings alone. Exporting would
+            # silently turn an unscored inventory into a scored assessment.
+            raise ReportError(
+                "Collection v1 cannot preserve a withheld score. Use a native inventory scan or local report."
+            )
         module = {"aws": aws_client, "gcp": gcp_client, "contabo": contabo_client}[provider]
         expected = {c.RULE_ID for c in controls_for(Inventory(provider, scope, module.READERS, ()))}
         if not expected.issubset(scan["coverage"]["control_ids"]):

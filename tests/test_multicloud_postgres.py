@@ -261,6 +261,11 @@ def test_completed_cli_export_can_be_imported_once(native_contabo, tmp_path):
     findings = client.get("/api/findings?account=" + ref, headers=headers).get_json()["findings"]
     assert len(findings) == len(document["findings"]) > 0
     assert {f["scan_id"] for f in findings} == set(scans)
+    plan = {"client": "Synthetic", "targets": [{"account": ref, "name": "Imported"}]}
+    result = client.post("/api/scans/report", json=plan, headers=headers).get_json()
+    assert result["status"] == "incomplete" and result["summary"]["findings"] == len(findings)
+    assert "Coverage unknown" in result["text"] and "0 of 0" not in result["text"]
+    assert result["priorities"][0]["rule_id"] == "CONTABO collection findings"
 
 
 @pytest.mark.parametrize("ref", ["aws:123456789012", "gcp:demo-project"])
@@ -296,10 +301,94 @@ def test_opt_in_inventory_profiles_use_the_verified_hosted_session(scoped_app, t
     hits = client.get("/api/findings?account=" + ref, headers=headers).get_json()["findings"]
     assert "NET-001" in {hit["rule_id"] for hit in hits}
     assert all(hit["provider"] == provider for hit in hits)
+    target = {"name": "Shop", "account": ref, "required_controls": ["NET-001"]}
     if provider == "aws":
+        target.update(regions=["us-east-1"], expected_servers=2)
+    plan = {"client": "Synthetic", "targets": [target], "max_scan_age_days": 7}
+    report = client.post("/api/scans/report", json=plan, headers=headers).get_json()
+    assert report["summary"]["findings"] == len(hits)
+    assert report["summary"]["directly_assessed"] == coverage["directly_assessed"]
+    assert report["targets"][0]["required_without_decision"] == []
+    assert ref not in report["text"] and account not in report["text"]
+    if provider == "aws":
+        assert report["status"] == "completed" and report["summary"]["servers"] == 2
+        assert report["targets"][0]["scanned_regions"] == ["us-east-1"]
+        target["regions"] = ["us-west-2"]
+        assert client.post("/api/scans/report", json=plan, headers=headers).status_code == 400
         assert "GOV-011" in {hit["rule_id"] for hit in hits}
         assert coverage["inventory_only"] and scan["score"] is None
         assert coverage["regions"] == ["us-east-1"] and coverage["excluded_regions"] == ["us-west-2"]
         assert client.get("/api/score?account=" + ref, headers=headers).get_json()["status"] == "INCOMPLETE"
     else:
         assert coverage["read_time"] == "2025-11-01T00:00:00Z"
+        assert report["status"] == "incomplete" and "age limit" in report["text"]
+
+
+def test_hosted_report_applies_the_plan_before_returning_any_account_data(native_contabo, monkeypatch):
+    client, ref, headers, session, scans = native_contabo
+    endpoint = "/api/scans/report"
+    approved = {"name": "Orders", "account": ref, "owner": "Operations", "critical": True, "expected_servers": 2}
+    plan = {"client": "Synthetic", "targets": [approved], "max_scan_age_days": 1}
+    viewer = bearer("viewer", accounts=[ref])
+
+    def report():
+        response = client.post(endpoint, json=plan, headers=viewer)
+        assert response.status_code == 200
+        assert ref not in response.text and "private" not in response.text and "contabo://" not in response.text
+        return response.get_json()
+
+    def run():
+        scan_id = client.post("/api/scans/trigger", json={"account": ref}, headers=headers).get_json()["scan_id"]
+        scans.append(scan_id)
+        run_worker_once(monkeypatch, hosted_cloud.cloud_engine)
+
+    assert report()["targets"][0]["status"] == "missing"
+    run()
+    first = report()
+    assert first["status"] == "completed" and first["summary"]["servers"] == 2
+    assert first["summary"]["findings"] > 0 and first["priorities"][0]["owners"] == ["Operations"]
+    assert "Orders" in first["text"] and "Priorities" in first["text"]
+    approved["required_controls"] = ["BAK-011"]
+    assert report()["targets"][0]["required_without_decision"] == ["BAK-011"]
+    del approved["required_controls"]
+    plan["targets"].append({"name": "Forbidden", "account": "aws:123456789012"})
+    denied = client.post(endpoint, json=plan, headers=viewer)
+    assert denied.status_code == 403 and "Orders" not in denied.text
+    plan["targets"].pop()
+    assert client.post(endpoint, json={**plan, "path": "arbitrary-file"}, headers=viewer).status_code == 400
+    assert client.post(endpoint, json=plan).status_code == 401
+    session.data["firewalls"] = [403]
+    run()
+    partial = report()
+    assert partial["status"] == "incomplete" and partial["summary"]["findings"] > 0
+    assert "NET-001" in partial["targets"][0]["unresolved_controls"]
+    session.data["users"] = [401]
+    run()
+    assert any("newer attempt" in gap for gap in report()["targets"][0]["gaps"])
+
+
+def test_hosted_report_counts_every_finding_without_leaking_another_account(scoped_app, two_accounts):
+    import psycopg2
+
+    account = two_accounts.a
+    scan = two_accounts.scans[account][-1]
+    with psycopg2.connect(os.environ["DATABASE_URL"]) as conn, conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO findings (scan_id, rule_id, rule_name, severity, category, resource_id,
+                                     resource_name, resource_type, playbook, detected_at, finding_key)
+               SELECT %s, 'AZ-NET-001', 'hidden-name', 'HIGH', 'Network', 'private-' || id,
+                      'hidden-resource', 'network', '', CURRENT_TIMESTAMP, 'unique-' || id
+               FROM generate_series(1, 1001) AS id""",
+            (scan,),
+        )
+        cur.execute("UPDATE scans SET total_findings = 1002 WHERE scan_id = %s", (scan,))
+    client = scoped_app.test_client()
+    plan = {"client": "Sample", "targets": [{"account": "azure:" + account, "name": "Azure production"}]}
+    response = client.post("/api/scans/report", json=plan, headers=bearer(accounts=["azure:" + account]))
+    assert response.status_code == 200
+    result = response.get_json()
+    assert result["summary"]["findings"] == 1002 and result["status"] == "incomplete"
+    assert result["priorities"][0]["findings"] == 1001 and result["priorities"][0]["rule_id"] == "NET-001"
+    assert all(
+        value not in response.text for value in (two_accounts.b, account, "hidden-", "private-", "a-new", "b-new")
+    )

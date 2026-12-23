@@ -1769,6 +1769,40 @@ class DatabaseManager:
             self.rollback(conn)
             raise
 
+    def get_report_evidence(self, accounts: List[str]) -> List[Dict[str, Any]]:
+        """Latest usable evidence per approved account, including a warning for a newer attempt.
+
+        Aggregate inside the database so a report cannot silently hit the
+        findings page limit. Raw resource identifiers and descriptions stay here.
+        """
+        with self._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                """
+                WITH selected AS (
+                    SELECT DISTINCT ON (provider, lower(subscription_id))
+                        provider, subscription_id, scan_id, started_at, completed_at, status, total_findings,
+                        compliance_mapping_snapshot::jsonb -> '_scan_rule_outcomes' -> 'coverage' AS coverage,
+                        first_value(status) OVER (
+                            PARTITION BY provider, lower(subscription_id) ORDER BY started_at DESC, scan_id DESC
+                        ) AS latest_status
+                    FROM scans
+                    WHERE (provider || ':' || lower(subscription_id)) = ANY(%s)
+                    ORDER BY provider, lower(subscription_id), (status IN ('completed', 'incomplete')) DESC,
+                             started_at DESC, scan_id DESC
+                )
+                SELECT selected.*, (
+                    SELECT coalesce(jsonb_agg(to_jsonb(totals)), '[]'::jsonb) FROM (
+                        SELECT rule_id, severity, count(*) AS count
+                        FROM findings WHERE scan_id = selected.scan_id
+                        GROUP BY rule_id, severity
+                    ) totals
+                ) AS counts
+                FROM selected
+                """,
+                (accounts,),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
     def get_account_status(self, accounts: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """Return each account's newest scan of any status, and when one last completed."""
         predicate, scope = account_predicate(accounts)

@@ -52,7 +52,7 @@ _KNOWN_ROLES = KNOWN_ROLES
 _WRITE_ROLES = WRITE_ROLES
 
 # POST paths that read-only roles (viewer) may also call
-_READ_ACCESSIBLE_POSTS = frozenset({"/api/agent/query"})
+_READ_ACCESSIBLE_POSTS = frozenset({"/api/agent/query", "/api/scans/report"})
 # Writes that only ever touch the caller's own preferences and chat history.
 _OWN_DATA_PATH = "/api/console-preferences"
 _OWN_DATA_PREFIX = "/api/console/conversations/"

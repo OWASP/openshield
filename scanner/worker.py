@@ -27,6 +27,7 @@ from api.observability import (
     init_sentry,
 )
 from openshield.accounts import AZURE, account_ref, inventory_mode
+from openshield.report import add_azure_coverage, coverage_summary
 from scanner import attack_test, automation, investigation_worker
 from scanner.hosted_cloud import ScanUnavailable, cloud_engine
 from scanner.engine import ScanEngine
@@ -220,6 +221,11 @@ def run_worker():
                 else:
                     engine = cloud_engine(provider, subscription_id)
                 result = engine.run_scan(scan_id)
+                if provider == AZURE and "snapshot_status" in result:
+                    evidence = result.copy()
+                    add_azure_coverage(evidence, engine.snapshot)
+                    result["coverage_summary"] = coverage_summary(evidence)
+                    del evidence
                 if scan.get("attack_authorized_by"):
                     # The allowlist may have changed since the request.
                     if account_ref(provider, subscription_id) not in (deployment_accounts() or ()):

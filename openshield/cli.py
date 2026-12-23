@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import sys
-from collections import Counter
 from collections.abc import Iterator
 from importlib.metadata import PackageNotFoundError, version
 
@@ -96,35 +95,13 @@ def _azure_scan(args: argparse.Namespace) -> dict:
     if not args.provider:
         return result
 
-    scope = f"/subscriptions/{args.subscription_id}"
-    snapshot = getattr(engine, "snapshot", None)
-    counts = Counter(e["status"] for e in result.get("evaluations", []))
-    gaps = []
-    if result.get("snapshot_status") != "COMPLETE":
-        gaps.append({"scope": scope, "reason_code": "INVENTORY_UNAVAILABLE", "resource_type": "Azure Resource Graph"})
-    if counts["ERROR"]:
-        gaps.append({"scope": scope, "reason_code": "EVALUATION_ERRORS"})
-    result.update(
-        provider="azure",
-        scope=scope,
-        inventory=[{"resource_type": r.resource_type, "resource_id": r.resource_id} for r in snapshot.resources]
-        if snapshot
-        else [],
-        coverage={
-            "control_ids": sorted(
-                {e["rule_id"] for e in result.get("evaluations", []) if "rule_id" in e} | set(result["failed_rule_ids"])
-            ),
-            "evaluations": dict(counts),
-            "gaps": gaps,
-            "unsupported": {},
-            "limitations": [
-                "Resource Graph inventory and Azure rules have different coverage. Legacy rules report UNKNOWN."
-            ],
-        },
-    )
+    from openshield.report import add_azure_coverage
+
+    add_azure_coverage(result, getattr(engine, "snapshot", None))
+    counts, gaps = result["coverage"]["evaluations"], result["coverage"]["gaps"]
     if gaps or result["failed_rule_ids"]:
         result["status"] = "incomplete"
-    if result["status"] != "completed" or counts["UNKNOWN"]:
+    if result["status"] != "completed" or counts.get("UNKNOWN"):
         result["score"] = None
     return result
 
