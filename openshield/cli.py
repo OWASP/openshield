@@ -4,7 +4,6 @@ import argparse
 import json
 import logging
 import os
-import re
 import sys
 from collections import Counter
 from collections.abc import Iterator
@@ -23,6 +22,8 @@ from scanner.cloud import (
     InvalidConfiguration,
     ScopeUnavailable,
     identifier,
+    snapshot_days,
+    valid_owner_tags,
 )
 
 PROVIDERS = ("azure", "aws", "contabo", "gcp")
@@ -297,16 +298,15 @@ def main(argv: list[str] | None = None) -> int:
             return _failure(args, "invalid_configuration", "Provide a twelve-digit AWS account ID.")
         if args.customer_id is not None and not CONTABO_CUSTOMER.fullmatch(args.customer_id):
             return _failure(args, "invalid_configuration", "Provide a valid Contabo customer ID.")
-        if any(
-            tag.strip() != tag or not tag or not tag.isprintable() or len(tag) > 128 for tag in args.owner_tag or []
-        ):
+        if not valid_owner_tags(args.owner_tag):
             return _failure(args, "invalid_configuration", "Provide an explicit ownership tag name.")
         for option in ("max_snapshot_age_days", "min_snapshot_valid_days"):
             days = getattr(args, option)
             if days is not None:
-                if not re.fullmatch(r"[1-9][0-9]{0,5}", days):
+                try:
+                    setattr(args, option, snapshot_days(days))
+                except InvalidConfiguration:
                     return _failure(args, "invalid_configuration", "Use a positive whole number of days.")
-                setattr(args, option, int(days))
         if args.project_id is not None:
             from scanner.gcp_client import PROJECT_ID
 

@@ -21,7 +21,7 @@ from api.validation import (
     require_json_object,
     uuid_string,
 )
-from openshield.accounts import AZURE, SCANNED, account_ref, parse_account_ref
+from openshield.accounts import AZURE, account_ref, can_scan, inventory_mode, parse_account_ref
 
 scans_bp = Blueprint("scans", __name__)
 logger = logging.getLogger(__name__)
@@ -130,7 +130,7 @@ def get_scan_status(scan_id):
 
 @scans_bp.post("/api/scans/trigger")
 def trigger_scan():
-    """Trigger an asynchronous scan of one Azure, AWS or Google Cloud account.
+    """Trigger an asynchronous scan of one authorized native account.
 
     Accepts an optional JSON body with ``subscription_id``, or ``account`` as
     ``<provider>:<account id>``. Falls back to the
@@ -152,12 +152,14 @@ def trigger_scan():
             logger.warning("Scan trigger rejected: subscription %s is not on the authorized allowlist", subscription_id)
             return jsonify({"error": "Subscription is not authorized for this deployment"}), 403
 
-        if provider not in SCANNED:
+        if not can_scan(provider, subscription_id):
             return jsonify({"error": "An outside collector scans this provider"}), 400
 
         attack = body.get("attack_test", False)
         if type(attack) is not bool:
             raise ValidationError("attack_test must be true or false")
+        if attack and inventory_mode(provider):
+            return jsonify({"error": "Inventory scans are read-only."}), 400
         if attack and (g.user.get("role") != "admin" or not g.user.get("sub")):
             return jsonify({"error": "Only an admin can request an attack test"}), 403
         # Without an explicit list, any account ID would count as authorized.

@@ -35,6 +35,16 @@ class ScopeUnavailable(Exception):
     """The selected account or project could not be verified."""
 
 
+def valid_owner_tags(tags: list[str] | None) -> bool:
+    return all(tag.strip() == tag and tag and tag.isprintable() and len(tag) <= 128 for tag in tags or ())
+
+
+def snapshot_days(value: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", value):
+        raise InvalidConfiguration
+    return int(value)
+
+
 class Unavailable(Enum):
     MISSING = auto()
     ERROR = auto()

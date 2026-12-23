@@ -15,7 +15,7 @@ import psycopg2.extras
 import psycopg2.pool
 from psycopg2 import extensions
 
-from openshield.accounts import AZURE, SCANNED
+from openshield.accounts import AZURE, SCANNED, contabo_customer
 from openshield.severity import (
     CONTRACT_VERSION,
     normalize_severity,
@@ -48,6 +48,10 @@ def account_predicate(accounts: Optional[List[str]], scan: str = "") -> tuple[st
 
 
 _FAILED_CHECKS = "compliance_mapping_snapshot::jsonb -> '_scan_rule_outcomes' -> 'failed_rule_ids'"
+_WITHHELD = (
+    "(status = 'incomplete' OR compliance_mapping_snapshot::jsonb "
+    "#>> '{_scan_rule_outcomes,coverage,score_withheld}' = 'true')"
+)
 
 
 class LostLease(RuntimeError):
@@ -402,6 +406,11 @@ class DatabaseManager:
         # and stamp a JSON null over the previous attempt's outcomes.
         failed_rule_ids = scan_result.get("failed_rule_ids") or []
         mapping_snapshot_dict["_scan_rule_outcomes"] = {"failed_rule_ids": sorted(set(failed_rule_ids))}
+        coverage = scan_result.get("coverage_summary")
+        incomplete = scan_result.get("status") == "incomplete"
+        if coverage is not None:
+            mapping_snapshot_dict["_scan_rule_outcomes"]["coverage"] = coverage
+        withheld = incomplete or (coverage and coverage["score_withheld"])
         mapping_snapshot = json.dumps(mapping_snapshot_dict)
         try:
             with conn.cursor() as cur:
@@ -428,11 +437,11 @@ class DatabaseManager:
                         total_findings = %s,
                         score = %s,
                         cve_enrichment_status = %s,
-                        status = 'completed',
                         error_message = NULL,
                         severity_contract_version = %s,
                         rule_outcomes_json = COALESCE(rule_outcomes_json, %s::jsonb),
                         attack_report = %s::jsonb,
+                        status = %s,
                         lease_owner = NULL,
                         lease_expires_at = NULL,
                         -- The mapping-pack provenance captured by a scan_id's
@@ -463,11 +472,12 @@ class DatabaseManager:
                     (
                         completed_at,
                         len(findings),
-                        score_findings(findings),
+                        None if withheld else score_findings(findings),
                         scan_result.get("cve_enrichment_status", "PENDING"),
                         CONTRACT_VERSION,
                         rule_outcomes_json,
                         json.dumps(scan_result["attack_report"]) if scan_result.get("attack_report") else None,
+                        "incomplete" if incomplete else "completed",
                         mapping_snapshot,
                         mapping_snapshot,
                         scan_result["scan_id"],
@@ -1484,7 +1494,9 @@ class DatabaseManager:
                     WHERE scan_id = (
                         SELECT scan_id
                         FROM scans
-                        WHERE status = 'pending' AND provider = ANY(%s)
+                        WHERE status = 'pending' AND (
+                            provider = ANY(%s) OR (provider = 'contabo' AND LOWER(subscription_id) = LOWER(%s))
+                        )
                           AND (%s IS NULL OR scan_id = %s::uuid)
                         ORDER BY started_at ASC
                         FOR UPDATE SKIP LOCKED
@@ -1492,7 +1504,7 @@ class DatabaseManager:
                     )
                     RETURNING *
                     """,
-                    (lease_owner, lease_seconds, list(SCANNED), scan_id, scan_id),
+                    (lease_owner, lease_seconds, list(SCANNED), contabo_customer(), scan_id, scan_id),
                 )
                 row = cur.fetchone()
             conn.commit()
@@ -1913,14 +1925,15 @@ class DatabaseManager:
             if subscription_id:
                 cur.execute(
                     f"SELECT scan_id, {_FAILED_CHECKS} FROM scans "  # nosec B608
-                    "WHERE status = 'completed' AND subscription_id = %s "
+                    "WHERE status = 'completed' AND provider = 'azure' AND subscription_id = %s "
                     "ORDER BY started_at DESC LIMIT 1",
                     (subscription_id,),
                 )
             else:
                 predicate, scope = account_predicate(accounts)
                 cur.execute(
-                    f"SELECT scan_id, {_FAILED_CHECKS} FROM scans WHERE status = 'completed'{predicate} "  # nosec B608
+                    f"SELECT scan_id, {_FAILED_CHECKS}, {_WITHHELD} FROM scans "  # nosec B608
+                    f"WHERE status IN ('completed', 'incomplete'){predicate} "
                     "ORDER BY started_at DESC LIMIT 1",
                     scope,
                 )
@@ -1936,6 +1949,13 @@ class DatabaseManager:
 
             scan_id = latest_scan[0]
             failed = latest_scan[1] if len(latest_scan) > 1 else None
+            if len(latest_scan) > 2 and latest_scan[2]:
+                return {
+                    "status": "INCOMPLETE",
+                    "score": None,
+                    "max_score": 100,
+                    "message": "Review the coverage gaps or inventory-only resources in the latest scan.",
+                }
             if failed:
                 # A check that did not run cannot count as passed.
                 return {
@@ -1974,7 +1994,7 @@ class DatabaseManager:
             if subscription_id:
                 cur.execute(
                     "SELECT scan_id FROM scans "
-                    "WHERE status = 'completed' AND subscription_id = %s "
+                    "WHERE status = 'completed' AND provider = 'azure' AND subscription_id = %s "
                     "ORDER BY started_at DESC LIMIT 1",
                     (subscription_id,),
                 )
@@ -2083,7 +2103,8 @@ class DatabaseManager:
             if subscription_id:
                 cur.execute(
                     "SELECT scan_id, compliance_mapping_snapshot FROM scans "
-                    "WHERE status = 'completed' AND subscription_id = %s ORDER BY started_at DESC LIMIT 1",
+                    "WHERE status = 'completed' AND provider = 'azure' AND subscription_id = %s "
+                    "ORDER BY started_at DESC LIMIT 1",
                     (subscription_id,),
                 )
             else:

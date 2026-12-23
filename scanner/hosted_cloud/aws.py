@@ -60,6 +60,16 @@ class AwsClient:
     def ready(self) -> bool:
         return self._session is not None
 
+    def inventory_client(self):
+        """Share the verified role session with the standalone inventory reader."""
+        from scanner.aws_client import AWS
+
+        self.connect()
+        reader = AWS(self._session, self._config)
+        if reader.account != self.account_id:
+            raise ScanUnavailable("The AWS account changed while preparing the inventory.")
+        return reader
+
     def client(self, service: str, region: str = "") -> Any:
         region = region or self._session.region_name or "us-east-1"
         key = (service, region)

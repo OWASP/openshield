@@ -5,15 +5,17 @@ comparison uses ``<provider>:<account id>``. A bare ID means Azure, which keeps
 existing subscription IDs valid wherever a reference is accepted.
 
 Any provider name is valid, because results can come from an outside collector.
-OpenShield itself scans only the providers in ``SCANNED``.
+Native Contabo scanning additionally requires a pinned, authorized customer.
 """
 
+import os
 import re
 import uuid
 
 AZURE = "azure"
 AWS = "aws"
 GCP = "gcp"
+CONTABO = "contabo"
 SCANNED = (AZURE, AWS, GCP)
 PROVIDER_PATTERN = r"[a-z][a-z0-9-]{1,31}"
 
@@ -25,7 +27,33 @@ _ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
 def provider_label(provider: str) -> str:
-    return {AZURE: "Azure", AWS: "AWS", GCP: "Google Cloud"}.get(provider, provider)
+    return {AZURE: "Azure", AWS: "AWS", GCP: "Google Cloud", CONTABO: "Contabo"}.get(provider, provider)
+
+
+def contabo_customer() -> str | None:
+    """Pin one native customer to the worker's identity. Other accounts remain import-only."""
+    customer = os.environ.get("OPENSHIELD_CONTABO_CUSTOMER_ID", "").strip()
+    approved = {ref.strip().lower() for ref in os.environ.get("OPENSHIELD_AUTHORIZED_ACCOUNTS", "").split(",")}
+    if (
+        re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,63}", customer)
+        and customer.lower() != "current"
+        and account_ref(CONTABO, customer) in approved
+    ):
+        return customer
+    return None
+
+
+def can_scan(provider: str, account_id: str) -> bool:
+    if provider == CONTABO:
+        customer = contabo_customer()
+        return bool(customer and customer.lower() == account_id.lower())
+    return provider in SCANNED
+
+
+def inventory_mode(provider: str) -> bool:
+    """Use the standalone read-only controls without changing existing installations."""
+    selected = os.environ.get("OPENSHIELD_INVENTORY_PROVIDERS", "").lower().split(",")
+    return provider == CONTABO or (provider in (AWS, GCP) and provider in {name.strip() for name in selected})
 
 
 def account_ref(provider: str, account_id: str) -> str:

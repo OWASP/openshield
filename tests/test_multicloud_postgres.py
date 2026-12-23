@@ -154,3 +154,152 @@ def test_results_of_any_cloud_are_stored_and_listed(scoped_app, two_accounts):
 def test_an_unknown_provider_has_no_scanner():
     with pytest.raises(ScanUnavailable):
         hosted_cloud.cloud_engine("oracle", "x")
+
+
+@pytest.fixture()
+def native_contabo(scoped_app, two_accounts, monkeypatch):
+    from scanner import contabo_client
+    from tests.test_provider_contabo import Session
+
+    session = Session()
+    del session.data["object-storages"]
+    customer = "customer-" + uuid.uuid4().hex[:10]
+    for pages in session.data.values():
+        for page in pages:
+            for item in page["data"]:
+                item["customerId"] = customer
+    reference = "contabo:" + customer
+    monkeypatch.setenv("OPENSHIELD_CONTABO_CUSTOMER_ID", customer)
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", reference + ",contabo:import-only")
+    monkeypatch.setattr(contabo_client, "connect", lambda: contabo_client.Contabo(session, {}))
+    two_accounts.scans[customer] = []
+    return scoped_app.test_client(), reference, bearer(accounts=[reference]), session, two_accounts.scans[customer]
+
+
+def test_pinned_contabo_scope_and_incomplete_scan_preserve_last_snapshot(native_contabo, monkeypatch):
+    client, ref, headers, session, scans = native_contabo
+    trigger = "/api/scans/trigger"
+
+    def run():
+        response = client.post(trigger, json={"account": ref}, headers=headers)
+        assert response.status_code == 202
+        scan_id = response.get_json()["scan_id"]
+        scans.append(scan_id)
+        run_worker_once(monkeypatch, hosted_cloud.cloud_engine)
+        return client.get(f"/api/scans/{scan_id}", headers=headers).get_json()
+
+    def get(path):
+        return client.get(path, headers=headers).get_json()
+
+    other = bearer(accounts=["contabo:import-only"])
+    assert client.post(trigger, json={"account": ref}, headers=other).status_code == 403
+    assert client.post(trigger, json={"account": "contabo:import-only"}, headers=other).status_code == 400
+    assert client.post(trigger, json={"account": ref, "attack_test": True}, headers=headers).status_code == 400
+    account = get("/api/accounts")["accounts"][0]
+    assert account["capabilities"] == ["scan", "findings"] and account["inventory_mode"]
+    monkeypatch.setenv("OPENSHIELD_CONTABO_OWNER_TAGS", "team-private")
+    monkeypatch.setenv("OPENSHIELD_MAX_SNAPSHOT_AGE_DAYS", "7")
+    monkeypatch.setenv("OPENSHIELD_MIN_SNAPSHOT_VALID_DAYS", "2")
+    complete = run()
+    assert complete["status"] == "completed", complete["error_message"]
+    summary = complete["compliance_mapping_snapshot"]["_scan_rule_outcomes"]["coverage"]
+    assert summary["controls_selected"] == 18 and summary["servers"]["discovered"] == 2
+    assert "private" not in str(summary) and ref.split(":")[1] not in str(summary)
+    assert get("/api/score?account=" + ref)["status"] == "OK"
+    findings = get("/api/findings?account=" + ref)["findings"]
+    assert all(hit["provider"] == "contabo" and hit["scan_id"] == scans[0] for hit in findings)
+    assert len(get("/api/findings?category=Governance")["findings"]) == 2
+    assert "team-private" not in str(findings)
+    assert client.get("/api/scans/" + scans[0], headers=other).status_code == 404
+
+    session.data["firewalls"] = [403]
+    partial = run()
+    assert partial["status"] == "incomplete" and partial["score"] is None
+    outcome = partial["compliance_mapping_snapshot"]["_scan_rule_outcomes"]
+    assert outcome["coverage"]["gaps"] and outcome["failed_rule_ids"]
+    assert get("/api/score?account=" + ref)["status"] == "INCOMPLETE"
+    assert {hit["scan_id"] for hit in get("/api/findings")["findings"]} == {scans[0]}
+    assert {hit["scan_id"] for hit in get("/api/findings?scan_id=" + scans[1])["findings"]} == {scans[1]}
+    db = DatabaseManager(os.environ["DATABASE_URL"])
+    assert any(row["status"] == "ERROR" for row in db.get_rule_evaluations(scans[1]))
+    db.close()
+
+
+def test_worker_rejects_wrong_customer_without_cross_account_evidence(native_contabo, monkeypatch):
+    client, ref, headers, session, scans = native_contabo
+    for pages in session.data.values():
+        for page in pages:
+            for entry in page["data"]:
+                entry["customerId"] = "another-private-customer"
+    scan_id = client.post("/api/scans/trigger", json={"account": ref}, headers=headers).get_json()["scan_id"]
+    scans.append(scan_id)
+    run_worker_once(monkeypatch, hosted_cloud.cloud_engine)
+    scan = client.get("/api/scans/" + scan_id, headers=headers).get_json()
+    assert scan["status"] == "failed" and "private" not in str(scan)
+    assert client.get("/api/findings?scan_id=" + scan_id, headers=headers).get_json()["findings"] == []
+
+
+def test_completed_cli_export_can_be_imported_once(native_contabo, tmp_path):
+    import json
+
+    from openshield.report import export_collection
+    from scanner.contabo_client import Contabo
+    from scanner.engine import ScanEngine
+
+    client, ref, headers, session, scans = native_contabo
+    path = tmp_path / "scan.json"
+    result = ScanEngine(inventory=Contabo(session, {}).inventory(ref.split(":")[1])).run_scan()
+    path.write_text(json.dumps(result))
+    document = export_collection(str(path), ref)
+    scans.append(document["scan_id"])
+    assert (
+        client.post("/api/collections", json=document, headers=bearer(accounts=["contabo:import-only"])).status_code
+        == 403
+    )
+    assert client.post("/api/collections", json=document, headers=headers).status_code == 201
+    assert client.post("/api/collections", json=document, headers=headers).get_json()["outcome"] == "existing"
+    findings = client.get("/api/findings?account=" + ref, headers=headers).get_json()["findings"]
+    assert len(findings) == len(document["findings"]) > 0
+    assert {f["scan_id"] for f in findings} == set(scans)
+
+
+@pytest.mark.parametrize("ref", ["aws:123456789012", "gcp:demo-project"])
+def test_opt_in_inventory_profiles_use_the_verified_hosted_session(scoped_app, two_accounts, monkeypatch, ref):
+    from scanner.hosted_cloud import aws, gcp
+    from tests.test_provider_aws import Estate
+    from tests.test_provider_gcp import Session
+
+    provider, account = ref.split(":")
+    client, headers = scoped_app.test_client(), bearer(accounts=[ref])
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", ref)
+    monkeypatch.setenv("OPENSHIELD_INVENTORY_PROVIDERS", "aws, gcp")
+    if provider == "aws":
+        monkeypatch.setenv("OPENSHIELD_AWS_REGIONS", "us-east-1")
+        monkeypatch.setenv("OPENSHIELD_AWS_OWNER_TAGS", "Company")
+        monkeypatch.delenv("OPENSHIELD_AWS_ROLE_NAME", raising=False)
+        session = Estate()
+        session.get_caller_identity = lambda: {"Account": account, "Arn": f"arn:aws:iam::{account}:user/scan"}
+        monkeypatch.setattr(aws.boto3.session, "Session", lambda: session)
+    else:
+        monkeypatch.setenv(gcp.CREDENTIALS_ENV, "synthetic")
+        monkeypatch.setattr(gcp, "session_from_key", lambda raw: Session())
+    assert client.get("/api/accounts", headers=headers).get_json()["accounts"][0]["inventory_mode"]
+    response = client.post("/api/scans/trigger", json={"account": ref}, headers=headers)
+    assert response.status_code == 202
+    scan_id = response.get_json()["scan_id"]
+    two_accounts.scans[account] = [scan_id]
+    run_worker_once(monkeypatch, hosted_cloud.cloud_engine)
+    scan = client.get(f"/api/scans/{scan_id}", headers=headers).get_json()
+    assert scan["status"] == "completed", scan["error_message"]
+    coverage = scan["compliance_mapping_snapshot"]["_scan_rule_outcomes"]["coverage"]
+    assert coverage["controls_with_decisions"] and coverage["directly_assessed"] > 0
+    hits = client.get("/api/findings?account=" + ref, headers=headers).get_json()["findings"]
+    assert "NET-001" in {hit["rule_id"] for hit in hits}
+    assert all(hit["provider"] == provider for hit in hits)
+    if provider == "aws":
+        assert "GOV-011" in {hit["rule_id"] for hit in hits}
+        assert coverage["inventory_only"] and scan["score"] is None
+        assert coverage["regions"] == ["us-east-1"] and coverage["excluded_regions"] == ["us-west-2"]
+        assert client.get("/api/score?account=" + ref, headers=headers).get_json()["status"] == "INCOMPLETE"
+    else:
+        assert coverage["read_time"] == "2025-11-01T00:00:00Z"
