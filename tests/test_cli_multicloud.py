@@ -167,7 +167,7 @@ def test_explicit_azure_inventory_and_legacy_invocation(monkeypatch, capsys) -> 
     assert engine.client.tenant_id == "tenant"
 
 
-@pytest.mark.parametrize("provider,expected_count", [("aws", 33), ("contabo", 18)])
+@pytest.mark.parametrize("provider,expected_count", [("aws", 37), ("contabo", 18)])
 def test_extra_cloud_policies_are_opt_in(providers, capsys, provider, expected_count):
     args = ["scan", "--provider", provider, "--format", "json"]
     assert cli.main(args) == 0

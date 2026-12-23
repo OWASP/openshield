@@ -137,6 +137,12 @@ class Client:
     def get_account_summary(self) -> dict:
         return {"SummaryMap": {"AccountMFAEnabled": 1, "AccountAccessKeysPresent": 0}}
 
+    def get_account_password_policy(self) -> dict:
+        return {"PasswordPolicy": {"MinimumPasswordLength": 14}}
+
+    def get_ebs_encryption_by_default(self) -> dict:
+        return {"EbsEncryptionByDefault": True}
+
     def describe_addresses(self) -> dict:
         return {"Addresses": []}
 
@@ -180,6 +186,9 @@ class Client:
                 yield {"Volumes": [{"VolumeId": "v2", "Encrypted": True, "State": "in-use"}]}
             elif operation == "describe_vpcs":
                 yield {"Vpcs": [{"VpcId": "vpc-a"}]}
+            elif operation == "describe_snapshots" and "RestorableByUserIds" in kwargs:
+                assert kwargs == {"OwnerIds": ["self"], "RestorableByUserIds": ["all"]}
+                yield {"Snapshots": []}
             elif operation == "describe_snapshots":
                 assert kwargs == {"OwnerIds": ["self"]}
                 yield {
@@ -211,6 +220,7 @@ class Client:
                 keys = {
                     **{op: key for op, key, _ in REGIONAL_LISTS.values()},
                     "list_attached_user_policies": "AttachedPolicies",
+                    "list_access_keys": "AccessKeyMetadata",
                     "list_keys": "Keys",
                     "list_roles": "Roles",
                     "list_domains": "Domains",
@@ -382,6 +392,9 @@ class Estate(Client):
             return super().get_paginator(operation)
 
         def paginate(**kwargs):
+            if operation == "describe_snapshots" and "RestorableByUserIds" in kwargs:
+                assert kwargs == {"OwnerIds": ["self"], "RestorableByUserIds": ["all"]}
+                return [{"Snapshots": []}]
             if operation == "list_resources":
                 assert kwargs["Filters"]["FilterString"] == "accountid:123456789012 region:us-east-1,global"
                 assert 1 <= kwargs["MaxResults"] < 1000
@@ -882,3 +895,122 @@ def test_shared_group_correlates_each_service_finding_to_both_servers_once():
         evidence = finding["metadata"]
         assert evidence["partial"] and len(evidence["related_server_ids"]) == 2
         assert evidence["unrestricted_ports"] == ([3306, 5432] if finding["rule_id"] == "NET-032" else [445])
+
+
+def test_inventory_reuses_hosted_password_key_and_snapshot_checks():
+    class Missing(Exception):
+        response = {"Error": {"Code": "NoSuchEntity"}}
+
+    class Unsafe(Estate):
+        def get_account_password_policy(self):
+            raise Missing
+
+        def get_account_summary(self):
+            return {"SummaryMap": {"AccountMFAEnabled": 0, "AccountAccessKeysPresent": 1}}
+
+        def get_ebs_encryption_by_default(self):
+            return {"EbsEncryptionByDefault": False}
+
+        def get_paginator(self, operation):
+            standard = super().get_paginator(operation)
+            if operation != "describe_snapshots":
+                return standard
+
+            def snapshots(**kwargs):
+                if "RestorableByUserIds" not in kwargs:
+                    return standard.paginate(**kwargs)
+                assert kwargs == {"OwnerIds": ["self"], "RestorableByUserIds": ["all"]}
+                return [{"Snapshots": [{"SnapshotId": "snap-v1", "OwnerId": "123456789012"}]}]
+
+            return SimpleNamespace(paginate=snapshots)
+
+    client = Unsafe()
+    client.overrides["list_access_keys"] = {
+        "AccessKeyMetadata": [
+            {"Status": "Active", "CreateDate": client.now - timedelta(days=91), "AccessKeyId": "PRIVATE-KEY-ID"}
+        ]
+    }
+    result = estate_report(client)
+    assert result["status"] == "completed" and "PRIVATE-KEY-ID" not in str(result)
+    hits = {finding["rule_id"]: finding for finding in result["findings"]}
+    assert {"IDN-032", "IDN-033", "STOR-017", "ENC-002"} <= hits.keys()
+    assert all(hits[rule]["severity"] == "CRITICAL" for rule in ("IDN-007", "IDN-029", "STOR-017"))
+    assert hits["STOR-017"]["metadata"]["related_server_ids"] == ["aws://123456789012/us-east-1/ec2/instance/i-1"]
+    assert sum(row["rule_id"] == "ENC-002" for row in result["evaluations"]) == 1
+    assert [row["status"] for row in result["evaluations"] if row["rule_id"] == "STOR-017"] == ["FAIL", "PASS"]
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_unavailable_configuration_does_not_suppress_independent_disk_evidence(malformed):
+    class Incomplete(Estate):
+        def get_account_password_policy(self):
+            if malformed:
+                return {"PasswordPolicy": {"MinimumPasswordLength": True}}
+            raise PermissionError("SENSITIVE-PROVIDER-DETAIL")
+
+        def get_ebs_encryption_by_default(self):
+            if malformed:
+                return {"EbsEncryptionByDefault": "false"}
+            raise PermissionError("SENSITIVE-PROVIDER-DETAIL")
+
+        def get_paginator(self, operation):
+            standard = super().get_paginator(operation)
+            if operation != "describe_snapshots":
+                return standard
+
+            def snapshots(**kwargs):
+                if "RestorableByUserIds" not in kwargs:
+                    return standard.paginate(**kwargs)
+                if malformed:
+                    return [{"Snapshots": [{"OwnerId": "other", "SnapshotId": "snap-v1"}]}]
+                raise PermissionError("SENSITIVE-PROVIDER-DETAIL")
+
+            return SimpleNamespace(paginate=snapshots)
+
+    client = Incomplete()
+    client.overrides["list_access_keys"] = (
+        {"AccessKeyMetadata": [{"Status": "Active", "CreateDate": "yesterday"}]}
+        if malformed
+        else PermissionError("SENSITIVE-PROVIDER-DETAIL")
+    )
+    result = estate_report(client)
+    assert (
+        result["status"] == "incomplete" and result["score"] is None and "SENSITIVE-PROVIDER-DETAIL" not in str(result)
+    )
+    assert set(result["failed_rule_ids"]) == {"IDN-032", "IDN-033", "STOR-017", "ENC-002"}
+    assert {row["status"] for row in result["evaluations"] if row["rule_id"] == "BAK-008"} == {"PASS"}
+    assert {row["status"] for row in result["evaluations"] if row["rule_id"] == "IDN-007"} == {"PASS"}
+
+
+@pytest.mark.parametrize("age,expected", [(90, "PASS"), (91, "FAIL"), (-1, "UNKNOWN")])
+def test_active_access_key_age_boundaries(age, expected):
+    from scanner.aws_client import oldest_active_key
+
+    client = Estate()
+    active = {"Status": "Active", "CreateDate": client.now - timedelta(days=age)}
+    client.overrides["list_access_keys"] = {"AccessKeyMetadata": [{"Status": "Inactive"}, active]}
+    assert [e["status"] for e in estate_report(client)["evaluations"] if e["rule_id"] == "IDN-033"] == [expected]
+    assert oldest_active_key([{"Status": "Expired"}, {"Status": "Inactive"}], client.now) is None
+    with pytest.raises(ValueError):
+        oldest_active_key([{"Status": "invalid"}], client.now)
+
+
+def test_encryption_defaults_apply_only_in_regions_with_volumes():
+    client = Estate()
+    client.overrides["describe_volumes"] = {"Volumes": []}
+    result = estate_report(client)
+    assert [e["status"] for e in result["evaluations"] if e["rule_id"] == "ENC-002"] == ["NOT_APPLICABLE"]
+    client.overrides["describe_volumes"] = PermissionError()
+    assert "ENC-002" in estate_report(client)["failed_rule_ids"]
+
+
+@pytest.mark.parametrize("protocol,low", [("-1", 0), ("tcp", 1), ("6", 0)])
+def test_all_tcp_is_critical_but_distinct_public_ports_do_not_imply_all_ports(protocol, low):
+    kind = "ec2/security-group"
+    inv = Inventory("aws", "test", {kind: READERS[kind]}, ())
+    inv.record("test", kind, "all", {"IpPermissions": [dict(OPEN, IpProtocol=protocol, FromPort=low, ToPort=65535)]})
+    inv.record("test", kind, "some", {"IpPermissions": [OPEN, dict(OPEN, FromPort=3389, ToPort=3389)]})
+    hits = ScanEngine(inventory=inv).run_scan()["findings"]
+    assert {f["severity"] for f in hits if f["resource_name"] == "all"} == {"CRITICAL"}
+    assert {f["severity"] for f in hits if f["resource_name"] == "some"} == {"HIGH"}
+    assert all(f["metadata"].get("all_tcp", False) == (f["resource_name"] == "all") for f in hits)

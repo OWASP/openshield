@@ -59,7 +59,7 @@ class Control:
             return RuleEvaluation(*args, Status.UNKNOWN, MISSING_PROPERTIES)
         try:
             if self.port or self.service_ports:
-                matches, partial = self._check_grants(rows(value))
+                matches, partial, all_tcp = self._check_grants(rows(value))
                 violation = bool(matches)
                 if partial and not violation:
                     return RuleEvaluation(*args, Status.UNKNOWN, MISSING_PROPERTIES)
@@ -71,6 +71,8 @@ class Control:
                     evidence["checked_ports"] = list(self.service_ports)
                 if partial:
                     evidence["partial"] = True
+                if all_tcp:
+                    evidence["all_tcp"] = True
             else:
                 fact = boolean(value)
                 violation = boolean(self.violates(fact))
@@ -93,10 +95,11 @@ class Control:
                     evidence[key] = resource.attributes[key]
         if not violation:
             return RuleEvaluation(*args, Status.PASS, evidence=evidence)
+        root = resource.resource_type == "iam/account" and self.field in ("mfa", "root_access_key")
         finding = {
             "rule_id": self.RULE_ID,
             "rule_name": self.title,
-            "severity": self.severity,
+            "severity": "CRITICAL" if root or evidence.get("all_tcp") else self.severity,
             "category": self.category,
             "resource_id": resource.resource_id,
             "resource_name": resource.resource_id.rsplit("/", 1)[-1],
@@ -109,16 +112,18 @@ class Control:
         }
         return RuleEvaluation(*args, Status.FAIL, evidence=evidence, finding=finding)
 
-    def _check_grants(self, grants: list) -> tuple[set[int], bool]:
+    def _check_grants(self, grants: list) -> tuple[set[int], bool, bool]:
         # Evaluate every entry independently, including malformed port ranges
         # and CIDRs detected only when the shared predicate runs.
         matched: set[int] = set()
         partial = False
+        all_tcp = False
         for grant in grants:
             if grant is Unavailable.MISSING:
                 partial = True
                 continue
             try:
+                all_tcp = all_tcp or grant.opens(None)
                 if self.port and boolean(self.violates([grant])):
                     matched.add(self.port)
                 for port in self.service_ports:
@@ -126,7 +131,7 @@ class Control:
                         matched.add(port)
             except (TypeError, ValueError, AttributeError):
                 partial = True
-        return matched, partial
+        return matched, partial, all_tcp
 
 
 def shared(module: ModuleType, field: str, title: str, remediation: str) -> Control:
@@ -270,6 +275,43 @@ CONTROLS = (
         "MEDIUM",
         "Backup",
         BACKUP,
+    ),
+    Control(
+        "IDN-032",
+        "password_length",
+        "Password policy missing or minimum length below 14 characters",
+        "Review interactive accounts and require at least 14 characters for password sign-in.",
+        "MEDIUM",
+        "Identity",
+        CREDENTIALS,
+    ),
+    Control(
+        "IDN-033",
+        "key_current",
+        "Active access key older than 90 days",
+        "Identify consumers, migrate to short-lived credentials or rotate the key and verify the cutover.",
+        "MEDIUM",
+        "Identity",
+        CREDENTIALS,
+    ),
+    Control(
+        "STOR-017",
+        "public_snapshot",
+        "Disk snapshot has a public sharing grant",
+        "Review snapshot sharing permissions, restrict access to approved accounts and assess possible disclosure.",
+        "CRITICAL",
+        "Storage",
+        ACCESS,
+        boolean,
+    ),
+    Control(
+        "ENC-002",
+        "encryption_default",
+        "Default disk encryption disabled in a region with volumes",
+        "Review key access before enabling default encryption. Review existing volumes separately.",
+        "MEDIUM",
+        "Storage",
+        ENCRYPTION,
     ),
     Control(
         "STOR-016",

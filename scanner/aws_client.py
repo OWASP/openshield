@@ -2,7 +2,8 @@
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
+from datetime import datetime, timezone
 from functools import partial
 from typing import Any
 
@@ -28,6 +29,10 @@ from scanner.cloud import (
     timestamp,
     unrestricted,
 )
+
+PASSWORD_MIN_LENGTH = 14
+KEY_MAX_DAYS = 90
+PUBLIC_SNAPSHOTS = {"OwnerIds": ["self"], "RestorableByUserIds": ["all"]}
 
 LIMITS = (
     "Current AWS account only. Use a profile for each additional account.",
@@ -112,6 +117,47 @@ def user_mfa(client: Any, user: str) -> bool | Unavailable:
     )
 
 
+def password_length(client: Any) -> int:
+    """An absent policy is different from an unreadable or malformed one."""
+    try:
+        length = client.get_account_password_policy()["PasswordPolicy"]["MinimumPasswordLength"]
+    except Exception as exc:
+        if getattr(exc, "response", {}).get("Error", {}).get("Code") == "NoSuchEntity":
+            return 0
+        raise
+    if type(length) is not int or not 1 <= length <= 128:
+        raise ValueError("Invalid password length")
+    return length
+
+
+def oldest_active_key(keys: Iterable[Row], now: datetime) -> int | None:
+    oldest = None
+    for key in keys:
+        if key["Status"] in ("Inactive", "Expired"):
+            continue
+        if key["Status"] != "Active":
+            raise ValueError("Unknown access key state")
+        age = (now - timestamp(key["CreateDate"])).days
+        if age < 0:
+            raise ValueError("Invalid access key timestamp")
+        oldest = max(oldest or 0, age)
+    return oldest
+
+
+def key_current(user: Row) -> bool | Unavailable:
+    days = oldest_active_key(user["keys"](), datetime.now(timezone.utc))
+    return Unavailable.NOT_APPLICABLE if days is None else days <= KEY_MAX_DAYS
+
+
+def public_snapshots(client: Any, account: str) -> set[str]:
+    public = set()
+    for entry in pages(client, "describe_snapshots", "Snapshots", **PUBLIC_SNAPSHOTS):
+        if entry["OwnerId"] != account:
+            raise ValueError("Unexpected snapshot owner")
+        public.add(identifier(entry["SnapshotId"]))
+    return public
+
+
 def logged_vpcs(client: Any) -> set[str]:
     return {
         identifier(log["ResourceId"])
@@ -194,6 +240,7 @@ class AWS:
                 user["UserId"],
                 {
                     "policies": policies,
+                    "keys": partial(pages, client, "list_access_keys", "AccessKeyMetadata", UserName=user["UserName"]),
                     "mfa": partial(user_mfa, client, user["UserName"]),
                 },
             )
@@ -254,10 +301,17 @@ class AWS:
             for address in rows(client.describe_addresses()["Addresses"]):
                 yield address["AllocationId"], address
         elif kind == "ec2/snapshot":
+            public = None
             for snap in pages(client, "describe_snapshots", "Snapshots", OwnerIds=["self"]):
                 if snap.get("OwnerId", self.account) != self.account:
                     raise ValueError("Unexpected snapshot owner")
-                yield snap["SnapshotId"], snap
+                if public is None:
+                    try:
+                        public = public_snapshots(client, self.account)
+                    except Exception:
+                        public = Unavailable.ERROR
+                name = identifier(snap["SnapshotId"])
+                yield name, {**snap, "public": public if public is Unavailable.ERROR else name in public}
         elif kind == "ec2/image":
             for image in pages(client, "describe_images", "Images", Owners=["self"]):
                 yield image["ImageId"], image
@@ -348,6 +402,8 @@ class AWS:
             inventory.collect(scope, kind, self._regional(region, kind), data.observe)
         inventory.collect(scope, "ssm/managed-instance", self._managed_nodes(region), data.observe)
         inventory.collect(scope, "ec2/volume", data.volumes(self, region, max_age), data.observe)
+        # Match the hosted scanner's applicability without listing volumes twice.
+        inventory.collect(scope, "ec2/ebs-default", data.ebs_defaults(self, region))
         for arn in data.clusters:
             inventory.collect(scope, "ecs/service", self._services(region, arn))
         for group, balancers in data.target_groups.items():
@@ -441,6 +497,9 @@ class AWS:
         if max_age:
             inventory.coverage["max_snapshot_age_days"] = max_age
         inventory.collect(self.scope, "iam/account", self._account_summary())
+        inventory.record(
+            self.scope, "iam/password-policy", "default", {"length": lambda: password_length(self.client("iam"))}
+        )
         inventory.collect(self.scope, "iam/user", self._users())
         inventory.collect(self.scope, "s3/bucket", self._buckets())
         for kind in ("iam/role", "route53/hostedzone", "route53domains/domain", "cloudfront/distribution"):
@@ -501,6 +560,7 @@ class RegionalEvidence:
         self.inventory = inventory
         self.scope = scope
         self.snapshots: dict[str, Snapshots] = defaultdict(Snapshots)
+        self.has_volumes = False
         self.disks: dict[str, set[str]] = defaultdict(set)
         self.disk_assets: dict[str, set[str]] = defaultdict(set)
         self.target_groups: dict[str, list[str]] = {}
@@ -590,6 +650,7 @@ class RegionalEvidence:
             elif item.get("NetworkInterfaceId"):
                 self.addresses[key] = identifier(item["NetworkInterfaceId"])
         elif kind == "ec2/volume":
+            self.has_volumes = True
             resource.describe(item, "State", "snapshot_count", "latest_snapshot_at")
             for attachment in rows(item.get("Attachments", [])):
                 if attachment.get("InstanceId") and attachment.get("State") == "attached":
@@ -640,6 +701,12 @@ class RegionalEvidence:
             else:
                 evidence = self.snapshots[key].evidence(self.inventory.observed_at, max_age)
             yield key, {**volume, **evidence}
+
+    def ebs_defaults(self, aws: AWS, region: str) -> Iterator[tuple[str, Row]]:
+        if self.has_volumes:
+            yield "default", aws.client("ec2", region).get_ebs_encryption_by_default()
+        elif (self.scope, "ec2/volume") not in self.inventory.empty:
+            raise ValueError("Volume applicability is unknown")
 
     def resolve(self) -> None:
         for subnet, servers in self.subnets.items():
@@ -842,12 +909,14 @@ def patch_compliant(node: Row) -> bool | Unavailable:
 
 
 READERS: Readers = {
+    "iam/password-policy": {"password_length": lambda policy: policy["length"]() >= PASSWORD_MIN_LENGTH},
     "iam/account": {
         "mfa": lambda s: account_flag(s, "AccountMFAEnabled"),
         "root_access_key": lambda s: account_flag(s, "AccountAccessKeysPresent"),
     },
     "iam/role": {"public_binding": lambda r: public_grant(r["AssumeRolePolicyDocument"]["Statement"], trust=True)},
     "iam/user": {
+        "key_current": key_current,
         "mfa": lambda user: user["mfa"](),
         "direct_admin": lambda u: any(
             p["PolicyArn"].endswith(":iam::aws:policy/AdministratorAccess") for p in u["policies"]()
@@ -870,7 +939,11 @@ READERS: Readers = {
         "unattached_volume": volume_idle,
     },
     "backup/backup-vault": {"vault_lock": lambda vault: vault["Locked"]},
-    "ec2/snapshot": {"encrypted": lambda snapshot: snapshot["Encrypted"]},
+    "ec2/ebs-default": {"encryption_default": lambda region: region["EbsEncryptionByDefault"]},
+    "ec2/snapshot": {
+        "encrypted": lambda snapshot: snapshot["Encrypted"],
+        "public_snapshot": lambda snapshot: snapshot["public"],
+    },
     "ssm/managed-instance": {"patch_compliant": patch_compliant},
     "cloudfront/distribution": {"https_only": https_only},
     "route53domains/domain": {"domain_locked": lambda domain: domain["TransferLock"]},

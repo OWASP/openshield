@@ -495,6 +495,7 @@ def export_collection(path: str, account: str) -> Row:
                     control.field,
                     "port",
                     "unrestricted",
+                    "all_tcp",
                     "snapshot_count",
                     "max_snapshot_age_days",
                     "min_snapshot_valid_days",

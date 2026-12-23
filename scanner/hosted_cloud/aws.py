@@ -1,19 +1,19 @@
 """AWS checks. Every call is a read, covered by the AWS managed policy ``SecurityAudit``."""
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from scanner.aws_client import KEY_MAX_DAYS, PASSWORD_MIN_LENGTH, PUBLIC_SNAPSHOTS, oldest_active_key, password_length
 from scanner.hosted_cloud.base import ANYWHERE, Check, Hit, Rule, ScanUnavailable, Unread, exposed_ports
 
 ROLE_ENV = "OPENSHIELD_AWS_ROLE_NAME"
 EXTERNAL_ID_ENV = "OPENSHIELD_AWS_EXTERNAL_ID"
 REGIONS_ENV = "OPENSHIELD_AWS_REGIONS"
-KEY_MAX_AGE = timedelta(days=90)
 _CONFIG = Config(connect_timeout=10, read_timeout=30, retries={"mode": "standard", "max_attempts": 5})
 
 
@@ -158,9 +158,8 @@ def _account_summary(aws: AwsClient, _region: str) -> Iterator[Any]:
 
 
 def _password_policy(aws: AwsClient, _region: str) -> Iterator[Any]:
-    answer = unless(aws.client("iam").get_account_password_policy, "NoSuchEntity", {"PasswordPolicy": {}})
-    length = answer["PasswordPolicy"].get("MinimumPasswordLength", 0)
-    if length < 14:
+    length = password_length(aws.client("iam"))
+    if length < PASSWORD_MIN_LENGTH:
         yield Hit(
             PASSWORD_POLICY,
             aws.arn("iam", "", "password-policy"),
@@ -179,9 +178,9 @@ def _users(aws: AwsClient, _region: str) -> Iterator[Any]:
             if not iam.list_mfa_devices(UserName=name)["MFADevices"]:
                 yield Hit(USER_MFA, arn, name, "AWS::IAM::User")
         keys = aws.pages("iam", "list_access_keys", "AccessKeyMetadata", UserName=name)
-        ages = [(now - key["CreateDate"]).days for key in keys if key["Status"] == "Active"]
-        if ages and max(ages) > KEY_MAX_AGE.days:
-            yield Hit(OLD_KEYS, arn, name, "AWS::IAM::User", {"oldest_key_days": max(ages)})
+        oldest = oldest_active_key(keys, now)
+        if oldest is not None and oldest > KEY_MAX_DAYS:
+            yield Hit(OLD_KEYS, arn, name, "AWS::IAM::User", {"oldest_key_days": oldest})
 
 
 OUTSIDE_TRUST = Rule(
@@ -373,8 +372,7 @@ def _instances(aws: AwsClient, region: str) -> Iterator[Any]:
 
 
 def _snapshots(aws: AwsClient, region: str) -> Iterator[Any]:
-    query = {"OwnerIds": ["self"], "RestorableByUserIds": ["all"]}
-    for snapshot in aws.pages("ec2", "describe_snapshots", "Snapshots", region, **query):
+    for snapshot in aws.pages("ec2", "describe_snapshots", "Snapshots", region, **PUBLIC_SNAPSHOTS):
         name = snapshot["SnapshotId"]
         arn = f"arn:{aws.partition}:ec2:{region}::snapshot/{name}"
         yield Hit(PUBLIC_SNAPSHOT, arn, name, "AWS::EC2::Snapshot", {"region": region})

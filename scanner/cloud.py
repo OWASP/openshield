@@ -208,7 +208,8 @@ class Ingress:
     sources: list[str]
     ports: list[str]
 
-    def opens(self, port: int) -> bool:
+    def opens(self, port: int | None) -> bool:
+        """A None port asks whether one range covers every TCP service port."""
         protocol = identifier(self.protocol).lower()
         if protocol not in ("*", "all", "-1", "tcp", "6"):
             if protocol not in ("ah", "esp", "icmp", "icmpv6", "ipip", "sctp", "udp", "ipv6-icmp") and not (
@@ -229,7 +230,10 @@ class Ingress:
                 end = int(high) if separator else start
                 if not 0 <= start <= end <= 65535:
                     raise ValueError("Invalid port range")
-                if start <= port <= end:
+                if port is None:
+                    if start <= 1 and end == 65535:
+                        return True
+                elif start <= port <= end:
                     return True
         return False
 
