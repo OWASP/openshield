@@ -46,6 +46,7 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   current collector only returns pending, rejected and disconnected
   connections, so a subscription with only approved connections reports
   NOT_APPLICABLE rather than PASS.
+
 ### Fixed
 
 - `/api/compliance/<framework>` returned `500` for completed scans.

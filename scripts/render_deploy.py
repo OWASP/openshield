@@ -6,6 +6,7 @@ transient failures within the deployment's overall timeout budget.
 """
 
 import argparse
+import io
 import json
 import os
 import socket
@@ -15,6 +16,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import NoReturn
+
+import urllib3
 
 API_ROOT = "https://api.render.com/v1"
 LIVE_STATUS = "live"
@@ -69,12 +72,32 @@ def _open(request: urllib.request.Request) -> str:
     parsed = urllib.parse.urlsplit(request.full_url)
     if parsed.scheme != "https" or parsed.hostname != "api.render.com" or parsed.port not in (None, 443):
         _fail("refusing request to an untrusted Render API endpoint")
-    with (
-        urllib.request.urlopen(  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected  # noqa: E501
-            request, timeout=30
-        ) as response
-    ):
-        return response.read().decode("utf-8")
+    # The pool has a fixed host. Only the path is variable, and redirects are
+    # disabled so the bearer token cannot be forwarded to another host.
+    path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+    pool = urllib3.HTTPSConnectionPool("api.render.com", port=443, timeout=30)
+    try:
+        response = pool.request(
+            request.get_method(),
+            path,
+            body=request.data,
+            headers=dict(request.header_items()),
+            redirect=False,
+            retries=False,
+        )
+        if not 200 <= response.status < 300:
+            raise urllib.error.HTTPError(
+                request.full_url,
+                response.status,
+                response.reason,
+                response.headers,
+                io.BytesIO(response.data),
+            )
+        return response.data.decode("utf-8")
+    except urllib3.exceptions.HTTPError as exc:
+        raise urllib.error.URLError(exc) from exc
+    finally:
+        pool.close()
 
 
 def _request(

@@ -8,9 +8,9 @@ import ErrorState from '../components/shared/ErrorState';
 import usePageData from '../hooks/usePageData';
 import { formatDateTime } from '../utils/helpers';
 
-export default function Drift() {
+export default function Drift({ account }) {
   const [filters, setFilters] = useState({ type: 'All', severity: 'All' });
-  const loadDrift = useCallback(() => api.getDrift(), []);
+  const loadDrift = useCallback(() => api.getDrift({ account }), [account]);
   const { status, data, retry } = usePageData(loadDrift);
 
   if (status === 'loading') return <Loader rows={6} />;

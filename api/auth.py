@@ -27,6 +27,8 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, Mapping, Optional, 
 
 import jwt
 
+from openshield.accounts import AZURE, account_ref, parse_account_ref
+
 logger = logging.getLogger(__name__)
 
 SHARED_SECRET_MODE = "shared_secret"  # nosec B105 - mode name, not a credential
@@ -46,6 +48,7 @@ DEFAULT_OIDC_ROLE_MAP = {
 _ASYMMETRIC_ALGORITHMS = frozenset({"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"})
 _DEFAULT_LEEWAY_SECONDS = 60
 _JWKS_CACHE_SECONDS = 300
+_MAX_ACCOUNT_CLAIMS = 200
 
 
 class AuthConfigError(RuntimeError):
@@ -289,6 +292,25 @@ def _verified_scope_claim(claims: Dict[str, Any], key: str) -> Optional[str]:
     return value.strip()
 
 
-def _subscription_scope(claims: Dict[str, Any]) -> Dict[str, str]:
+def _subscription_scope(claims: Dict[str, Any]) -> Dict[str, Any]:
+    """Return the account scope of a verified token.
+
+    An empty ``accounts`` list is a real grant of nothing, so it stays distinct
+    from a missing claim. A malformed one rejects the token.
+    """
+    scope: Dict[str, Any] = {}
     subscription = _verified_scope_claim(claims, "subscription_id")
-    return {"subscription_id": subscription} if subscription else {}
+    listed = claims.get("accounts")
+    if subscription is None and listed is None:
+        return scope
+    if listed is not None and (not isinstance(listed, list) or len(listed) > _MAX_ACCOUNT_CLAIMS):
+        raise TokenRejected("Invalid token")
+    try:
+        accounts = {account_ref(*parse_account_ref(value)) for value in listed or []}
+    except ValueError as exc:
+        raise TokenRejected("Invalid token") from exc
+    if subscription:
+        scope["subscription_id"] = subscription
+        accounts.add(account_ref(AZURE, subscription))
+    scope["accounts"] = frozenset(accounts)
+    return scope

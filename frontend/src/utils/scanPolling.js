@@ -9,12 +9,14 @@ export async function pollScan({
   wait = delay,
   intervalMs = 4000,
   maxAttempts = 75,
+  onProgress,
 }) {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     await wait(intervalMs);
 
     try {
       const scan = await getScan(scanId, requestOptions);
+      if (scan) onProgress?.(scan);
       if (scan?.status === 'completed' || scan?.status === 'failed') return scan;
     } catch (err) {
       if (!TRANSIENT_ERROR_CODES.has(err?.code)) throw err;

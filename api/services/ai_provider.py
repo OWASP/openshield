@@ -23,7 +23,8 @@ PROVIDERS = ("anthropic", "groq", "gemini", "openai", "xai")
 
 # Providers that expose native tool-use. Azure OpenAI is the in-tenant default;
 # openai and anthropic let an operator bring their own GPT / Claude key.
-TOOL_PROVIDERS = ("azure_openai", "openai", "anthropic")
+# openai_compatible is a self-hosted server that speaks the same protocol.
+TOOL_PROVIDERS = ("azure_openai", "openai", "anthropic", "openai_compatible")
 
 DEFAULT_MODELS = {
     "anthropic": "claude-3-5-haiku-20241022",
@@ -64,7 +65,7 @@ def get_completion(provider: str, api_key: str, prompt: str, model: str = None) 
 
 def _anthropic(api_key: str, prompt: str, model: str) -> str:
     try:
-        resp = requests.post(
+        resp = _send(
             "https://api.anthropic.com/v1/messages",
             headers={
                 "x-api-key": api_key,
@@ -94,7 +95,7 @@ def _anthropic(api_key: str, prompt: str, model: str) -> str:
 def _openai_compatible(url: str, name: str, api_key: str, prompt: str, model: str) -> str:
     """Call any OpenAI chat-completions compatible endpoint (Groq, OpenAI, xAI)."""
     try:
-        resp = requests.post(
+        resp = _send(
             url,
             headers={
                 "Authorization": f"Bearer {api_key}",
@@ -124,7 +125,7 @@ def _openai_compatible(url: str, name: str, api_key: str, prompt: str, model: st
 
 def _gemini(api_key: str, prompt: str, model: str) -> str:
     try:
-        resp = requests.post(
+        resp = _send(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
             headers={"x-goog-api-key": api_key, "content-type": "application/json"},
             json={"contents": [{"parts": [{"text": prompt}]}]},
@@ -159,6 +160,10 @@ def get_tool_completion(
     azure_endpoint: str = None,
     azure_deployment: str = None,
     api_version: str = "2024-10-21",
+    base_url: str = None,
+    max_tokens: int = 1024,
+    temperature: float = None,
+    timeout: float = 30,
 ) -> dict:
     """Run one native tool-use turn and return a normalized result.
 
@@ -173,16 +178,24 @@ def get_tool_completion(
     provider = provider.lower().strip()
     if provider not in TOOL_PROVIDERS:
         raise ValueError(f"Unsupported tool-use provider '{provider}'. Choose from: {', '.join(TOOL_PROVIDERS)}")
-    # azure_openai supports Managed Identity (empty api_key); all other providers require a key.
-    if provider != "azure_openai" and (not api_key or not api_key.strip()):
+    # azure_openai supports Managed Identity and a self-hosted server may have no key.
+    if provider not in ("azure_openai", "openai_compatible") and (not api_key or not api_key.strip()):
         raise ValueError("api_key is required and cannot be empty")
 
+    options = {"max_tokens": max_tokens, "temperature": temperature, "timeout": timeout}
     with LLM_PROVIDER_LATENCY_SECONDS.labels(provider=provider).time():
         if provider == "azure_openai":
-            return _azure_openai_tools(api_key, system, messages, tools, azure_endpoint, azure_deployment, api_version)
+            return _azure_openai_tools(
+                api_key, system, messages, tools, azure_endpoint, azure_deployment, api_version, **options
+            )
         if provider == "openai":
-            return _openai_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["openai"])
-        return _anthropic_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["anthropic"])
+            return _openai_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["openai"], **options)
+        if provider == "openai_compatible":
+            if not base_url or not model:
+                raise ValueError("openai_compatible requires base_url and model")
+            url = f"{base_url.rstrip('/')}/chat/completions"
+            return _openai_tools(api_key, system, messages, tools, model, url=url, name="Self-hosted model", **options)
+        return _anthropic_tools(api_key, system, messages, tools, model or DEFAULT_MODELS["anthropic"], **options)
 
 
 def _normalize_openai_message(message: dict) -> dict:
@@ -201,14 +214,33 @@ def _normalize_openai_message(message: dict) -> dict:
     return {"type": "text", "text": message.get("content") or ""}
 
 
-def _openai_style_payload(system: str, messages: list, tools: list) -> dict:
-    payload = {"messages": [{"role": "system", "content": system}, *messages], "max_tokens": 1024}
+def _send(url: str, headers: dict, json: dict, timeout: float):
+    """POST without following redirects, which would hand the key and the evidence to another host."""
+    resp = requests.post(url, headers=headers, json=json, timeout=timeout, allow_redirects=False)
+    if 300 <= resp.status_code < 400:
+        raise RuntimeError("The model endpoint answered with a redirect")
+    return resp
+
+
+def _post(url: str, headers: dict, payload: dict, temperature, timeout: float):
+    """Send one request. Some models refuse a temperature, so try again without it."""
+    if temperature is not None:
+        resp = _send(url, headers, {**payload, "temperature": temperature}, timeout)
+        if resp.status_code != 400 or "temperature" not in resp.text:
+            return resp
+    return _send(url, headers, payload, timeout)
+
+
+def _openai_style_payload(system: str, messages: list, tools: list, max_tokens: int = 1024) -> dict:
+    payload = {"messages": [{"role": "system", "content": system}, *messages], "max_tokens": max_tokens}
     if tools:
         payload["tools"] = tools
     return payload
 
 
-def _azure_openai_tools(api_key, system, messages, tools, endpoint, deployment, api_version):
+def _azure_openai_tools(
+    api_key, system, messages, tools, endpoint, deployment, api_version, max_tokens=1024, temperature=None, timeout=30
+):
     if not endpoint or not deployment:
         raise ValueError("azure_openai requires azure_endpoint and azure_deployment")
     url = f"{endpoint.rstrip('/')}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
@@ -221,11 +253,12 @@ def _azure_openai_tools(api_key, system, messages, tools, endpoint, deployment, 
         token = DefaultAzureCredential().get_token("https://cognitiveservices.azure.com/.default").token
         auth_headers = {"Authorization": f"Bearer {token}"}
     try:
-        resp = requests.post(
+        resp = _post(
             url,
-            headers={**auth_headers, "content-type": "application/json"},
-            json=_openai_style_payload(system, messages, tools),
-            timeout=30,
+            {**auth_headers, "content-type": "application/json"},
+            _openai_style_payload(system, messages, tools, max_tokens),
+            temperature,
+            timeout,
         )
         if resp.status_code == 401:
             raise ValueError("Invalid Azure OpenAI api-key")
@@ -240,30 +273,46 @@ def _azure_openai_tools(api_key, system, messages, tools, endpoint, deployment, 
         raise RuntimeError(f"Azure OpenAI request failed: {exc}") from exc
 
 
-def _openai_tools(api_key, system, messages, tools, model):
-    payload = _openai_style_payload(system, messages, tools)
+def _openai_tools(
+    api_key,
+    system,
+    messages,
+    tools,
+    model,
+    *,
+    url="https://api.openai.com/v1/chat/completions",
+    name="OpenAI",
+    max_tokens=1024,
+    temperature=None,
+    timeout=30,
+):
+    payload = _openai_style_payload(system, messages, tools, max_tokens)
     payload["model"] = model
     try:
-        resp = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "content-type": "application/json"},
-            json=payload,
-            timeout=30,
+        resp = _post(
+            url,
+            {
+                **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
+                "content-type": "application/json",
+            },
+            payload,
+            temperature,
+            timeout,
         )
         if resp.status_code == 401:
-            raise ValueError("Invalid OpenAI API key")
+            raise ValueError(f"Invalid {name} API key")
         if resp.status_code == 429:
-            raise RuntimeError("OpenAI rate limit reached, try again later")
+            raise RuntimeError(f"{name} rate limit reached, try again later")
         resp.raise_for_status()
         return _normalize_openai_message(resp.json()["choices"][0]["message"])
     except (ValueError, RuntimeError):
         raise
     except requests.exceptions.RequestException as exc:
-        logger.error("OpenAI request failed: %s", exc)
-        raise RuntimeError(f"OpenAI request failed: {exc}") from exc
+        logger.error("%s request failed: %s", name, exc)
+        raise RuntimeError(f"{name} request failed: {exc}") from exc
 
 
-def _anthropic_tools(api_key, system, messages, tools, model):
+def _anthropic_tools(api_key, system, messages, tools, model, max_tokens=1024, temperature=None, timeout=30):
     anthropic_tools = [
         {
             "name": t["function"]["name"],
@@ -274,22 +323,23 @@ def _anthropic_tools(api_key, system, messages, tools, model):
     ]
     body = {
         "model": model,
-        "max_tokens": 1024,
+        "max_tokens": max_tokens,
         "system": system,
         "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
     }
     if anthropic_tools:
         body["tools"] = anthropic_tools
     try:
-        resp = requests.post(
+        resp = _post(
             "https://api.anthropic.com/v1/messages",
-            headers={
+            {
                 "x-api-key": api_key,
                 "anthropic-version": "2023-06-01",
                 "content-type": "application/json",
             },
-            json=body,
-            timeout=30,
+            body,
+            temperature,
+            timeout,
         )
         if resp.status_code == 401:
             raise ValueError("Invalid Anthropic API key")

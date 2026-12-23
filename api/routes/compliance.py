@@ -2,10 +2,11 @@
 
 import logging
 import os
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, g, jsonify
 
+from api.access import AccountForbidden, forbidden_account, requested_accounts
 from api.models.finding import DatabaseManager
-from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError, choice, uuid_string
+from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError, choice
 
 compliance_bp = Blueprint("compliance", __name__)
 logger = logging.getLogger(__name__)
@@ -45,17 +46,18 @@ def get_compliance(framework: str):
         # returns another subscription's latest scan/score. Falls back to
         # this deployment's configured default subscription, matching the
         # same AZURE_SUBSCRIPTION_ID fallback POST /api/scans uses.
-        subscription_id = request.args.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
-        if subscription_id:
-            subscription_id = uuid_string(subscription_id, "subscription_id")
+        accounts = requested_accounts(use_default=True)
 
         db = _get_db()
-        result = db.get_compliance_score(framework, subscription_id=subscription_id)
+        result = db.get_compliance_score(framework, accounts=accounts)
 
-        if "error" in result:
+        # A normal result also has "error": the number of controls in ERROR.
+        if isinstance(result.get("error"), str):
             return jsonify(result), 500
 
         return jsonify(result)
+    except AccountForbidden:
+        return forbidden_account()
     except ValidationError:
         return jsonify({"error": VALIDATION_ERROR_MESSAGE, "supported": list(SUPPORTED_FRAMEWORKS)}), 400
     except FileNotFoundError as exc:

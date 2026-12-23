@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from flask import Blueprint, g, jsonify, request
 
+from api.access import allowed_accounts
 from api.models.finding import DatabaseManager
 from api.rate_limit import rate_limit
 from api.services.ai_guard import (
@@ -136,19 +137,20 @@ def _resolve_evidence(body: dict, *, required: bool) -> _Evidence:
         scan_id = uuid_string(scan_id, "scan_id")
 
     try:
+        accounts = allowed_accounts()
         db = _get_db()
         if scan_id is not None:
-            scan = db.get_scan(scan_id)
+            scan = db.get_scan(scan_id, accounts=accounts)
             if not scan or scan.get("status") != "completed":
                 raise _EvidenceError(404, "Completed scan not found")
         else:
-            scan = db.get_latest_completed_scan()
+            scan = db.get_latest_completed_scan(accounts=accounts)
             if not scan:
                 if required:
                     raise _EvidenceError(404, "No completed scan is available")
                 return _Evidence("none")
         resolved_id = str(scan["scan_id"])
-        findings = db.get_findings({"scan_id": resolved_id})
+        findings = db.get_findings({"scan_id": resolved_id}, accounts=accounts)
     except (_EvidenceError, ValidationError):
         raise
     except Exception as exc:

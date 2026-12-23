@@ -87,6 +87,7 @@ def main() -> None:
                 print(f"Version check: expected {expected}, got {output}")
                 assert output == f"openshield {expected}", f"Unexpected CLI version: {output!r}"
             run(str(openshield), "scan", "--help", cwd=target)
+            run(str(openshield), "scopes", "--help", cwd=target)
             verification = """
 import importlib.resources as resources
 import importlib.util
@@ -161,8 +162,56 @@ with patch('scanner.engine.ScanEngine', AuthFailure):
     with contextlib.redirect_stdout(output):
         assert cli.main(args + ['--format', 'json']) == 2
     assert json.loads(output.getvalue())['status'] == 'authentication_failed'
+
+# Exercise installed dependencies, native evidence readers, the shared engine and
+# the playbook without calling a provider or consulting any local credentials.
+import boto3
+from google.auth.transport.requests import AuthorizedSession
+from scanner import aws_client, contabo_client, gcp_client
+from scanner.cloud import Inventory
+from scanner.rules._cloud_common import controls_for
+from playbooks.cli import fix_cloud
+
+assert AuthorizedSession
+session = boto3.Session(aws_access_key_id='example', aws_secret_access_key='example', region_name='us-east-1')
+assert session.client('s3').can_paginate('list_buckets')
+# Validate the SDK operation and the result/identifier fields used in regional discovery.
+for resource_type, (operation, collection, identifier) in aws_client.REGIONAL_LISTS.items():
+    service = resource_type.split('/')[0]
+    sdk = session.client('elbv2' if service == 'elasticloadbalancing' else service)
+    assert sdk.can_paginate(operation), resource_type
+    model = sdk.meta.service_model.operation_model(sdk.meta.method_to_api_mapping[operation])
+    assert identifier in model.output_shape.members[collection].member.members, resource_type
+for service, operation in (
+    ('resource-explorer-2', 'list_resources'), ('ssm', 'describe_instance_patch_states'),
+    ('route53domains', 'list_domains'), ('sqs', 'list_queues'), ('ecs', 'list_services'),
+):
+    assert session.client(service).can_paginate(operation), operation
+for provider, module, scope, kind, name, native, rule_id in (
+    ('aws', aws_client, 'aws://123456789012/us-east-1', 'ec2/volume', 'vol-123',
+     {'Encrypted': False, 'snapshots': True}, 'ENC-001'),
+    ('contabo', contabo_client, 'contabo://test', 'users', 'user',
+     {'enabled': True, 'totp': False, 'roles': []}, 'IDN-007'),
+    ('gcp', gcp_client, 'gcp://projects/demo-project', 'compute.googleapis.com/Instance', 'vm',
+     {'canIpForward': True}, 'NET-016'),
+):
+    assert controls_for(Inventory(provider, scope, module.READERS, module.LIMITS))
+    inventory = Inventory(provider, scope, {kind: module.READERS[kind]}, module.LIMITS)
+    inventory.record(scope, kind, name, native)
+    client = SimpleNamespace(inventory=lambda *args: inventory)
+    output = io.StringIO()
+    with patch.object(module, 'connect', return_value=client), contextlib.redirect_stdout(output):
+        assert cli.main(['scan', '--provider', provider, '--format', 'json']) == 0
+    report = json.loads(output.getvalue())
+    assert report['provider'] == provider and report['coverage']['evaluations']['FAIL'] == 1
+    finding, = report['findings']
+    assert finding['rule_id'] == rule_id
+    assert playbooks.joinpath(pathlib.Path(finding['playbook']).name).is_file()
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert fix_cloud.main([rule_id, finding['resource_id']]) == 0
+assert 'api' not in sys.modules
 """
-            run(str(python), "-c", verification, cwd=target)
+            run(str(python), "-I", "-c", verification, cwd=target)
             invalid = run(
                 str(openshield),
                 "scan",

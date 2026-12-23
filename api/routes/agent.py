@@ -5,13 +5,23 @@ import os
 
 from flask import Blueprint, g, jsonify, request
 
-from api.agent.agent import run_agent
+from api.agent.runtime import AgentUnavailable, ask
 from api.models.finding import DatabaseManager
-from api.rate_limit import rate_limit
-from api.routes.scans import _subscription_is_authorized
+from api.models.workspace import WorkspaceStore
+from api.rate_limit import _check_and_record, rate_limit
+from api.routes.scans import MissingSubscription, requested_account
+from api.access import is_allowed
+from api.services.model_pool import NoModel, server_model
+from api.services.workspace_schema import ITEM_ID
+from api.validation import ValidationError
+from openshield.accounts import account_ref
 
 agent_bp = Blueprint("agent", __name__)
 logger = logging.getLogger(__name__)
+
+
+# Below the browser's 90 second wait and the web server's 120 second limit.
+MAX_ANSWER_SECONDS = 80
 
 
 def _get_db() -> DatabaseManager:
@@ -29,7 +39,10 @@ def agent_query():
     Request body:
         question         (str, required) -- the user's question
         subscription_id  (str, optional) -- falls back to AZURE_SUBSCRIPTION_ID env var
+        account          (str, optional) -- "<provider>:<account id>", instead of subscription_id
         framework        (str, optional) -- compliance framework context
+        agent            (str, optional) -- a saved agent, "main" by default; its model, tools and limits apply
+        session          (str, optional) -- conversation the recorded activity belongs to
 
     Returns 200 with answer, tools_used, iterations, confidence on success.
     """
@@ -39,23 +52,14 @@ def agent_query():
     if not isinstance(question, str) or not question.strip():
         return jsonify({"error": "question is required"}), 400
 
-    # Azure OpenAI (in-tenant) is the default backend; an operator can bring
-    # their own key for openai or anthropic by setting AI_PROVIDER + AI_API_KEY.
-    provider = os.environ.get("AI_PROVIDER", "azure_openai")
-    api_key = os.environ.get("AI_API_KEY", "")
-    model = os.environ.get("AI_MODEL")  # None means provider uses its default
-    azure_endpoint = os.environ.get("AZURE_OPENAI_ENDPOINT")
-    azure_deployment = os.environ.get("AZURE_OPENAI_DEPLOYMENT")
+    agent_id = body.get("agent") or "main"
+    if not (isinstance(agent_id, str) and ITEM_ID.fullmatch(agent_id)):
+        return jsonify({"error": "agent is invalid"}), 400
+    session = body.get("session", "")
+    if not isinstance(session, str) or len(session) > 64:
+        return jsonify({"error": "session is invalid"}), 400
 
-    # azure_openai can authenticate via Managed Identity (empty api_key is valid);
-    # all other providers require an explicit key.
-    if not api_key and provider != "azure_openai":
-        return jsonify({"error": "AI provider not configured"}), 503
-    # azure_openai still needs endpoint+deployment even with Managed Identity.
-    if provider == "azure_openai" and not (azure_endpoint and azure_deployment):
-        return jsonify(
-            {"error": "AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_DEPLOYMENT are required for azure_openai"}
-        ), 503
+    fallback, problem = server_model()
 
     tenant_id = g.user.get("tenant") or ""
     if not tenant_id:
@@ -63,11 +67,14 @@ def agent_query():
 
     user_role = g.user.get("role", "viewer")
 
-    subscription_id = body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID", "")
-    if not subscription_id:
+    try:
+        cloud, subscription_id = requested_account(body)
+    except MissingSubscription:
         return jsonify({"error": "subscription_id is required"}), 400
+    except ValidationError:
+        return jsonify({"error": "Invalid account selection"}), 400
 
-    if not _subscription_is_authorized(subscription_id):
+    if not is_allowed(cloud, subscription_id):
         return jsonify({"error": "subscription_id is not authorized for this deployment"}), 403
 
     # Optional compliance-framework hint inserted into the agent prompt.
@@ -82,20 +89,26 @@ def agent_query():
 
     try:
         db = _get_db()
-        result = run_agent(
-            question=agent_question,
-            subscription_id=subscription_id,
+        result = ask(
+            WorkspaceStore(db),
+            db,
+            agent_question,
+            agent_id=agent_id,
+            account=account_ref(cloud, subscription_id),
             tenant_id=tenant_id,
-            db_conn=db,  # DatabaseManager: read tools use db.conn, scans use admit_scan
-            provider=provider,
-            api_key=api_key,
-            model=model,
-            azure_endpoint=azure_endpoint,
-            azure_deployment=azure_deployment,
-            user_role=user_role,
+            role=user_role,
+            actor=g.user["sub"],
+            session=session,
+            fallback=fallback,
+            admit=lambda profile, limit: _check_and_record(f"model:{profile}", limit, 60),
+            max_seconds=MAX_ANSWER_SECONDS,
         )
+    except NoModel:
+        return jsonify({"error": problem, "code": "model_not_configured"}), 503
+    except AgentUnavailable as refusal:
+        return jsonify({"error": "This agent is not available", "code": refusal.code}), 409
     except Exception:
-        logger.exception("Unexpected error in agent_query")
+        logger.error("Unexpected error in agent_query")
         return jsonify({"error": "internal server error"}), 500
 
     return jsonify(
