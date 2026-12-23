@@ -19,5 +19,10 @@ def scan(azure_client, subscription_id):
 
 def evaluate(azure_client, subscription_id):
     return evaluate_functions(
-        azure_client, globals(), subscription_id, "ftps_state", lambda v: str(v).lower() != "disabled"
+        azure_client,
+        globals(),
+        subscription_id,
+        "ftps_state",
+        lambda v: str(v).strip().lower() != "disabled",
+        recognized=lambda v: str(v).strip().lower() in {"allallowed", "ftpsonly", "disabled"},
     )

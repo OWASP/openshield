@@ -18,4 +18,11 @@ def scan(azure_client, subscription_id):
 
 
 def evaluate(azure_client, subscription_id):
-    return evaluate_functions(azure_client, globals(), subscription_id, "remote_debugging_enabled", lambda v: v is True)
+    return evaluate_functions(
+        azure_client,
+        globals(),
+        subscription_id,
+        "remote_debugging_enabled",
+        lambda v: v is True,
+        recognized=lambda v: isinstance(v, bool),
+    )

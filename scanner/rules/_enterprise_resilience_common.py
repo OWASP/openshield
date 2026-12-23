@@ -170,10 +170,13 @@ def evaluate_private(client: Any, module: Any, subscription_id: str, service: st
     posture = client.get_private_endpoint_posture()
     if posture is None:
         return [inventory_unavailable(rule_id, resource_type, subscription_id)]
-    items = [item for item in posture if item.get("service") == service]
-    if not items:
+    items = [item for item in posture if item.get("service") == service and not item.get("collection_failed")]
+    collection_failed = any(item.get("service") == service and item.get("collection_failed") for item in posture)
+    if not items and not collection_failed:
         return [no_resources_found(rule_id, resource_type, subscription_id)]
-    evaluations = []
+    # A failed collection for this service is ERROR, never NOT_APPLICABLE:
+    # records collected before the failure are still evaluated below.
+    evaluations = [inventory_unavailable(rule_id, resource_type, subscription_id)] if collection_failed else []
     for item in items:
         if not item.get("id"):
             evaluations.append(missing_resource_id(rule_id, resource_type, subscription_id))

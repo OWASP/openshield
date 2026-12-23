@@ -339,3 +339,56 @@ def test_function_config_unavailable_is_unknown_not_empty_inventory():
         ]
     # https_only comes from the app itself, so it is still judged.
     assert _statuses(az_func_001.evaluate(_client(getter, [listed]), SUB)) == [(EvaluationStatus.PASS, None)]
+
+
+@pytest.mark.parametrize(
+    ("rule", "field", "value"),
+    [
+        (az_func_001, "https_only", "false"),
+        (az_func_001, "https_only", 0),
+        (az_func_003, "ftps_state", "sometimes"),
+        (az_func_003, "ftps_state", ""),
+        (az_func_004, "remote_debugging_enabled", "true"),
+        (az_func_004, "remote_debugging_enabled", 1),
+        (az_func_005, "identity_type", "Banana"),
+        (az_func_005, "identity_type", ""),
+    ],
+)
+def test_function_malformed_value_is_unknown_not_a_verdict(rule, field, value):
+    getter = "get_function_app_security_posture"
+    evaluations = rule.evaluate(_client(getter, [_app(**{field: value})]), SUB)
+    assert _statuses(evaluations) == [(EvaluationStatus.UNKNOWN, MISSING_PROPERTIES)]
+    assert evaluations[0].finding is None
+    assert rule.scan(_client(getter, [_app(**{field: value})]), SUB) == []
+
+
+def test_function_recognized_enum_spellings_still_judged():
+    getter = "get_function_app_security_posture"
+    apps = [_app("a", ftps_state="AllAllowed"), _app("b", identity_type="SystemAssigned, UserAssigned")]
+    assert _statuses(az_func_003.evaluate(_client(getter, apps), SUB)) == [
+        (EvaluationStatus.FAIL, None),
+        (EvaluationStatus.PASS, None),
+    ]
+    assert _statuses(az_func_005.evaluate(_client(getter, apps), SUB)) == [
+        (EvaluationStatus.PASS, None),
+        (EvaluationStatus.PASS, None),
+    ]
+
+
+def test_private_collection_failure_is_error_other_service_still_evaluated():
+    getter = "get_private_endpoint_posture"
+    posture = [_record("storage", "good"), {"service": "sql", "collection_failed": True}]
+    assert _statuses(az_pe_002.evaluate(_client(getter, posture), SUB)) == [
+        (EvaluationStatus.ERROR, INVENTORY_UNAVAILABLE)
+    ]
+    assert _statuses(az_pe_001.evaluate(_client(getter, posture), SUB)) == [(EvaluationStatus.PASS, None)]
+    assert az_pe_002.scan(_client(getter, posture), SUB) == []
+
+
+def test_private_partial_collection_keeps_records_and_reports_error():
+    getter = "get_private_endpoint_posture"
+    posture = [_record("sql", "good"), {"service": "sql", "collection_failed": True}]
+    assert _statuses(az_pe_002.evaluate(_client(getter, posture), SUB)) == [
+        (EvaluationStatus.ERROR, INVENTORY_UNAVAILABLE),
+        (EvaluationStatus.PASS, None),
+    ]

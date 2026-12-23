@@ -19,5 +19,12 @@ def scan(azure_client, subscription_id):
 
 def evaluate(azure_client, subscription_id):
     return evaluate_functions(
-        azure_client, globals(), subscription_id, "identity_type", lambda v: str(v).lower() == "none"
+        azure_client,
+        globals(),
+        subscription_id,
+        "identity_type",
+        lambda v: str(v).strip().lower() == "none",
+        recognized=lambda v: (
+            str(v).replace(" ", "").lower() in {"none", "systemassigned", "userassigned", "systemassigned,userassigned"}
+        ),
     )

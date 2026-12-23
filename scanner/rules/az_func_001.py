@@ -18,4 +18,11 @@ def scan(azure_client, subscription_id):
 
 
 def evaluate(azure_client, subscription_id):
-    return evaluate_functions(azure_client, globals(), subscription_id, "https_only", lambda v: v is False)
+    return evaluate_functions(
+        azure_client,
+        globals(),
+        subscription_id,
+        "https_only",
+        lambda v: v is False,
+        recognized=lambda v: isinstance(v, bool),
+    )
