@@ -168,11 +168,7 @@ def trigger_scan():
                 {"error": "List this account in OPENSHIELD_AUTHORIZED_ACCOUNTS first", "code": "account_not_listed"}
             ), 409
 
-        # Besides attack_test, a trigger's only semantic input is subscription_id, and an
-        # Idempotency-Key is scoped to one subscription (see
-        # docs/api-reference.md). Two requests carrying the same key under the
-        # same subscription are therefore always the same logical request,
-        # which is why admission needs no separate request fingerprint.
+        # An Idempotency-Key belongs to one provider-qualified account.
         idempotency_key = request.headers.get("Idempotency-Key")
         if idempotency_key is not None:
             idempotency_key = idempotency_key.strip()

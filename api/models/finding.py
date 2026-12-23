@@ -15,7 +15,7 @@ import psycopg2.extras
 import psycopg2.pool
 from psycopg2 import extensions
 
-from openshield.accounts import AZURE, SCANNED, contabo_customer
+from openshield.accounts import AZURE, SCANNED, account_ref, contabo_customer
 from openshield.severity import (
     CONTRACT_VERSION,
     normalize_severity,
@@ -1342,7 +1342,7 @@ class DatabaseManager:
         """Atomically admit one scan or return its durable logical predecessor.
 
         The PostgreSQL advisory transaction lock serializes admission decisions
-        for one subscription.  The partial unique index added by the migration
+        for one provider-qualified account. The partial unique index added by the migration
         remains the final database enforcement of the one-active-scan rule.
         """
         if max_scans_per_hour < 0:
@@ -1350,31 +1350,29 @@ class DatabaseManager:
         conn = self._get_conn()
         try:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (subscription_id,))
+                cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (account_ref(provider, subscription_id),))
                 if idempotency_key:
                     cur.execute(
                         """
                         SELECT * FROM scans
-                        WHERE subscription_id = %s AND idempotency_key = %s
+                        WHERE provider = %s AND lower(subscription_id) = lower(%s) AND idempotency_key = %s
                         """,
-                        (subscription_id, idempotency_key),
+                        (provider, subscription_id, idempotency_key),
                     )
                     existing = cur.fetchone()
                     if existing:
-                        # The key is scoped to this subscription and a trigger
-                        # carries no other semantic input, so a hit here is
-                        # always a replay of the same logical request.
+                        # The key only replays requests for this provider and account.
                         conn.commit()
                         return dict(existing), False
 
                 cur.execute(
                     """
                     SELECT * FROM scans
-                    WHERE subscription_id = %s AND status IN ('pending', 'running')
+                    WHERE provider = %s AND lower(subscription_id) = lower(%s) AND status IN ('pending', 'running')
                     ORDER BY started_at ASC
                     LIMIT 1
                     """,
-                    (subscription_id,),
+                    (provider, subscription_id),
                 )
                 active_scan = cur.fetchone()
                 if active_scan:
@@ -1385,10 +1383,10 @@ class DatabaseManager:
                     cur.execute(
                         """
                         SELECT COUNT(*) FROM scans
-                        WHERE subscription_id = %s
+                        WHERE provider = %s AND lower(subscription_id) = lower(%s)
                           AND started_at >= CURRENT_TIMESTAMP - INTERVAL '1 hour'
                         """,
-                        (subscription_id,),
+                        (provider, subscription_id),
                     )
                     quota_row = cur.fetchone()
                     scan_count = quota_row["count"] if isinstance(quota_row, dict) else quota_row[0]
