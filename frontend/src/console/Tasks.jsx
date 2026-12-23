@@ -1,0 +1,287 @@
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router';
+import { LuArchive, LuArrowLeft, LuArrowUpDown, LuPause, LuPencil, LuPin, LuPlay, LuPlus, LuSettings2, LuTags } from 'react-icons/lu';
+import { api } from '../utils/api';
+import { formatDate, matches, taskLink, unique } from './catalog';
+import { errorText, liveFinding, useWorkspace } from './workspace';
+import { Badge, Button, Card, Copy, Empty, Facts, Field, FormActions, Modal, PageTitle, Refresh, Search, Select, Table, Tabs } from './ui';
+import { FindingTable, ReviewButton } from './Findings';
+
+const templates = {
+  'Storage review': ['Storage', 'Review public access and encryption for storage accounts.'],
+  'Identity audit': ['Identity', 'Review privileged role assignments and unused identities.'],
+  'Network baseline': ['Network', 'Review public endpoints and network security controls.'],
+};
+const categories = ['Storage', 'Identity', 'Network', 'Database', 'Compute', 'KeyVault', 'Compliance'];
+
+export function NewTask({ close }) {
+  const { data, save, preview, scope, refresh, notify, setScope } = useWorkspace();
+  const [template, setTemplate] = useState('');
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState(categories[0]);
+  const [account, setAccount] = useState(scope || data.accounts[0]?.id || '');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [key] = useState(() => crypto.randomUUID());
+  const navigate = useNavigate();
+  function applyTemplate(value) {
+    setTemplate(value);
+    if (value) {
+      setName(value);
+      setCategory(templates[value][0]);
+      setDescription(templates[value][1]);
+    }
+  }
+  async function submit(event) {
+    event.preventDefault();
+    if (busy) return;
+    const form = new FormData(event.currentTarget);
+    if (!preview) {
+      setBusy(true);
+      try {
+        const result = await api.triggerScan(account.trim(), { headers: { 'Idempotency-Key': key } });
+        notify('Scan requested · ' + result.scan_id);
+        setScope('');
+        refresh();
+        close();
+        navigate('/function/tasks');
+      } catch (err) {
+        setError(errorText(err));
+        setBusy(false);
+      }
+      return;
+    }
+    const linked = form.getAll('linked');
+    if (linked.length > 8) { setError('Choose up to eight linked tasks.'); return; }
+    const goals = form.get('goals').split('\n').map(value => value.trim()).filter(Boolean);
+    const task = {
+      name: name.trim(), category, description: description.trim(), account, linked,
+      id: crypto.randomUUID(), status: 'Idle', started: new Date().toISOString(), progress: 0,
+      goals: (goals.length ? goals : [name.trim()]).map(text => ({ text, done: false })),
+      scope: form.get('scope'), rules: form.getAll('rules'), timeout: Number(form.get('timeout')),
+      profile: form.get('profile'), heartbeat: Number(form.get('heartbeat')),
+    };
+    save('tasks', task, 'Task created');
+    if (scope && account !== scope) setScope('');
+    close();
+    navigate(taskLink(task.id));
+  }
+  return <Modal wide={preview} title={preview ? 'New task' : 'New scan'} close={close}>
+    <form onSubmit={submit}>
+      {preview ? <>
+        <Field label="Task template"><Select label="Task template" options={Object.keys(templates)}
+          all="Start from scratch" value={template} onChange={applyTemplate} /></Field>
+        <div className="os-two">
+          <Field label="Name" required maxLength={120} value={name} onChange={e => setName(e.target.value)} placeholder="Cloud posture review" />
+          <Field label="Category"><Select label="Category" value={category} options={categories} onChange={setCategory} /></Field>
+        </div>
+        <Field label="Description"><textarea value={description} onChange={e => setDescription(e.target.value)} maxLength={2000} /></Field>
+        <Field label="Goals" hint="One goal per line"><textarea name="goals" maxLength={3000} placeholder="Check the storage policy" /></Field>
+        <div className="os-two">
+          <Field label="Cloud account"><Select label="Cloud account" options={data.accounts.map(a => [a.id, a.name])} value={account} onChange={setAccount} /></Field>
+          <Field label="Resource scope" name="scope" placeholder="Resource group or tag" />
+        </div>
+        <fieldset><legend>Rule categories</legend>
+          <div className="os-row">{categories.map(rule => <label key={rule} className="os-check">
+            <input type="checkbox" name="rules" value={rule} />{rule}</label>)}</div>
+        </fieldset>
+        <details className="os-group"><summary>Linked tasks and advanced settings</summary>
+          <div className="os-stack">
+            {data.tasks.filter(t => t.account === account).map(t => <label className="os-check" key={t.id}>
+              <input name="linked" type="checkbox" value={t.id} />{t.name}</label>)}
+            <Field label="Model profile"><select name="profile"><option value="">Follow default config</option>
+              {data.profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
+            <div className="os-two">
+              <Field name="timeout" label="Timeout (minutes)" type="number" defaultValue={data.settings.timeout} min="1" max="1440" required />
+              <Field name="heartbeat" label="Heartbeat (seconds)" type="number" defaultValue="30" min="5" max="3600" required />
+            </div>
+          </div>
+        </details>
+        <p>Creates a sample task in this tab. No cloud scan will run.</p>
+      </> : <>
+        <p>Request an Azure posture scan through your connected OpenShield server. The server checks your role and subscription.</p>
+        <Field label="Subscription ID" value={account} onChange={e => setAccount(e.target.value)} disabled={busy}
+          hint="Leave blank to use the deployment default." />
+      </>}
+      {error && <p role="alert" className="tone-error">{error}</p>}
+      <FormActions close={close} submit={preview ? 'Create task' : busy ? 'Requesting…' : 'Request scan'} disabled={busy || (preview && (!name.trim() || !account))} />
+    </form>
+  </Modal>;
+}
+
+function TaskControls({ task, detail = false }) {
+  const { save, preview } = useWorkspace();
+  const [renaming, rename] = useState(false);
+  if (!preview) return null;
+  const running = task.status === 'Running';
+  function patch(changes, message) {
+    save('tasks', { ...task, ...changes }, message);
+  }
+  return <div className="os-row">
+    {task.archived ? <Button onClick={() => patch({ archived: false }, 'Task restored')}>Restore</Button> : <>
+      <Button icon={LuPencil} aria-label="Rename task" onClick={() => rename(true)} />
+      <Button icon={LuPin} aria-label="Pin task" aria-pressed={!!task.pinned} onClick={() => patch({ pinned: !task.pinned }, task.pinned ? 'Unpinned' : 'Pinned')} />
+      {task.status !== 'Completed' && <Button icon={running ? LuPause : LuPlay}
+        onClick={() => patch({ status: running ? 'Paused' : 'Running' }, running ? 'Sample task paused' : 'Sample task running')}>
+        {running ? 'Pause' : task.status === 'Idle' ? 'Start' : 'Resume'}</Button>}
+      {detail && <Button onClick={() => patch({ timeout: (task.timeout || 30) + 15 }, 'Extended by 15 minutes')}>+15m</Button>}
+      <Button icon={LuArchive} aria-label="Archive task" disabled={running} title={running ? 'Pause before archiving' : 'Archive'}
+        onClick={() => patch({ archived: true }, 'Task archived')} />
+    </>}
+    {renaming && <Modal title="Rename task" close={() => rename(false)}>
+      <form onSubmit={e => {
+        e.preventDefault();
+        const name = new FormData(e.currentTarget).get('name').trim();
+        if (name) { patch({ name }, 'Task renamed'); rename(false); }
+      }}>
+        <Field name="name" label="Name" defaultValue={task.name} required maxLength={120} />
+        <FormActions close={() => rename(false)} />
+      </form>
+    </Modal>}
+  </div>;
+}
+
+export function Tasks() {
+  const { data, preview, settings } = useWorkspace();
+  const [modal, setModal] = useState('');
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('');
+  const [category, setCategory] = useState('');
+  const [archive, setArchive] = useState('Active');
+  const [sort, setSort] = useState('started');
+  const [direction, setDirection] = useState(-1);
+  const close = () => setModal('');
+  const filtered = data.tasks.filter(task => Boolean(task.archived) === (archive === 'Archived') &&
+    matches(query, task.name, task.id, task.account, task.description) && (!status || status === task.status) &&
+    (!category || category === task.category));
+  function heading(key, text) {
+    return <button className="os-row" onClick={() => {
+      setDirection(key === sort ? -direction : 1);
+      setSort(key);
+    }}>{text}<LuArrowUpDown size={12} /></button>;
+  }
+  const sorted = filtered.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) ||
+    direction * (sort === 'started' ? Date.parse(a.started) - Date.parse(b.started) :
+      String(a[sort]).localeCompare(String(b[sort]), 'en', { numeric: true })));
+  return <div className="os-stack">
+    <PageTitle title="Tasks" description={preview ? 'Assessments across cloud accounts' : 'Latest 100 cloud scans'}>
+      {preview && <Button icon={LuSettings2} aria-label="Task concurrency settings" onClick={() => setModal('concurrency')} />}
+      <Button icon={LuTags} aria-label="Task categories" onClick={() => setModal('category')} />
+      <Refresh /><Button icon={LuPlus} primary onClick={() => setModal('create')}>{preview ? 'New task' : 'New scan'}</Button>
+    </PageTitle>
+    <div className="os-row">
+      <Search value={query} onChange={setQuery} placeholder="Search tasks" />
+      <Select label="Status" value={status} all="All statuses" onChange={setStatus} options={unique(data.tasks, 'status')} />
+      <Select label="Category" value={category} all="All categories" onChange={setCategory} options={unique(data.tasks, 'category')} />
+      {preview && <Tabs label="Task list" options={['Active', 'Archived']} value={archive} onChange={setArchive} />}
+    </div>
+    <Table label="Tasks" rows={sorted} columns={[
+      [heading('id', 'ID'), t => t.id.slice(0, 8)],
+      [heading('name', 'Task'), t => <Link className="os-truncate" to={taskLink(t.id)}>{t.pinned && '★ '}{t.name}</Link>],
+      ['Category', 'category'], [heading('status', 'Status'), t => <Badge>{t.status}</Badge>],
+      [preview ? 'Progress' : 'Findings', t => preview ? <div className="os-row">
+        <progress max="100" value={t.progress} />{t.progress}%</div> : t.total ?? 'N/A'],
+      [heading('started', 'Created at'), t => formatDate(t.started)],
+      ['Actions', t => <div className="os-row"><Link to={taskLink(t.id)} className="os-link">Details</Link><TaskControls task={t} /></div>],
+    ]} />
+    {modal === 'create' && <NewTask close={close} />}
+    {modal === 'category' && <Modal title="Task categories" close={close}><div className="os-choices">
+      {unique(data.tasks, 'category').map(c => <button key={c} onClick={() => { setCategory(c); close(); }}>{c}
+        <Badge>{data.tasks.filter(t => t.category === c).length}</Badge></button>)}
+      {!data.tasks.length && <Empty>No categories in this scope</Empty>}
+    </div></Modal>}
+    {modal === 'concurrency' && <Modal title="Task concurrency limit" close={close}>
+      <form onSubmit={e => {
+        e.preventDefault();
+        settings({ concurrency: Number(new FormData(e.currentTarget).get('count')) }, 'Limit saved');
+        close();
+      }}>
+        <Field label="Concurrent sample tasks" type="number" name="count" min="1" max="20" required defaultValue={data.settings.concurrency} />
+        <FormActions close={close} />
+      </form>
+    </Modal>}
+  </div>;
+}
+
+function Goals({ task }) {
+  const { save } = useWorkspace();
+  const [goal, setGoal] = useState('');
+  function replace(goals) {
+    const progress = Math.round(100 * goals.filter(item => item.done).length / goals.length);
+    const status = progress === 100 ? 'Completed' : task.status === 'Completed' ? 'Idle' : task.status;
+    save('tasks', { ...task, progress, goals, status }, 'Goals updated');
+  }
+  return <Card title="Goal management" className="os-stack">
+    {task.goals.map((g, i) => <label key={i} className="os-check">
+      <input type="checkbox" checked={g.done} onChange={() => replace(task.goals.map((item, index) =>
+        i === index ? { ...item, done: !g.done } : item))} />{g.text}
+    </label>)}
+    <form onSubmit={e => {
+      e.preventDefault();
+      if (goal.trim()) { replace([...task.goals, { text: goal.trim(), done: false }]); setGoal(''); }
+    }}>
+      <div className="os-row"><input aria-label="New goal" placeholder="Add a goal" value={goal} onChange={e => setGoal(e.target.value)} />
+        <Button type="submit" icon={LuPlus} disabled={!goal.trim()}>Add</Button></div>
+    </form>
+  </Card>;
+}
+
+export function TaskDetail() {
+  const [params, setParams] = useSearchParams();
+  const { data, preview, status } = useWorkspace();
+  const task = data.tasks.find(t => t.id === params.get('id'));
+  const tab = params.get('tab') || 'Overview';
+  const [result, setResult] = useState(null);
+  const id = task?.id;
+  useEffect(() => {
+    if (preview || !id || status !== 'Connected') return;
+    const controller = new AbortController();
+    api.getFindings({ scan_id: id }, { signal: controller.signal }).then(rows => {
+      if (!controller.signal.aborted) setResult({ id, rows: rows.map(liveFinding) });
+    }).catch(error => {
+      if (!controller.signal.aborted) setResult({ id, error: errorText(error) });
+    });
+    return () => controller.abort();
+  }, [id, preview, status, task?.status]);
+  const back = <Link className="os-row os-link" to="/function/tasks"><LuArrowLeft />Tasks</Link>;
+  if (!task) return <>{back}<Empty>{status === 'Connecting' ? 'Loading scan…' : 'Task unavailable in this scope.'}</Empty></>;
+  const findings = !preview && result?.id === id && result.rows ? result.rows : data.findings.filter(f => f.scanId === id);
+  const events = data.activity.filter(event => event.task === id);
+  const resources = preview ? data.assets.filter(a => a.account === task.account && (task.rules?.length ? task.rules.includes(a.category) : task.category === a.category))
+    : [...new Map(findings.map(f => [f.resourceId, { id: f.resourceId, name: f.resourceName, category: f.category, resourceGroup: f.resourceGroup }])).values()];
+  const report = ['# ' + task.name, task.description, ...task.goals.map(g => (g.done ? '[x] ' : '[ ] ') + g.text),
+    ...findings.map(f => '## ' + f.severity + ' · ' + f.ruleName + '\n' + f.resourceName + '\n' + f.remediation)].join('\n\n');
+  return <div className="os-stack">
+    {back}
+    <PageTitle title={task.name} description={task.account}><Badge>{task.status}</Badge><TaskControls task={task} detail /></PageTitle>
+    <Tabs options={['Overview', 'Sessions', 'Findings', 'Scope', 'Report', 'Reverify']} label="Task details" value={tab}
+      onChange={value => setParams({ id, tab: value })} />
+    {!preview && result?.id === id && result.error && <p role="alert">{result.error}</p>}
+    {tab === 'Overview' && <>
+      <Card title="Overview" className="os-stack">
+        <p>{task.description}</p>
+        <Facts items={[['Category', task.category], ['Created', formatDate(task.started)], ['Findings', task.total ?? findings.length],
+          ...(preview ? [['Timeout', (task.timeout || 30) + ' min'], ['Scope', task.scope || task.account],
+            ['Model', data.profiles.find(p => p.id === task.profile)?.name || 'Follow default config']] : [])]} />
+        {task.linked?.map(link => <Link className="os-link" key={link} to={taskLink(link)}>{data.tasks.find(t => t.id === link)?.name}</Link>)}
+      </Card>
+      {preview && <Goals task={task} />}
+    </>}
+    {tab === 'Sessions' && <Table rows={events} columns={[[ 'Time', e => formatDate(e.time)], ['Type', 'type'], ['Event', 'message']]} empty="No session events for this task." />}
+    {tab === 'Findings' && <FindingTable rows={findings} grouped />}
+    {tab === 'Scope' && <Table rows={resources} columns={[[ 'Resource', 'name'], ['Resource group', 'resourceGroup'], ['Category', 'category']]} />}
+    {tab === 'Report' && <Card title="Assessment report" actions={<Copy text={report} />}><pre>{report}</pre></Card>}
+    {tab === 'Reverify' && <Card title="Verification history">
+      {findings.map(f => <SettingRow key={f.id} finding={f} />)}
+      {!findings.length && <Empty>No findings to verify.</Empty>}
+      {!preview && <p>Run a new subscription scan from Tasks to collect updated evidence.</p>}
+    </Card>}
+  </div>;
+}
+
+function SettingRow({ finding }) {
+  return <div className="os-between os-setting">
+    <span>{finding.ruleName}</span><Badge>{finding.verification}</Badge><ReviewButton finding={finding} />
+  </div>;
+}
