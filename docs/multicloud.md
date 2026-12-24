@@ -2,9 +2,9 @@
 
 | Cloud | How | What you get |
 | --- | --- | --- |
-| Azure | Built-in scanner | All rules, compliance, attack paths, attack tests, investigations and approved fixes |
-| AWS | Built-in scanner | 17 read-only checks, attack tests, and approved fixes for public buckets |
-| Google Cloud | Built-in scanner | 11 read-only checks, attack tests, and approved fixes for public buckets |
+| Azure | Built-in scanner | All rules, compliance, attack paths, attack tests, investigations and proposed fixes |
+| AWS | Built-in scanner | 17 read-only checks, attack tests, and proposed fixes for public buckets |
+| Google Cloud | Built-in scanner | 11 read-only checks, attack tests, and proposed fixes for public buckets |
 | Any other | Send results from another scanner | Findings, assets, reviews, notifications and agents |
 
 Compliance scores, derived attack paths and CVE lookup cover Azure only. See
