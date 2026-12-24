@@ -119,6 +119,43 @@ test('non-2xx responses throw an HTTP error with status details', async () => {
   assert.equal(timers.pending.size, 0);
 });
 
+test('a conflict response exposes the reason the server refused it', async () => {
+  const { api } = loadApiModule({
+    fetchImpl: async () => jsonResponse({ error: 'x', code: 'already_decided' }, { ok: false, status: 409 }),
+  });
+  await assert.rejects(api.decideReview('id', 'approved', 'ok'), (err) => {
+    assert.equal(err.status, 409);
+    assert.equal(err.reason, 'already_decided');
+    return true;
+  });
+});
+
+test('the account option scopes a read without dropping other filters', async () => {
+  const urls = [];
+  const { api } = loadApiModule({
+    fetchImpl: async (url) => { urls.push(url); return jsonResponse({ count: 0, findings: [], truncated: true }); },
+  });
+  const page = await api.getFindingsPage({ severity: 'HIGH' }, { account: 'azure:sub-1' });
+  await api.getFindings({}, { account: '' });
+  assert.equal(page.truncated, true);
+  assert.deepEqual(urls, [
+    'http://localhost:5000/api/findings?severity=HIGH&account=azure%3Asub-1',
+    'http://localhost:5000/api/findings',
+  ]);
+});
+
+test('findings keep their provider and account', async () => {
+  const { api } = loadApiModule({
+    fetchImpl: async () => jsonResponse([
+      { id: 1, provider: 'contabo', subscription_id: 'c-1', resource_id: 'instance-7' },
+      { id: 2, resource_id: '/subscriptions/sub-1/resourceGroups/rg/x' },
+    ]),
+  });
+  const [contabo, azure] = await api.getFindings();
+  assert.deepEqual([contabo.provider, contabo.subscriptionId], ['contabo', 'c-1']);
+  assert.deepEqual([azure.provider, azure.subscriptionId], ['azure', 'sub-1']);
+});
+
 test('network failures are distinct from HTTP failures', async () => {
   const cause = new TypeError('Failed to fetch');
   const { apiFetch, ApiNetworkError } = loadApiModule({

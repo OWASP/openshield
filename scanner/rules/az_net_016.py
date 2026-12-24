@@ -22,6 +22,10 @@ PLAYBOOK = "playbooks/cli/fix_az_net_016.sh"
 logger = logging.getLogger(__name__)
 
 
+def violates(forwarding: bool | None) -> bool:
+    return forwarding is True
+
+
 def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
     """Report authoritative NIC IP-forwarding state without guessing on API failure."""
     interfaces = azure_client.get_network_interfaces()
@@ -34,7 +38,7 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
 
     findings: List[Dict[str, Any]] = []
     for interface in interfaces:
-        if getattr(interface, "enable_ip_forwarding", None) is not True:
+        if not violates(getattr(interface, "enable_ip_forwarding", None)):
             continue
         resource_id = getattr(interface, "id", "") or ""
         parsed = azure_client.parse_resource_id(resource_id)

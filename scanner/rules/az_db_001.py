@@ -19,13 +19,17 @@ REMEDIATION = (
 PLAYBOOK = "playbooks/cli/fix_az_db_001.sh"
 
 
+def violates(public_access: bool) -> bool:
+    return public_access
+
+
 def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
     """Detect PostgreSQL servers with public_network_access set to Enabled."""
     findings: List[Dict[str, Any]] = []
 
     for server in azure_client.get_postgresql_servers():
         public_access = getattr(server, "public_network_access", "Enabled")
-        if str(public_access).lower() in ("enabled", "true", "1"):
+        if violates(str(public_access).lower() in ("enabled", "true", "1")):
             parsed = azure_client.parse_resource_id(server.id)
             findings.append(
                 {

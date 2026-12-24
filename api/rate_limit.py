@@ -30,7 +30,7 @@ def _get_db() -> DatabaseManager:
     return g.db
 
 
-def _check_and_record(key: str, max_requests: int, window_seconds: int) -> bool:
+def _check_and_record(key: str, max_requests: int, window_seconds: int, db: Any = None) -> bool:
     """Return True if this request is within the limit, recording it if so.
 
     The advisory lock is scoped to the current transaction (released on the
@@ -38,7 +38,7 @@ def _check_and_record(key: str, max_requests: int, window_seconds: int) -> bool:
     same key across every worker process sharing this database — not just
     threads within one process.
     """
-    db = _get_db()
+    db = db or _get_db()  # Work outside a request passes its own connection.
     conn: Any = db._get_conn()
     try:
         with conn.cursor() as cur:

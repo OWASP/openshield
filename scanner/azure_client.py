@@ -17,6 +17,8 @@ from azure.mgmt.sql import SqlManagementClient
 from azure.mgmt.monitor import MonitorManagementClient
 from azure.mgmt.storage import StorageManagementClient
 
+from scanner.cloud import Ingress
+
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,23 @@ def enum_str(value: Any, default: str = "") -> str:
     if value is None:
         return default
     return str(getattr(value, "value", value))
+
+
+def inbound_grants(rule: Any) -> list[Ingress]:
+    """Translate Azure NSG allow rules, including augmented prefixes and port ranges."""
+    if enum_str(getattr(rule, "direction", None)).lower() != "inbound":
+        return []
+    if enum_str(getattr(rule, "access", None)).lower() != "allow":
+        return []
+    prefixes = [getattr(rule, "source_address_prefix", None), *(getattr(rule, "source_address_prefixes", None) or [])]
+    # Other Azure service tags refer to restricted address sets.
+    sources = [
+        enum_str(p) for p in prefixes if p and ("/" in str(p) or enum_str(p).lower() in {"*", "internet", "any"})
+    ]
+    ports = [getattr(rule, "destination_port_range", None), *(getattr(rule, "destination_port_ranges", None) or [])]
+    if not sources or not any(ports):
+        return []
+    return [Ingress(enum_str(getattr(rule, "protocol", None), "*"), sources, [str(p) for p in ports if p])]
 
 
 class AzureClient:

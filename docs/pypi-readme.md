@@ -1,6 +1,6 @@
-# OpenShield Azure scanner CLI
+# OpenShield cloud scanner CLI
 
-OpenShield is an open-source cloud security posture scanner for Azure. The `owasp-openshield` Python distribution provides the standalone `openshield` command. It runs the packaged Azure rules locally and prints findings in text or JSON. The dashboard, API, worker, AI agent, and MCP server are separate deployment components available in the source repository.
+The `owasp-openshield` distribution provides the standalone `openshield` command for Azure, AWS, Contabo and Google Cloud. It discovers resources in an authorized scope, runs applicable checks locally and prints findings in text or JSON. The dashboard, API, worker, AI agent and MCP server are separate deployment components.
 
 > **Package name:** Install `owasp-openshield`, then run `openshield`. The separate `openshield` distribution on PyPI belongs to an unrelated antivirus project.
 
@@ -9,17 +9,20 @@ OpenShield is an open-source cloud security posture scanner for Azure. The `owas
 Python 3.11 or later is required.
 
 ```sh
-python -m pip install owasp-openshield==0.4.0
+python -m pip install owasp-openshield
 openshield --version
-az login
+openshield scan --help
+openshield scopes --provider azure
 openshield scan --subscription-id YOUR-AZURE-SUBSCRIPTION-UUID
-openshield scan --subscription-id YOUR-AZURE-SUBSCRIPTION-UUID --format json
+openshield scan --provider aws --profile YOUR-AWS-PROFILE --format json
+openshield scan --provider contabo --format json
+openshield scan --provider gcp --project-id YOUR-PROJECT-ID --format json
 ```
 
-`AZURE_SUBSCRIPTION_ID` can replace the flag. The CLI uses Azure's `DefaultAzureCredential` chain, checks access to the subscription, and then runs the packaged rules. Give the identity read permissions to the subscription and any additional Graph or DevOps APIs used by the rules you rely on.
+Set up the selected provider first. Azure uses `DefaultAzureCredential` and accepts `AZURE_SUBSCRIPTION_ID`. AWS uses the SDK credential chain. Google Cloud uses Application Default Credentials. Contabo accepts `CONTABO_ACCESS_TOKEN` or API credentials and needs separate S3 credentials to check buckets. Use a dedicated read identity and consult the guide for required permissions.
 
-Results with findings exit `0` when the engine completed. Invalid configuration, authentication or subscription access failure, and incomplete rule execution exit `2`. Both report formats show failed rule IDs. Packaged remediation playbooks are references only; the CLI never executes them.
+Completed runs exit `0` even when findings are present. Invalid configuration, access failures and incomplete scans exit `2`. The scanner never executes remediation playbooks.
 
-Many legacy rules do not yet provide complete per-resource evaluation evidence. A completed zero-finding run is not proof that every resource is compliant. Handle scan output as sensitive operational data because findings can contain Azure resource identifiers and configuration evidence.
+Coverage varies by provider. Review `coverage`, `evaluations` and `failed_rule_ids` before interpreting results. Some Azure rules report `UNKNOWN`. Inventory entries and zero findings cannot establish compliance. Protect scan output as sensitive operational data.
 
 Read the [full CLI guide](https://github.com/OWASP/openshield/blob/main/docs/cli.md), [source](https://github.com/OWASP/openshield), [security policy](https://github.com/OWASP/openshield/blob/main/.github/SECURITY.md), and [release verification guide](https://github.com/OWASP/openshield/blob/main/docs/release-verification.md).

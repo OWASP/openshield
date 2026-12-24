@@ -19,12 +19,6 @@ class _ResourceCursor:
     def execute(self, query, params=None):
         self.query = query
 
-    def fetchone(self):
-        return {
-            "scan_id": "00000000-0000-0000-0000-000000000000",
-            "started_at": datetime(2026, 8, 21, tzinfo=timezone.utc),
-        }
-
     def fetchall(self):
         return [
             {
@@ -37,6 +31,9 @@ class _ResourceCursor:
                 "category": "KeyVault",
                 "discovered_at": datetime(2026, 8, 21, tzinfo=timezone.utc),
                 "risk_rank": 4,
+                "provider": "azure",
+                "subscription_id": "00000000-0000-0000-0000-000000000001",
+                "finding_count": 1,
             }
         ]
 
@@ -46,6 +43,15 @@ def test_critical_only_resource_is_not_reported_as_none(client, auth_headers):
     connection = MagicMock()
     connection.cursor.return_value = cursor
     db = MagicMock()
+    db.get_latest_completed_scans.return_value = [
+        {
+            "scan_id": "00000000-0000-0000-0000-000000000000",
+            "provider": "azure",
+            "subscription_id": "00000000-0000-0000-0000-000000000001",
+            "started_at": datetime(2026, 8, 21, tzinfo=timezone.utc),
+            "completed_at": None,
+        }
+    ]
     db._get_conn.return_value = connection
 
     with patch.object(resources_route, "_get_db", return_value=db):

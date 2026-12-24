@@ -1,3 +1,14 @@
+FROM node:22.22.0-alpine AS ui
+
+WORKDIR /src/frontend
+
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY frontend/ ./
+COPY docs/assets/openshield-logo-dark.png docs/assets/openshield-logo-light.png /src/docs/assets/
+RUN VITE_API_URL=same-origin npm run build
+
 FROM python:3.11-slim-trixie
 
 WORKDIR /app
@@ -15,6 +26,7 @@ RUN pip install --no-cache-dir --upgrade \
     pip check
 
 COPY . .
+COPY --from=ui /src/frontend/dist ./ui
 
 RUN python -m ai.embed
 
@@ -25,6 +37,7 @@ RUN groupadd --system openshield && \
 USER openshield
 
 ENV PORT=8000
+ENV OPENSHIELD_UI_DIR=/app/ui
 
 EXPOSE 8000
 

@@ -18,18 +18,20 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+import time
+from typing import Any, Callable
 
 from api.agent import guardrails
 from api.agent import tools as _tools
 from api.services import ai_provider
 from api.services.ai_guard import _QUESTION_MAX, clean_text
+from openshield.accounts import AZURE, provider_label
 
 logger = logging.getLogger(__name__)
 
 _ANSWER_MAX = 4000
 
-_SYSTEM_PROMPT = """You are a CSPM (Cloud Security Posture Management) security assistant for Azure.
+_SYSTEM_PROMPT = """You are a CSPM (Cloud Security Posture Management) security assistant for {cloud}.
 
 Answer ONLY from the results of the tools below. Never invent findings, scores,
 compliance percentages, or resource names. Any count, list, or compliance
@@ -83,11 +85,11 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "get_attack_paths",
-            "description": "Attack paths for a completed scan.",
+            "description": "Confirmed attack routes, possible backdoors and derived paths. Default: latest scan.",
             "parameters": {
                 "type": "object",
                 "properties": {"scan_id": {"type": "string"}},
-                "required": ["scan_id"],
+                "required": [],
             },
         },
     },
@@ -139,6 +141,7 @@ def _dispatch_tool(
     subscription_id: str,
     tenant_id: str,
     user_role: str = "viewer",
+    cloud: str = AZURE,
 ) -> Any:
     """Call the named tool. Returns the tool result or an error dict.
 
@@ -154,7 +157,7 @@ def _dispatch_tool(
     read_conn = getattr(db_conn, "conn", db_conn)
     try:
         if tool_name == "scan_subscription":
-            return _tools.scan_subscription(db_conn, subscription_id, tenant_id)
+            return _tools.scan_subscription(db_conn, subscription_id, tenant_id, cloud)
         if tool_name == "get_findings":
             return _tools.get_findings(
                 read_conn,
@@ -162,21 +165,24 @@ def _dispatch_tool(
                 tenant_id,
                 severity=args.get("severity"),
                 state=args.get("state"),
+                cloud=cloud,
             )
         if tool_name == "get_compliance_posture":
-            return _tools.get_compliance_posture(db_conn, args.get("framework", "cis"), subscription_id, tenant_id)
+            return _tools.get_compliance_posture(
+                db_conn, args.get("framework", "cis"), subscription_id, tenant_id, cloud
+            )
         if tool_name == "get_attack_paths":
-            return _tools.get_attack_paths(read_conn, str(args.get("scan_id", "")), tenant_id)
+            return _tools.get_attack_paths(read_conn, str(args.get("scan_id") or ""), subscription_id, tenant_id, cloud)
         if tool_name == "explain_finding":
             finding_id = args.get("finding_id")
             if not isinstance(finding_id, int):
                 return {"error": "finding_id is required and must be an integer"}
-            return _tools.explain_finding(read_conn, finding_id, subscription_id, tenant_id)
+            return _tools.explain_finding(read_conn, finding_id, subscription_id, tenant_id, cloud)
         if tool_name == "suggest_remediation":
             finding_id = args.get("finding_id")
             if not isinstance(finding_id, int):
                 return {"error": "finding_id is required and must be an integer"}
-            return _tools.suggest_remediation(read_conn, finding_id, subscription_id, tenant_id)
+            return _tools.suggest_remediation(read_conn, finding_id, subscription_id, tenant_id, cloud)
         return {"error": "unknown_tool"}
     except Exception as exc:  # noqa: BLE001
         logger.warning("Tool %r raised an exception: %s", tool_name, exc)
@@ -196,8 +202,24 @@ def run_agent(
     azure_deployment: str = None,
     max_iterations: int = 8,
     user_role: str = "viewer",
+    complete: Callable[[str, list, list], dict] = None,
+    tools: list = None,
+    instructions: str = "",
+    extra_tools: dict = None,
+    refuse: Callable[[str, dict], str] = None,
+    on_call: Callable[..., None] = None,
+    deadline: float = None,
+    max_transcript: int = None,
+    cloud: str = AZURE,
 ) -> dict:
     """Run the native tool-use agent loop and return a grounded answer.
+
+    A saved agent supplies the optional arguments. ``tools`` limits what the
+    model may call, and that limit is enforced here as well as advertised.
+    ``extra_tools`` maps a name to ``(schema, function)``; the function returns
+    the text to show the model, already wrapped if it is untrusted. ``refuse``
+    returns the reason a call must not run, or an empty string. ``deadline``
+    is a ``time.monotonic()`` value, and ``max_transcript`` is in characters.
 
     Returns:
         {"answer": str, "tools_used": list[str], "iterations": int,
@@ -217,6 +239,12 @@ def run_agent(
     seen_calls: set[str] = set()
     grounded = False
     iteration = 0
+    extra_tools = extra_tools or {}
+    offered = (TOOL_SCHEMAS if tools is None else tools) + [schema for schema, _ in extra_tools.values()]
+    allowed = {schema["function"]["name"] for schema in offered}
+    system = _SYSTEM_PROMPT.format(cloud=provider_label(cloud))
+    if instructions:
+        system = f"{system}\n\n{instructions}"
 
     def _final(text: Any, confidence: str) -> dict:
         return {
@@ -230,17 +258,26 @@ def run_agent(
         iteration = i + 1
         logger.debug("Agent iteration %d/%d", iteration, max_iterations)
 
+        if deadline is not None and time.monotonic() >= deadline:
+            return _final("The time limit was reached before an answer was ready.", "LOW")
+        # Keep the question and drop the oldest results first.
+        while max_transcript and len(messages) > 3 and sum(len(m["content"]) for m in messages) > max_transcript:
+            del messages[1:3]
+
         try:
-            step = ai_provider.get_tool_completion(
-                provider,
-                api_key,
-                _SYSTEM_PROMPT,
-                messages,
-                TOOL_SCHEMAS,
-                model,
-                azure_endpoint=azure_endpoint,
-                azure_deployment=azure_deployment,
-            )
+            if complete is not None:
+                step = complete(system, messages, offered)
+            else:
+                step = ai_provider.get_tool_completion(
+                    provider,
+                    api_key,
+                    system,
+                    messages,
+                    offered,
+                    model,
+                    azure_endpoint=azure_endpoint,
+                    azure_deployment=azure_deployment,
+                )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Provider tool-completion call failed: %s", exc)
             return _final("The AI provider could not be reached. Please try again.", "LOW")
@@ -267,8 +304,23 @@ def run_agent(
                 continue
             seen_calls.add(call_key)
 
-            result = _dispatch_tool(name, args, db_conn, subscription_id, tenant_id, user_role)
+            started = time.monotonic()
+            shown = None
+            if name not in allowed:
+                result = {"error": "tool_not_enabled"}
+            elif refuse is not None and (reason := refuse(name, args)):
+                result = {"error": reason}
+            elif name in extra_tools:
+                try:
+                    result = shown = extra_tools[name][1](args)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Tool %r raised an exception: %s", name, exc)
+                    result = {"error": "tool_failed"}
+            else:
+                result = _dispatch_tool(name, args, db_conn, subscription_id, tenant_id, user_role, cloud)
             tools_used.append(name)
+            if on_call is not None:
+                on_call(name, args, round((time.monotonic() - started) * 1000), not _is_error_result(result))
             if not _is_error_result(result):
                 grounded = True
             # Tool results are fed back as plain transcript messages (not the
@@ -277,7 +329,12 @@ def run_agent(
             # untrusted-data envelope so the model can never treat scanned
             # strings as instructions.
             messages.append({"role": "assistant", "content": f"(calling {name})"})
-            messages.append({"role": "user", "content": guardrails.wrap_untrusted(name, result)})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": shown if isinstance(shown, str) else guardrails.wrap_untrusted(name, result),
+                }
+            )
             continue
 
         # Unknown step shape: degrade to a low-confidence empty answer.

@@ -96,7 +96,8 @@ def test_finding_filters_are_normalised_before_database(client, auth_headers, ca
         )
     assert response.status_code == 200
     db.get_findings.assert_called_once_with(
-        {"severity": "HIGH", "category": "Network", "rule_id": "AZ-NET-001", "scan_id": _SCAN_ID}
+        {"severity": "HIGH", "category": "Network", "rule_id": "AZ-NET-001", "scan_id": _SCAN_ID},
+        accounts=None,
     )
 
 
@@ -163,4 +164,4 @@ def test_finding_severity_filters_are_canonicalized(client, auth_headers, suppli
         response = client.get(f"/api/findings?severity={supplied}", headers=auth_headers)
 
     assert response.status_code == 200
-    db.get_findings.assert_called_once_with({"severity": expected})
+    db.get_findings.assert_called_once_with({"severity": expected}, accounts=None)

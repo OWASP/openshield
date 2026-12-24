@@ -39,6 +39,31 @@ plus an audit row in the same transaction.
 | Approval covers exactly what runs | `propose` stores the playbook's SHA-256 and the target (`resource_id`, `subscription_id`). The `approved` audit row records all of it. `begin_execution` recomputes the hash and refuses, with an audited `playbook_changed` refusal, if the script changed or disappeared. |
 | Done means rescanned | `complete_execution(succeeded=True)` moves to `PENDING_VERIFICATION`, never `VERIFIED`. See below. |
 
+## Recording decisions
+
+The console and these routes submit and decide reviews. None of them runs a
+playbook, and `begin_execution` still has no caller.
+
+| Route | Role | Result |
+| --- | --- | --- |
+| `POST /api/findings/<id>/reviews` | operator, admin | Creates the review, or returns the open one |
+| `GET /api/reviews`, `GET /api/reviews/<id>` | any | Reviews in the caller's accounts; the second adds the audit trail |
+| `POST /api/reviews/<id>/decision` | admin | Records `approved` or `rejected` with a required note |
+
+The decision, reviewer, time and note are written in the same transaction as
+the audit row. A decision is refused with `409` and a `code`:
+
+| Code | Meaning |
+| --- | --- |
+| `already_decided` | Another decision was recorded first |
+| `self_approval` | The submitter cannot approve their own request. `OPENSHIELD_ALLOW_SELF_APPROVAL=true` lifts this for a single-admin deployment. |
+| `stale_finding` | The account's latest completed scan no longer reports the finding |
+| `playbook_changed` | The script differs from the one submitted |
+| `no_playbook` | The finding has no playbook to review |
+
+Repeating your own decision returns the stored one. A request can be rejected
+even when its finding is stale or its playbook changed.
+
 ## What the audit trail does and does not prove
 
 Triggers stop the application, and anyone using normal SQL, from editing,
@@ -76,8 +101,6 @@ be verified by a later rescan.
 
 ## Not yet in scope
 
-- HTTP routes and UI for proposing and approving.
 - Generating proposals from findings automatically.
-- Separation of duties (requiring approver and proposer to differ).
 - Authentication of the `actor` strings; callers pass an identity the API layer
   has already authenticated.

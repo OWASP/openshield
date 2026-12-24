@@ -12,13 +12,10 @@
 // answer is always grounded in persisted evidence (#357).
 //
 // If no provider key is configured all AI functions return null.
-// CVE analysis calls the public GET /api/score/cve-summary endpoint.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { getToken } from './api.js';
+import { API_BASE, getToken } from './api.js';
 
-const API_BASE = import.meta.env.VITE_API_URL
-  || (import.meta.env.DEV ? 'http://localhost:5000' : 'https://openshield-api.onrender.com');
 const TIMEOUT = 30000;
 
 // ── Provider settings ───────────────────────────────────────────────────────
@@ -139,19 +136,6 @@ export const aiApi = {
     if (!aiSettings.isConfigured()) return null;
     try {
       return await aiApiFetch('/ai/prioritise', buildBody({ scan_id: scanId }));
-    } catch {
-      return null;
-    }
-  },
-
-  getCVEAnalysis: async () => {
-    try {
-      const token = getToken();
-      const res = await fetch(`${API_BASE}/api/score/cve-summary`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      if (!res.ok) return null;
-      return await res.json();
     } catch {
       return null;
     }

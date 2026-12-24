@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useLocation } from 'react-router';
+import { useSearchParams } from 'react-router';
 import { FiCpu, FiX, FiAlertCircle, FiKey, FiCheckCircle } from 'react-icons/fi';
 import { api } from '../utils/api';
 import { aiApi, aiSettings } from '../utils/aiApi';
@@ -87,8 +87,8 @@ function AISettingsCard({ onSaved }) {
 }
 
 // ── Main page ────────────────────────────────────────────────────────────────
-export default function AILayer() {
-  const location = useLocation();
+export default function AILayer({ account, assessed, scanId }) {
+  const [params] = useSearchParams();
   const chatRef  = useRef(null);
 
   const [initialMessages] = useState([]);
@@ -100,28 +100,28 @@ export default function AILayer() {
   const [cveData,         setCveData]         = useState(null);
   const [cveLoading,      setCveLoading]      = useState(true);
   const [settingsKey,     setSettingsKey]     = useState(0); // force re-render on settings save
-  const initialFinding = location.state?.finding;
+  const initialFinding = Number(params.get('finding')) || null;
 
   useEffect(() => {
-    api.getFindings()
+    api.getFindings({}, { account })
       .then((scans) => {
         setFindings(scans);
-        if (initialFinding) setSelectedFinding(initialFinding);
-        aiApi.getSummary().then(setSummary).finally(() => setSummaryLoading(false));
+        if (initialFinding) setSelectedFinding(scans.find((f) => f.id === initialFinding) ?? null);
+        aiApi.getSummary({ scanId }).then(setSummary).finally(() => setSummaryLoading(false));
       })
       .catch(() => {
         setFindings(null);
-        aiApi.getSummary().then(setSummary).finally(() => setSummaryLoading(false));
+        aiApi.getSummary({ scanId }).then(setSummary).finally(() => setSummaryLoading(false));
       });
-    aiApi.getCVEAnalysis().then(setCveData).finally(() => setCveLoading(false));
-  }, [initialFinding]);
+    api.getCVESummary({ account: assessed }).then(setCveData).finally(() => setCveLoading(false));
+  }, [initialFinding, account, assessed, scanId]);
 
   const handleFindingSelect = (f) =>
     setSelectedFinding((prev) => (prev?.id === f.id ? null : f));
 
   const refreshSummary = () => {
     setSummaryLoading(true);
-    aiApi.getSummary().then(setSummary).finally(() => setSummaryLoading(false));
+    aiApi.getSummary({ scanId }).then(setSummary).finally(() => setSummaryLoading(false));
   };
 
   return (
@@ -165,6 +165,7 @@ export default function AILayer() {
           <div className="flex-1 min-h-0 overflow-hidden">
             <ChatPanel
               ref={chatRef}
+              scanId={scanId}
               initialMessages={initialMessages}
               contextFinding={selectedFinding}
               suggestions={suggestions}
