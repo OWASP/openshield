@@ -241,9 +241,10 @@ def test_private_endpoint_posture_one_service_failure_does_not_drop_others(clien
         records = client.get_private_endpoint_posture()
 
     assert records is not None
-    services = {r["service"] for r in records}
-    assert "storage" in services
-    assert "sql" not in services
+    assert [r["name"] for r in records if r["service"] == "storage"] == ["sa1"]
+    # No SQL resource records, but the failure is tracked per service so the
+    # SQL rule reports ERROR instead of NOT_APPLICABLE.
+    assert [r for r in records if r["service"] == "sql"] == [{"service": "sql", "collection_failed": True}]
 
 
 def test_private_endpoint_posture_one_web_app_failure_does_not_drop_others(client):
@@ -282,7 +283,9 @@ def test_private_endpoint_posture_one_web_app_failure_does_not_drop_others(clien
 def test_function_app_security_posture_one_app_failure_does_not_drop_others(client):
     """A single Function App's get_configuration() call failing (e.g. the app
     is stopped) must not discard posture data already collected for other
-    Function Apps in the same subscription."""
+    Function Apps, nor drop the failed app itself: it stays listed with its
+    identity and https_only, configuration fields None (UNKNOWN downstream),
+    so an inventory holding it never reads as empty."""
     with patch("azure.mgmt.web.WebSiteManagementClient") as web_ctor:
         good_app = SimpleNamespace(id="/apps/good", name="good", kind="functionapp", https_only=True, identity=None)
         bad_app = SimpleNamespace(id="/apps/bad", name="bad", kind="functionapp", https_only=True, identity=None)
@@ -298,8 +301,14 @@ def test_function_app_security_posture_one_app_failure_does_not_drop_others(clie
         result = client.get_function_app_security_posture()
 
     assert result is not None
-    names = {app["name"] for app in result}
-    assert names == {"good"}
+    by_name = {app["name"]: app for app in result}
+    assert set(by_name) == {"good", "bad"}
+    assert by_name["good"]["min_tls_version"] == "1.2"
+    assert by_name["bad"]["id"] == "/apps/bad"
+    assert by_name["bad"]["https_only"] is True
+    assert by_name["bad"]["min_tls_version"] is None
+    assert by_name["bad"]["ftps_state"] is None
+    assert by_name["bad"]["remote_debugging_enabled"] is None
 
 
 def test_get_vm_patch_status_returns_summary_and_fails_closed(client):
@@ -415,3 +424,37 @@ def test_devops_client_built_when_env_vars_present(monkeypatch):
     assert isinstance(fresh_client.devops_client, DevOpsClient)
     assert fresh_client.devops_client.organization_url == "https://dev.azure.com/test-org"
     assert fresh_client.devops_client.project == "test-project"
+
+
+def test_function_app_without_id_does_not_discard_inventory(client):
+    """A listed app lacking id/name attributes stays in the inventory with
+    id None (missing_resource_id downstream); the valid app beside it is
+    still collected and evaluated."""
+    from unittest.mock import MagicMock as _MagicMock
+
+    from scanner.evaluation import MISSING_PROPERTIES, EvaluationStatus
+    from scanner.rules import az_func_001
+
+    with patch("azure.mgmt.web.WebSiteManagementClient") as web_ctor:
+        unidentified = SimpleNamespace(kind="functionapp", https_only=True, identity=None)
+        good_app = SimpleNamespace(id="/apps/good", name="good", kind="functionapp", https_only=True, identity=None)
+        web_ctor.return_value.web_apps.list.return_value = [unidentified, good_app]
+        web_ctor.return_value.web_apps.get_configuration.return_value = SimpleNamespace(
+            min_tls_version="1.2", ftps_state="Disabled", remote_debugging_enabled=False
+        )
+
+        result = client.get_function_app_security_posture()
+
+    assert result is not None
+    assert len(result) == 2
+    assert result[0]["id"] is None
+    assert result[0]["name"] is None
+    assert result[1]["id"] == "/apps/good"
+
+    rule_client = _MagicMock()
+    rule_client.get_function_app_security_posture.return_value = result
+    evaluations = az_func_001.evaluate(rule_client, "sub-1")
+    assert [(e.status, e.reason_code) for e in evaluations] == [
+        (EvaluationStatus.UNKNOWN, MISSING_PROPERTIES),
+        (EvaluationStatus.PASS, None),
+    ]

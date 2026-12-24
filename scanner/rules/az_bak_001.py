@@ -1,4 +1,5 @@
-from scanner.rules._enterprise_resilience_common import FRAMEWORKS, scan_backup
+from scanner.evaluation import fail_findings
+from scanner.rules._enterprise_resilience_common import FRAMEWORKS, evaluate_backup
 
 RULE_ID = "AZ-BAK-001"
 RULE_NAME = "Backup Soft Delete Disabled or Below 35 Days"
@@ -15,8 +16,16 @@ PLAYBOOK = "playbooks/cli/fix_az_bak_001.sh"
 def _unsafe(v):
     s = v.get("soft_delete_state")
     d = v.get("soft_delete_retention_days")
-    return None if s is None or d is None else str(s).lower() not in {"enabled", "alwayson"} or d < 35
+    if s is None or not isinstance(d, (int, float)) or isinstance(d, bool):
+        return None
+    return str(s).lower() not in {"enabled", "alwayson"} or d < 35
 
 
 def scan(azure_client, subscription_id):
-    return scan_backup(azure_client, globals(), _unsafe, ["soft_delete_state", "soft_delete_retention_days"])
+    return fail_findings(evaluate(azure_client, subscription_id))
+
+
+def evaluate(azure_client, subscription_id):
+    return evaluate_backup(
+        azure_client, globals(), subscription_id, _unsafe, ["soft_delete_state", "soft_delete_retention_days"]
+    )

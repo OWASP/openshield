@@ -28,6 +28,24 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Migrations `a1b4c7d9e2f3` (scan provider), `c3e5f7a9b1d2` (review decisions), `d5e7f9a1b3c4` (investigations), `e6f8a0b2c4d5` (console workspace), `f7a9b1c3d5e6` (any provider), `a8b0c2d4e6f7` (attack tests) and `b9c1d3e5f7a8` (report account and refresh requester).
 - Shared console settings need an administrator of every account.
 - `/api/score` reports `INCOMPLETE` with no score when checks in the latest scan could not run.
+- Migrate the Function App, Private Endpoint and Backup rules `AZ-FUNC-001`
+  to `AZ-FUNC-005`, `AZ-PE-001` to `AZ-PE-006`, and `AZ-BAK-001`, `AZ-BAK-002`,
+  `AZ-BAK-004` and `AZ-BAK-006` to the `evaluate()` coverage contract for
+  issue #379. Each rule now reports PASS, FAIL, UNKNOWN, ERROR or
+  NOT_APPLICABLE for every inspected resource, records the inspected values
+  as evidence, reports a failed posture inventory as
+  `ERROR / INVENTORY_UNAVAILABLE`, an empty inventory (or, for the Private
+  Endpoint rules, a posture with no records for that service) as
+  `NOT_APPLICABLE / NO_RESOURCES_FOUND`, and a missing or unrecognized
+  inspected value as `UNKNOWN / MISSING_PROPERTIES` instead of silently
+  skipping the resource. Findings are unchanged, except that a resource
+  returned without an ID is now `UNKNOWN / MISSING_PROPERTIES` instead of a
+  finding with an empty `resource_id`, and a non-numeric soft-delete
+  retention in `AZ-BAK-001` is UNKNOWN instead of an error. `AZ-PE-006`
+  reports an approved connection as PASS when the posture includes one; the
+  current collector only returns pending, rejected and disconnected
+  connections, so a subscription with only approved connections reports
+  NOT_APPLICABLE rather than PASS.
 
 ### Fixed
 
