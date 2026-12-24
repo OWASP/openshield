@@ -1,7 +1,7 @@
 """Add tenant-scoped cryptographic inventory snapshots.
 
 Revision ID: c1a2b3d4e5f6
-Revises: f2a3b4c5d6e7
+Revises: b9c1d3e5f7a8
 Create Date: 2026-12-22 00:00:00.000000
 """
 
@@ -10,7 +10,7 @@ from typing import Sequence, Union
 from alembic import op
 
 revision: str = "c1a2b3d4e5f6"
-down_revision: Union[str, Sequence[str], None] = "f2a3b4c5d6e7"
+down_revision: Union[str, Sequence[str], None] = "b9c1d3e5f7a8"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
