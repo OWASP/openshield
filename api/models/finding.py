@@ -16,6 +16,7 @@ import psycopg2.pool
 from psycopg2 import extensions
 
 from openshield.accounts import AZURE, SCANNED, account_ref, contabo_customer
+from openshield.frameworks import FRAMEWORK_FILE_MAP
 from openshield.severity import (
     CONTRACT_VERSION,
     normalize_severity,
@@ -145,15 +146,6 @@ def get_pool_stats(dsn: Optional[str] = None) -> Dict[str, Any]:
         "utilization_percent": utilization_percent,
     }
 
-
-FRAMEWORK_FILE_MAP = {
-    "cis": "cis_azure_benchmark.json",
-    "nist": "nist_csf.json",
-    "iso27001": "iso27001.json",
-    "soc2": "soc2.json",
-    "ncsc_pqc": "ncsc_pqc.json",
-    "enisa_pqc": "enisa_pqc.json",
-}
 
 _PACK_METADATA_KEYS = (
     "framework",

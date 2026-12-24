@@ -2,9 +2,21 @@
 
 import asyncio
 import json
+from pathlib import Path
+import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 from openshield_mcp.server import TOOLS, _role_allows, _subscription_is_authorized
+
+
+def test_account_checks_and_tool_definitions_need_no_web_application():
+    """The stdio entry point must not pull in Flask or cloud SDKs."""
+    subprocess.run(
+        [sys.executable, "-B", "-E", "-S", "-c", "from openshield_mcp.server import TOOLS, _target"],
+        check=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
 
 
 def test_tools_count():

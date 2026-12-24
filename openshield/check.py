@@ -10,8 +10,7 @@ import os
 import sys
 from typing import List, Optional
 
-from api.access import deployment_accounts
-from openshield.accounts import AZURE, CONTABO, can_scan, contabo_customer, parse_account_ref
+from openshield.accounts import AZURE, CONTABO, can_scan, contabo_customer, deployment_accounts, parse_account_ref
 
 _AZURE_SETTINGS = "AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET"
 

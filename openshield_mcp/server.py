@@ -27,10 +27,9 @@ import json
 import logging
 import os
 
-from api.access import deployment_accounts
 from api.agent.guardrails import can_call
-from api.models.finding import FRAMEWORK_FILE_MAP
-from openshield.accounts import AZURE, account_ref, parse_account_ref
+from openshield.accounts import AZURE, account_ref, deployment_accounts, parse_account_ref
+from openshield.frameworks import FRAMEWORK_FILE_MAP
 from openshield.severity import LEVELS
 
 logger = logging.getLogger(__name__)

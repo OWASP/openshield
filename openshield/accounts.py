@@ -17,6 +17,8 @@ AWS = "aws"
 GCP = "gcp"
 CONTABO = "contabo"
 SCANNED = (AZURE, AWS, GCP)
+AUTHORIZED_SUBSCRIPTIONS_ENV = "OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS"
+AUTHORIZED_ACCOUNTS_ENV = "OPENSHIELD_AUTHORIZED_ACCOUNTS"
 PROVIDER_PATTERN = r"[a-z][a-z0-9-]{1,31}"
 
 _ACCOUNT_IDS = {
@@ -30,10 +32,26 @@ def provider_label(provider: str) -> str:
     return {AZURE: "Azure", AWS: "AWS", GCP: "Google Cloud", CONTABO: "Contabo"}.get(provider, provider)
 
 
+def configured_accounts(*settings: str) -> frozenset[str]:
+    """Normalize deployment account lists without importing any web framework."""
+    refs = set()
+    for name in settings:
+        for item in os.environ.get(name, "").split(","):
+            ref = item.strip().lower()
+            if ref:
+                refs.add(ref if ":" in ref else account_ref(AZURE, ref))
+    return frozenset(refs)
+
+
+def deployment_accounts() -> frozenset[str] | None:
+    """Return the allowlist shared by the API, worker and stdio tools, if configured."""
+    return configured_accounts(AUTHORIZED_SUBSCRIPTIONS_ENV, AUTHORIZED_ACCOUNTS_ENV) or None
+
+
 def contabo_customer() -> str | None:
     """Pin one native customer to the worker's identity. Other accounts remain import-only."""
     customer = os.environ.get("OPENSHIELD_CONTABO_CUSTOMER_ID", "").strip()
-    approved = {ref.strip().lower() for ref in os.environ.get("OPENSHIELD_AUTHORIZED_ACCOUNTS", "").split(",")}
+    approved = configured_accounts(AUTHORIZED_ACCOUNTS_ENV)
     if (
         re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,63}", customer)
         and customer.lower() != "current"

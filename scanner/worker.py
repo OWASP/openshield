@@ -222,7 +222,10 @@ def run_worker():
                     # A job may outlive its authorization or run on a worker
                     # with a narrower account list than the API.
                     allowed = deployment_accounts()
-                    if allowed is not None and account_ref(provider, subscription_id) not in allowed:
+                    ref = account_ref(provider, subscription_id)
+                    if scan.get("attack_authorized_by") and ref not in (allowed or ()):
+                        raise ScanUnavailable("This account may no longer be attack tested.")
+                    if allowed is not None and ref not in allowed:
                         raise ScanUnavailable("This worker is no longer authorized for the account.")
                     engine = cloud_engine(provider, subscription_id)
                 result = engine.run_scan(scan_id)
