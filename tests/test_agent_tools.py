@@ -363,3 +363,18 @@ class TestSuggestRemediation:
         assert result["finding_id"] == 7
         assert result["rule_id"] == "AZ-ID-001"
         assert result["resource_id"] == "/subs/sub-1/rg/rg1/vm-1"
+
+
+def test_get_valid_frameworks_logs_warning_on_import_error(monkeypatch, caplog):
+    """Fallback framework set emits a warning so schema shrinkage is never silent."""
+    import logging
+    import sys
+
+    from api.agent.tools import _get_valid_frameworks
+
+    monkeypatch.setitem(sys.modules, "api.models.finding", None)
+    with caplog.at_level(logging.WARNING, logger="api.agent.tools"):
+        result = _get_valid_frameworks()
+
+    assert result == frozenset({"cis", "iso27001"})
+    assert any("FRAMEWORK_FILE_MAP" in rec.message for rec in caplog.records)
