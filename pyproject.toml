@@ -70,7 +70,7 @@ include = ["openshield", "openshield.*", "scanner*", "playbooks*", "contracts*"]
 exclude = ["api*", "tests*", "website*", "frontend*"]
 
 [tool.setuptools.package-data]
-"contracts" = ["severity.v1.json", "collection.v1.json"]
+"contracts" = ["severity.v1.json", "collection.v1.json", "crypto_*.v1.json"]
 "scanner.rules" = ["manifest.txt"]
 "playbooks.cli" = ["*.sh"]
 

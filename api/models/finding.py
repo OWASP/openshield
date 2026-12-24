@@ -751,6 +751,105 @@ class DatabaseManager:
             row = cur.fetchone()
             return dict(row) if row else None
 
+    def get_latest_completed_scan_for_scope(
+        self, tenant_id: str, subscription_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Return the latest completed scan with durable tenant/account ownership.
+
+        Legacy scans predate a tenant column on ``scans``. The lifecycle
+        application record is the authoritative ownership link; without it,
+        inventory readers fail closed instead of relabelling a global scan.
+        """
+        conn = self._get_conn()
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT s.*, ownership.tenant_id
+                FROM scans AS s
+                JOIN scan_lifecycle_applications AS ownership ON ownership.scan_id = s.scan_id
+                WHERE s.status = 'completed'
+                  AND ownership.tenant_id = %s
+                  AND (%s IS NULL OR s.subscription_id = %s)
+                ORDER BY s.started_at DESC
+                LIMIT 1
+                """,
+                (tenant_id, subscription_id, subscription_id),
+            )
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+    def save_crypto_snapshot(self, snapshot: Dict[str, Any]) -> bool:
+        """Persist a tenant-scoped cryptographic inventory snapshot.
+
+        Returns True when a new row was inserted, False when this exact
+        snapshot already existed for the tenant. The payload is stored as
+        JSONB so historical CBOMs remain queryable and comparable.
+        """
+        tenant_id = snapshot["tenant_id"]
+        account_id = snapshot["account_id"]
+        snapshot_id = snapshot["snapshot_id"]
+        provider = snapshot.get("provider") or "unknown"
+        generated_at = snapshot["generated_at"]
+        payload = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+        conn = self._get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO crypto_inventory_snapshots
+                        (snapshot_id, tenant_id, account_id, provider, generated_at, payload)
+                    VALUES (%s, %s, %s, %s, %s, %s::jsonb)
+                    ON CONFLICT (tenant_id, snapshot_id) DO NOTHING
+                    RETURNING id
+                    """,
+                    (snapshot_id, tenant_id, account_id, provider, generated_at, payload),
+                )
+                inserted = cur.fetchone() is not None
+            conn.commit()
+            return inserted
+        except Exception:
+            self.rollback(conn)
+            raise
+
+    def list_crypto_snapshots(
+        self, tenant_id: str, account_id: Optional[str] = None, limit: int = 50
+    ) -> List[Dict[str, Any]]:
+        """Return snapshot metadata for one tenant, newest first."""
+        bounded_limit = max(1, min(int(limit), 200))
+        conn = self._get_conn()
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT snapshot_id, tenant_id, account_id, provider, generated_at, created_at
+                FROM crypto_inventory_snapshots
+                WHERE tenant_id = %s
+                  AND (%s IS NULL OR account_id = %s)
+                ORDER BY generated_at DESC, snapshot_id DESC
+                LIMIT %s
+                """,
+                (tenant_id, account_id, account_id, bounded_limit),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
+    def get_crypto_snapshot(self, tenant_id: str, snapshot_id: str) -> Optional[Dict[str, Any]]:
+        """Load one snapshot payload scoped to the caller's tenant."""
+        conn = self._get_conn()
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                """
+                SELECT payload FROM crypto_inventory_snapshots
+                WHERE tenant_id = %s AND snapshot_id = %s
+                """,
+                (tenant_id, snapshot_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            payload = row["payload"]
+            if isinstance(payload, str):
+                return json.loads(payload)
+            return dict(payload)
+
     def update_cve_fields(self, findings: List[Dict[str, Any]]) -> None:
         """Persist CVE enrichment fields for existing findings.
 

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://owasp.org/openshield/contracts/crypto_inventory.v1.json",
+  "title": "OpenShield Cryptographic Inventory Snapshot v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "snapshot_id",
+    "tenant_id",
+    "account_id",
+    "provider",
+    "providers",
+    "generated_at",
+    "summary",
+    "coverage",
+    "assets"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "snapshot_id": { "type": "string", "pattern": "^crypto-snapshot:[a-f0-9]{64}$" },
+    "tenant_id": { "type": "string", "minLength": 1 },
+    "account_id": { "type": "string", "minLength": 1 },
+    "provider": {
+      "type": "string",
+      "enum": ["azure", "aws", "gcp", "contabo", "generic", "mixed", "unknown"]
+    },
+    "providers": {
+      "type": "array",
+      "items": { "enum": ["azure", "aws", "gcp", "contabo", "generic"] },
+      "uniqueItems": true
+    },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "summary": { "type": "object" },
+    "coverage": { "type": "object" },
+    "limitations": { "type": "array", "items": { "type": "string" } },
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "asset_id",
+          "tenant_id",
+          "account_id",
+          "provider",
+          "resource_id",
+          "resource_type",
+          "asset_type",
+          "evidence",
+          "dependencies"
+        ],
+        "properties": {
+          "asset_id": { "type": "string", "pattern": "^crypto-asset:[a-f0-9]{64}$" },
+          "asset_type": {
+            "enum": [
+              "tls_configuration",
+              "certificate",
+              "asymmetric_key",
+              "symmetric_key",
+              "hash_configuration",
+              "protocol_configuration",
+              "cryptographic_library",
+              "software_dependency",
+              "key_store",
+              "trust_anchor",
+              "ssh_configuration",
+              "vpn_configuration",
+              "firmware_signing",
+              "application_configuration",
+              "unknown"
+            ]
+          },
+          "quantum_classification": {
+            "enum": [
+              "quantum_vulnerable",
+              "quantum_resistant",
+              "symmetric",
+              "hash",
+              "hybrid",
+              "weak",
+              "deprecated",
+              "protocol",
+              "unknown"
+            ]
+          },
+          "evidence": { "type": "array", "items": { "type": "object" } },
+          "dependencies": { "type": "array", "items": { "type": "object" } }
+        }
+      }
+    }
+  }
+}

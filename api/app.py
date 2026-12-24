@@ -284,6 +284,7 @@ def create_app() -> Flask:
     from api.routes.console import console_bp
     from api.routes.collections import collections_bp
     from api.routes.compliance import compliance_bp
+    from api.routes.crypto import crypto_bp
     from api.routes.drift import drift_bp
     from api.routes.findings import findings_bp
     from api.routes.investigations import investigations_bp
@@ -303,6 +304,7 @@ def create_app() -> Flask:
     app.register_blueprint(collections_bp)
     app.register_blueprint(compliance_bp)
     app.register_blueprint(console_bp)
+    app.register_blueprint(crypto_bp)
     app.register_blueprint(drift_bp)
     app.register_blueprint(findings_bp)
     app.register_blueprint(investigations_bp)
