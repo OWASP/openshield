@@ -75,7 +75,7 @@ OpenShield is a free platform for finding and understanding those problems. It h
 
 | Cloud | Hosted service | Command line |
 |---|---|---|
-| Azure | Full rule set, compliance, attack paths, attack tests and investigations | Yes |
+| Azure | 155 rules, 155 matching playbooks, compliance, attack paths, attack tests and investigations | Yes |
 | AWS | Read-only checks, attack tests and investigations of public buckets | Yes |
 | Google Cloud | Read-only checks, attack tests and investigations of public buckets | Yes |
 | Contabo | Read-only inventory for a pinned customer, or imported results | Yes |
