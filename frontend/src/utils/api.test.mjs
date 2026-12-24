@@ -466,6 +466,17 @@ test('getCVESummary propagates explicit caller cancellation', async () => {
   await assert.rejects(request, ApiCancellationError);
 });
 
+test('client reports use only the explicitly approved plan and no implicit account', async () => {
+  const plan = { client: 'Example', targets: [{ name: 'Shop', account: 'contabo:example' }] };
+  const { api } = loadApiModule({ fetchImpl: async (url, request) => {
+    assert.ok(url.endsWith('/api/scans/report'));
+    assert.equal(request.method, 'POST');
+    assert.deepEqual(JSON.parse(request.body), plan);
+    return jsonResponse({ status: 'incomplete' });
+  } });
+  assert.equal((await api.clientReport(plan, { body: '{}', account: 'forbidden', method: 'GET' })).status, 'incomplete');
+});
+
 test('triggerScan is attempted once and options cannot override its POST body', async () => {
   let calls = 0;
   let requestOptions;

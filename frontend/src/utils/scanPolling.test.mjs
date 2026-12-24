@@ -31,6 +31,14 @@ test('transient network and timeout errors do not terminate a healthy polling se
   assert.equal(result.total_findings, 3);
 });
 
+test('an incomplete inventory is terminal and retains verified findings', async () => {
+  let calls = 0;
+  const scan = { status: 'incomplete', total_findings: 4 };
+  const result = await pollScan({ scanId: 'partial', getScan: async () => { calls++; return scan; }, wait: noWait });
+  assert.equal(calls, 1);
+  assert.equal(result, scan);
+});
+
 test('explicit caller cancellation stops polling immediately', async () => {
   const controller = new AbortController();
   let calls = 0;

@@ -176,5 +176,6 @@ def two_accounts():
         cur.execute(f"DELETE FROM remediation_audit_log WHERE action_id IN ({actions})", (finding_ids,))
         cur.execute("ALTER TABLE remediation_audit_log ENABLE TRIGGER USER")
         cur.execute("DELETE FROM remediation_actions WHERE finding_id = ANY(%s)", (finding_ids,))
+        cur.execute("DELETE FROM rule_evaluations WHERE scan_id = ANY(%s::uuid[])", (scan_ids,))
         cur.execute("DELETE FROM findings WHERE scan_id = ANY(%s::uuid[])", (scan_ids,))
         cur.execute("DELETE FROM scans WHERE scan_id = ANY(%s::uuid[])", (scan_ids,))

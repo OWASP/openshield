@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Refresh the rule and playbook counts hardcoded in README.md.
 
-README.md states the rule and playbook counts in its feature table and in two
-nodes of its Mermaid architecture diagram. This script recomputes both counts
-from scanner/rules/ and playbooks/cli/ and rewrites those four spots in place.
+The supported clouds table lists the Azure rule and matching playbook counts.
+Recompute both from scanner/rules/ and playbooks/cli/ without counting shared
+inventory controls as Azure rules. Older checkouts use the feature table and
+Mermaid diagram instead.
 
 The website (including the Learn page) no longer needs this: it derives every
 count from the repository at build time (website/src/lib/repoData.ts), so it
@@ -105,6 +106,19 @@ def apply_replacements(content: str, replacements: Tuple[Tuple[str, str, int], .
 
 def render_readme(content: str, rule_count: int, playbook_count: int) -> Tuple[str, List[str]]:
     """Return (updated_content, failed_pattern_names) for README.md."""
+    if "## Supported clouds" in content:
+        return apply_replacements(
+            content,
+            (
+                ("cloud table: Azure rules", r"(?m)^(\| Azure \| )\d+( rules,)", rule_count),
+                (
+                    "cloud table: Azure playbooks",
+                    r"(?m)^(\| Azure \| \d+ rules, )\d+( matching playbooks)",
+                    playbook_count,
+                ),
+            ),
+        )
+
     # Anchored on the row label and the unit that follows the number, not on
     # the full prose. The wording of these rows (the category list, how the
     # scripts are described) is edited independently of the counts, and pinning

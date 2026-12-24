@@ -128,8 +128,12 @@ export default function Dashboard() {
   const events = activity.filter(event => !filter || event.type === filter);
   const value = (key, n) => known(key) ? n.toLocaleString() : 'N/A';
   const environments = data.accounts.filter(account => !scope || account.id === scope);
+  const incomplete = environments.filter(account => account.status === 'Incomplete').length;
   return <div className="os-stack os-dashboard">
     <PageTitle title="Overview" description={preview ? 'System-wide status · Sample data' : 'Latest assessment · ' + updated} />
+    {incomplete > 0 && <p className="os-alert" role="status">
+      {incomplete === 1 ? 'One account has' : incomplete + ' accounts have'} incomplete evidence.
+      Totals use the last completed scans. Open Tasks to review partial findings and coverage gaps.</p>}
     <div className="os-metrics">
       <Metric icon={LuTarget} label="Active tasks" to="/function/tasks" value={value('scans', active)} extra={known('scans') && '/ ' + tasks.length}>
         {active > 0 && <span className="tone-running">Running {active}</span>}

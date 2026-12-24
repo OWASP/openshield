@@ -87,7 +87,7 @@ class Session:
         self.project = EXAMPLE
         self.policy = {"bindings": [{"members": ["group:ops@example.org"]}]}
         self.second = {
-            "readTime": "snapshot",
+            "readTime": "2025-11-01T00:00:00Z",
             "assets": [asset("compute.googleapis.com/Instance", {"canIpForward": False})],
         }
 
@@ -107,7 +107,7 @@ class Session:
                 self.second
                 if "pageToken" in kwargs["params"]
                 else {
-                    "readTime": "snapshot",
+                    "readTime": "2025-11-01T00:00:00Z",
                     "assets": [asset("compute.googleapis.com/Firewall", ALLOW)],
                     "nextPageToken": "next",
                 }
@@ -130,10 +130,10 @@ def test_gcp_project_search_and_default_scope() -> None:
         403,
         {},
         {"readTime": "changed"},
-        {"readTime": "snapshot", "assets": {}},
-        {"readTime": "snapshot", "nextPageToken": "next"},
+        {"readTime": "2025-11-01T00:00:00Z", "assets": {}},
+        {"readTime": "2025-11-01T00:00:00Z", "nextPageToken": "next"},
         {
-            "readTime": "snapshot",
+            "readTime": "2025-11-01T00:00:00Z",
             "assets": [dict(asset("compute.googleapis.com/Instance", {}), ancestors=["projects/456"])],
         },
     ],
@@ -152,7 +152,7 @@ def test_partial_asset_inventory_preserves_finding(second) -> None:
 def test_iam_denied_and_unknown_asset() -> None:
     session = Session()
     session.second = {
-        "readTime": "snapshot",
+        "readTime": "2025-11-01T00:00:00Z",
         "assets": [asset("example.googleapis.com/Queue", {"private": "sensitive"})],
     }
     session.policy = 403

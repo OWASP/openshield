@@ -15,7 +15,8 @@ import psycopg2.extras
 import psycopg2.pool
 from psycopg2 import extensions
 
-from openshield.accounts import AZURE, SCANNED
+from openshield.accounts import AZURE, SCANNED, account_ref, contabo_customer
+from openshield.frameworks import FRAMEWORK_FILE_MAP
 from openshield.severity import (
     CONTRACT_VERSION,
     normalize_severity,
@@ -48,6 +49,10 @@ def account_predicate(accounts: Optional[List[str]], scan: str = "") -> tuple[st
 
 
 _FAILED_CHECKS = "compliance_mapping_snapshot::jsonb -> '_scan_rule_outcomes' -> 'failed_rule_ids'"
+_WITHHELD = (
+    "(status = 'incomplete' OR compliance_mapping_snapshot::jsonb "
+    "#>> '{_scan_rule_outcomes,coverage,score_withheld}' = 'true')"
+)
 
 
 class LostLease(RuntimeError):
@@ -141,15 +146,6 @@ def get_pool_stats(dsn: Optional[str] = None) -> Dict[str, Any]:
         "utilization_percent": utilization_percent,
     }
 
-
-FRAMEWORK_FILE_MAP = {
-    "cis": "cis_azure_benchmark.json",
-    "nist": "nist_csf.json",
-    "iso27001": "iso27001.json",
-    "soc2": "soc2.json",
-    "ncsc_pqc": "ncsc_pqc.json",
-    "enisa_pqc": "enisa_pqc.json",
-}
 
 _PACK_METADATA_KEYS = (
     "framework",
@@ -402,6 +398,11 @@ class DatabaseManager:
         # and stamp a JSON null over the previous attempt's outcomes.
         failed_rule_ids = scan_result.get("failed_rule_ids") or []
         mapping_snapshot_dict["_scan_rule_outcomes"] = {"failed_rule_ids": sorted(set(failed_rule_ids))}
+        coverage = scan_result.get("coverage_summary")
+        incomplete = scan_result.get("status") == "incomplete"
+        if coverage is not None:
+            mapping_snapshot_dict["_scan_rule_outcomes"]["coverage"] = coverage
+        withheld = incomplete or (coverage and coverage["score_withheld"])
         mapping_snapshot = json.dumps(mapping_snapshot_dict)
         try:
             with conn.cursor() as cur:
@@ -428,11 +429,11 @@ class DatabaseManager:
                         total_findings = %s,
                         score = %s,
                         cve_enrichment_status = %s,
-                        status = 'completed',
                         error_message = NULL,
                         severity_contract_version = %s,
                         rule_outcomes_json = COALESCE(rule_outcomes_json, %s::jsonb),
                         attack_report = %s::jsonb,
+                        status = %s,
                         lease_owner = NULL,
                         lease_expires_at = NULL,
                         -- The mapping-pack provenance captured by a scan_id's
@@ -463,11 +464,12 @@ class DatabaseManager:
                     (
                         completed_at,
                         len(findings),
-                        score_findings(findings),
+                        None if withheld else score_findings(findings),
                         scan_result.get("cve_enrichment_status", "PENDING"),
                         CONTRACT_VERSION,
                         rule_outcomes_json,
                         json.dumps(scan_result["attack_report"]) if scan_result.get("attack_report") else None,
+                        "incomplete" if incomplete else "completed",
                         mapping_snapshot,
                         mapping_snapshot,
                         scan_result["scan_id"],
@@ -1332,7 +1334,7 @@ class DatabaseManager:
         """Atomically admit one scan or return its durable logical predecessor.
 
         The PostgreSQL advisory transaction lock serializes admission decisions
-        for one subscription.  The partial unique index added by the migration
+        for one provider-qualified account. The partial unique index added by the migration
         remains the final database enforcement of the one-active-scan rule.
         """
         if max_scans_per_hour < 0:
@@ -1340,31 +1342,29 @@ class DatabaseManager:
         conn = self._get_conn()
         try:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-                cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (subscription_id,))
+                cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (account_ref(provider, subscription_id),))
                 if idempotency_key:
                     cur.execute(
                         """
                         SELECT * FROM scans
-                        WHERE subscription_id = %s AND idempotency_key = %s
+                        WHERE provider = %s AND lower(subscription_id) = lower(%s) AND idempotency_key = %s
                         """,
-                        (subscription_id, idempotency_key),
+                        (provider, subscription_id, idempotency_key),
                     )
                     existing = cur.fetchone()
                     if existing:
-                        # The key is scoped to this subscription and a trigger
-                        # carries no other semantic input, so a hit here is
-                        # always a replay of the same logical request.
+                        # The key only replays requests for this provider and account.
                         conn.commit()
                         return dict(existing), False
 
                 cur.execute(
                     """
                     SELECT * FROM scans
-                    WHERE subscription_id = %s AND status IN ('pending', 'running')
+                    WHERE provider = %s AND lower(subscription_id) = lower(%s) AND status IN ('pending', 'running')
                     ORDER BY started_at ASC
                     LIMIT 1
                     """,
-                    (subscription_id,),
+                    (provider, subscription_id),
                 )
                 active_scan = cur.fetchone()
                 if active_scan:
@@ -1375,10 +1375,10 @@ class DatabaseManager:
                     cur.execute(
                         """
                         SELECT COUNT(*) FROM scans
-                        WHERE subscription_id = %s
+                        WHERE provider = %s AND lower(subscription_id) = lower(%s)
                           AND started_at >= CURRENT_TIMESTAMP - INTERVAL '1 hour'
                         """,
-                        (subscription_id,),
+                        (provider, subscription_id),
                     )
                     quota_row = cur.fetchone()
                     scan_count = quota_row["count"] if isinstance(quota_row, dict) else quota_row[0]
@@ -1484,7 +1484,9 @@ class DatabaseManager:
                     WHERE scan_id = (
                         SELECT scan_id
                         FROM scans
-                        WHERE status = 'pending' AND provider = ANY(%s)
+                        WHERE status = 'pending' AND (
+                            provider = ANY(%s) OR (provider = 'contabo' AND LOWER(subscription_id) = LOWER(%s))
+                        )
                           AND (%s IS NULL OR scan_id = %s::uuid)
                         ORDER BY started_at ASC
                         FOR UPDATE SKIP LOCKED
@@ -1492,7 +1494,7 @@ class DatabaseManager:
                     )
                     RETURNING *
                     """,
-                    (lease_owner, lease_seconds, list(SCANNED), scan_id, scan_id),
+                    (lease_owner, lease_seconds, list(SCANNED), contabo_customer(), scan_id, scan_id),
                 )
                 row = cur.fetchone()
             conn.commit()
@@ -1759,6 +1761,40 @@ class DatabaseManager:
             self.rollback(conn)
             raise
 
+    def get_report_evidence(self, accounts: List[str]) -> List[Dict[str, Any]]:
+        """Latest usable evidence per approved account, including a warning for a newer attempt.
+
+        Aggregate inside the database so a report cannot silently hit the
+        findings page limit. Raw resource identifiers and descriptions stay here.
+        """
+        with self._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(
+                """
+                WITH selected AS (
+                    SELECT DISTINCT ON (provider, lower(subscription_id))
+                        provider, subscription_id, scan_id, started_at, completed_at, status, total_findings,
+                        compliance_mapping_snapshot::jsonb -> '_scan_rule_outcomes' -> 'coverage' AS coverage,
+                        first_value(status) OVER (
+                            PARTITION BY provider, lower(subscription_id) ORDER BY started_at DESC, scan_id DESC
+                        ) AS latest_status
+                    FROM scans
+                    WHERE (provider || ':' || lower(subscription_id)) = ANY(%s)
+                    ORDER BY provider, lower(subscription_id), (status IN ('completed', 'incomplete')) DESC,
+                             started_at DESC, scan_id DESC
+                )
+                SELECT selected.*, (
+                    SELECT coalesce(jsonb_agg(to_jsonb(totals)), '[]'::jsonb) FROM (
+                        SELECT rule_id, severity, count(*) AS count
+                        FROM findings WHERE scan_id = selected.scan_id
+                        GROUP BY rule_id, severity
+                    ) totals
+                ) AS counts
+                FROM selected
+                """,
+                (accounts,),
+            )
+            return [dict(row) for row in cur.fetchall()]
+
     def get_account_status(self, accounts: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """Return each account's newest scan of any status, and when one last completed."""
         predicate, scope = account_predicate(accounts)
@@ -1913,14 +1949,15 @@ class DatabaseManager:
             if subscription_id:
                 cur.execute(
                     f"SELECT scan_id, {_FAILED_CHECKS} FROM scans "  # nosec B608
-                    "WHERE status = 'completed' AND subscription_id = %s "
+                    "WHERE status = 'completed' AND provider = 'azure' AND subscription_id = %s "
                     "ORDER BY started_at DESC LIMIT 1",
                     (subscription_id,),
                 )
             else:
                 predicate, scope = account_predicate(accounts)
                 cur.execute(
-                    f"SELECT scan_id, {_FAILED_CHECKS} FROM scans WHERE status = 'completed'{predicate} "  # nosec B608
+                    f"SELECT scan_id, {_FAILED_CHECKS}, {_WITHHELD} FROM scans "  # nosec B608
+                    f"WHERE status IN ('completed', 'incomplete'){predicate} "
                     "ORDER BY started_at DESC LIMIT 1",
                     scope,
                 )
@@ -1936,6 +1973,13 @@ class DatabaseManager:
 
             scan_id = latest_scan[0]
             failed = latest_scan[1] if len(latest_scan) > 1 else None
+            if len(latest_scan) > 2 and latest_scan[2]:
+                return {
+                    "status": "INCOMPLETE",
+                    "score": None,
+                    "max_score": 100,
+                    "message": "Review the coverage gaps or inventory-only resources in the latest scan.",
+                }
             if failed:
                 # A check that did not run cannot count as passed.
                 return {
@@ -1974,7 +2018,7 @@ class DatabaseManager:
             if subscription_id:
                 cur.execute(
                     "SELECT scan_id FROM scans "
-                    "WHERE status = 'completed' AND subscription_id = %s "
+                    "WHERE status = 'completed' AND provider = 'azure' AND subscription_id = %s "
                     "ORDER BY started_at DESC LIMIT 1",
                     (subscription_id,),
                 )
@@ -2083,7 +2127,8 @@ class DatabaseManager:
             if subscription_id:
                 cur.execute(
                     "SELECT scan_id, compliance_mapping_snapshot FROM scans "
-                    "WHERE status = 'completed' AND subscription_id = %s ORDER BY started_at DESC LIMIT 1",
+                    "WHERE status = 'completed' AND provider = 'azure' AND subscription_id = %s "
+                    "ORDER BY started_at DESC LIMIT 1",
                     (subscription_id,),
                 )
             else:

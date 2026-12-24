@@ -4,9 +4,7 @@ import argparse
 import json
 import logging
 import os
-import re
 import sys
-from collections import Counter
 from collections.abc import Iterator
 from importlib.metadata import PackageNotFoundError, version
 
@@ -14,10 +12,20 @@ from azure.core.exceptions import ClientAuthenticationError, HttpResponseError
 from azure.identity import CredentialUnavailableError
 from azure.mgmt.resource import SubscriptionClient
 
-from scanner.cloud import AuthenticationFailed, InvalidConfiguration, ScopeUnavailable, identifier
+from scanner.cloud import (
+    AWS_ACCOUNT,
+    AWS_REGION,
+    CONTABO_CUSTOMER,
+    SUBSCRIPTION_ID,
+    AuthenticationFailed,
+    InvalidConfiguration,
+    ScopeUnavailable,
+    identifier,
+    snapshot_days,
+    valid_owner_tags,
+)
 
 PROVIDERS = ("azure", "aws", "contabo", "gcp")
-_SUBSCRIPTION_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
 def _report(result: dict, output_format: str) -> None:
@@ -51,6 +59,8 @@ def _report(result: dict, output_format: str) -> None:
                 print("Patch evidence: " + ", ".join(f"{k}={v}" for k, v in servers["patch_evidence"].items()))
         if "max_snapshot_age_days" in coverage:
             print(f"Snapshot age limit: {coverage['max_snapshot_age_days']} days")
+        if "min_snapshot_valid_days" in coverage:
+            print(f"Minimum remaining snapshot lifetime: {coverage['min_snapshot_valid_days']} days")
         print(f"Selected controls: {len(coverage['control_ids'])}")
         print("Evaluations: " + ", ".join(f"{k}={v}" for k, v in coverage["evaluations"].items()))
         for key in ("regions", "excluded_regions"):
@@ -85,35 +95,13 @@ def _azure_scan(args: argparse.Namespace) -> dict:
     if not args.provider:
         return result
 
-    scope = f"/subscriptions/{args.subscription_id}"
-    snapshot = getattr(engine, "snapshot", None)
-    counts = Counter(e["status"] for e in result.get("evaluations", []))
-    gaps = []
-    if result.get("snapshot_status") != "COMPLETE":
-        gaps.append({"scope": scope, "reason_code": "INVENTORY_UNAVAILABLE", "resource_type": "Azure Resource Graph"})
-    if counts["ERROR"]:
-        gaps.append({"scope": scope, "reason_code": "EVALUATION_ERRORS"})
-    result.update(
-        provider="azure",
-        scope=scope,
-        inventory=[{"resource_type": r.resource_type, "resource_id": r.resource_id} for r in snapshot.resources]
-        if snapshot
-        else [],
-        coverage={
-            "control_ids": sorted(
-                {e["rule_id"] for e in result.get("evaluations", []) if "rule_id" in e} | set(result["failed_rule_ids"])
-            ),
-            "evaluations": dict(counts),
-            "gaps": gaps,
-            "unsupported": {},
-            "limitations": [
-                "Resource Graph inventory and Azure rules have different coverage. Legacy rules report UNKNOWN."
-            ],
-        },
-    )
+    from openshield.report import add_azure_coverage
+
+    add_azure_coverage(result, getattr(engine, "snapshot", None))
+    counts, gaps = result["coverage"]["evaluations"], result["coverage"]["gaps"]
     if gaps or result["failed_rule_ids"]:
         result["status"] = "incomplete"
-    if result["status"] != "completed" or counts["UNKNOWN"]:
+    if result["status"] != "completed" or counts.get("UNKNOWN"):
         result["score"] = None
     return result
 
@@ -127,12 +115,16 @@ def _scan(args: argparse.Namespace) -> dict:
         client = aws.connect(args.profile)
         if args.account_id and args.account_id != client.account:
             raise ScopeUnavailable
-        return ScanEngine(inventory=client.inventory(args.region, args.max_snapshot_age_days)).run_scan()
+        return ScanEngine(
+            inventory=client.inventory(args.region, args.max_snapshot_age_days, args.owner_tag)
+        ).run_scan()
     if args.provider == "contabo":
         from scanner import contabo_client as contabo
 
         return ScanEngine(
-            inventory=contabo.connect().inventory(args.customer_id, args.max_snapshot_age_days)
+            inventory=contabo.connect().inventory(
+                args.customer_id, args.max_snapshot_age_days, args.owner_tag, args.min_snapshot_valid_days
+            )
         ).run_scan()
     if args.provider == "gcp":
         from scanner import gcp_client as gcp
@@ -201,11 +193,24 @@ def main(argv: list[str] | None = None) -> int:
     _common_options(
         commands.add_parser("scopes", help="List visible cloud scopes without running checks"), required=True
     )
+    report = commands.add_parser("report", help="Summarize approved scan files locally without cloud access")
+    report.add_argument("--plan", required=True, help="Local JSON file listing the client's approved targets")
+    report.add_argument("--format", choices=("text", "json"), default="text")
+    report.add_argument("scans", nargs="+", metavar="SCAN", help="JSON output from scan --provider ... --format json")
+    export = commands.add_parser("export", help="Convert one complete scan to collection JSON locally")
+    export.add_argument("--account", required=True, help="Expected non-Azure account in provider:account form")
+    export.add_argument("scan", metavar="SCAN", help="A complete explicit-provider JSON scan")
     scan = commands.add_parser("scan", help="Scan one cloud scope")
     _common_options(scan, required=False)
     scan.add_argument("--account-id", help="Require this AWS account ID before scanning")
     scan.add_argument("--customer-id", help="Require this Contabo customer ID before scanning")
     scan.add_argument("--max-snapshot-age-days", help="Check AWS EBS and Contabo snapshot freshness against this limit")
+    scan.add_argument("--min-snapshot-valid-days", help="Require a Contabo snapshot valid for at least this many days")
+    scan.add_argument(
+        "--owner-tag",
+        action="append",
+        help="Approved AWS tag key or Contabo tag name for server ownership (repeatable)",
+    )
     scan.add_argument("--region", action="append", help="AWS region (repeatable, defaults to all enabled regions)")
     scan.add_argument("--project-id", help="Google Cloud project ID or number (defaults to the ADC project)")
     scan.add_argument(
@@ -213,6 +218,31 @@ def main(argv: list[str] | None = None) -> int:
         help="Azure subscription UUID (defaults to AZURE_SUBSCRIPTION_ID)",
     )
     args = parser.parse_args(argv)
+
+    if args.command == "export":
+        from openshield.report import ReportError, export_collection
+
+        try:
+            document = export_collection(args.scan, args.account)
+        except ReportError as exc:
+            print(f"OpenShield export failed. {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(document, indent=2))
+        return 0
+
+    if args.command == "report":
+        from openshield.report import ReportError, build_report, render_text
+
+        try:
+            result = build_report(args.plan, args.scans)
+        except ReportError as exc:
+            if args.format == "json":
+                print(json.dumps({"status": "invalid_report", "error": str(exc)}))
+            else:
+                print(f"OpenShield report failed. {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2) if args.format == "json" else render_text(result))
+        return 0 if result["status"] == "completed" else 2
 
     if args.profile is not None and (args.provider != "aws" or not args.profile.strip()):
         return _failure(args, "invalid_configuration", "--profile requires AWS and a nonempty profile name.")
@@ -226,33 +256,40 @@ def main(argv: list[str] | None = None) -> int:
             and args.provider not in (None, "azure")
             or args.customer_id is not None
             and args.provider != "contabo"
-            or args.max_snapshot_age_days is not None
+            or args.min_snapshot_valid_days is not None
+            and args.provider != "contabo"
+            or (args.max_snapshot_age_days is not None or args.owner_tag)
             and args.provider not in ("aws", "contabo")
         ):
             return _failure(args, "invalid_configuration", "Cloud target options must match --provider.")
         if args.provider in (None, "azure"):
             if args.subscription_id is None:
                 args.subscription_id = os.environ.get("AZURE_SUBSCRIPTION_ID")
-            if not args.subscription_id or not _SUBSCRIPTION_RE.fullmatch(args.subscription_id):
+            if not args.subscription_id or not SUBSCRIPTION_ID.fullmatch(args.subscription_id):
                 return _failure(
                     args,
                     "invalid_configuration",
                     "Provide a valid UUID with --subscription-id or AZURE_SUBSCRIPTION_ID.",
                 )
-        if args.account_id is not None and not re.fullmatch(r"[0-9]{12}", args.account_id):
+        if args.account_id is not None and not AWS_ACCOUNT.fullmatch(args.account_id):
             return _failure(args, "invalid_configuration", "Provide a twelve-digit AWS account ID.")
-        if args.customer_id is not None and not re.fullmatch(r"[a-zA-Z0-9-]{1,64}", args.customer_id):
+        if args.customer_id is not None and not CONTABO_CUSTOMER.fullmatch(args.customer_id):
             return _failure(args, "invalid_configuration", "Provide a valid Contabo customer ID.")
-        if args.max_snapshot_age_days is not None:
-            if not re.fullmatch(r"[1-9][0-9]{0,5}", args.max_snapshot_age_days):
-                return _failure(args, "invalid_configuration", "Use a positive whole number of snapshot age days.")
-            args.max_snapshot_age_days = int(args.max_snapshot_age_days)
+        if not valid_owner_tags(args.owner_tag):
+            return _failure(args, "invalid_configuration", "Provide an explicit ownership tag name.")
+        for option in ("max_snapshot_age_days", "min_snapshot_valid_days"):
+            days = getattr(args, option)
+            if days is not None:
+                try:
+                    setattr(args, option, snapshot_days(days))
+                except InvalidConfiguration:
+                    return _failure(args, "invalid_configuration", "Use a positive whole number of days.")
         if args.project_id is not None:
             from scanner.gcp_client import PROJECT_ID
 
             if not PROJECT_ID.fullmatch(args.project_id):
                 return _failure(args, "invalid_configuration", "Provide a Google Cloud project ID or number.")
-        if any(not re.fullmatch(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+", r) for r in args.region or ()):
+        if any(not AWS_REGION.fullmatch(r) for r in args.region or ()):
             return _failure(args, "invalid_configuration", "Provide a valid AWS region.")
 
     # Azure SDK and legacy rule exceptions can contain resource details. The
@@ -294,7 +331,7 @@ def _failure(args: argparse.Namespace, status: str, message: str) -> int:
         target = {}
         if args.provider in (None, "azure"):
             subscription = getattr(args, "subscription_id", None)
-            target["subscription_id"] = subscription if _SUBSCRIPTION_RE.fullmatch(subscription or "") else None
+            target["subscription_id"] = subscription if SUBSCRIPTION_ID.fullmatch(subscription or "") else None
         if args.provider:
             target["provider"] = args.provider
         print(json.dumps({"status": status, **target, "failed_rule_ids": [], "error": message}))

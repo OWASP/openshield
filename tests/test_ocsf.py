@@ -74,6 +74,12 @@ def test_the_command_sends_the_document_once(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         ocsf.main([str(file), "--account", ACCOUNT, "--url", "http://example.com"])
     assert len(sent) == 1
+    file.write_text(json.dumps(ocsf.convert([event()], ACCOUNT)), encoding="utf-8")
+    for different in ("oracle:tenancy-2", "contabo:tenancy-1", ""):
+        assert ocsf.main([str(file), "--account", different]) == 1
+    assert len(sent) == 1
+    assert ocsf.main([str(file), "--account", ACCOUNT]) == 0
+    assert len(sent) == 2
 
 
 @pytest.mark.parametrize("value", ["aws:123", "aws:12345678901a", "gcp:X", "gcp:1abcdef", "Bad_Name:1", ":1", "aws:"])

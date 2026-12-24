@@ -46,6 +46,19 @@ def patch_state(missing=0, failed=0) -> dict:
 
 
 CASES = {
+    ("ec2/elastic-ip", "NET-006"): ({"AssociationId": "assoc"}, {"AllocationId": "addr"}),
+    ("ec2/volume", "STOR-016"): ({"State": "in-use"}, {"State": "available", "Attachments": []}),
+    ("rds/db", "DB-009"): ({"DeletionProtection": True}, {"DeletionProtection": False}),
+    ("rds/cluster", "DB-009"): ({"DeletionProtection": True}, {"DeletionProtection": False}),
+    ("backup/backup-vault", "BAK-010"): ({"Locked": True}, {"Locked": False}),
+    ("ec2/security-group", "NET-032"): (
+        {"IpPermissions": [OPEN]},
+        {"IpPermissions": [dict(OPEN, FromPort=5432, ToPort=5432)]},
+    ),
+    ("ec2/security-group", "NET-033"): (
+        {"IpPermissions": [OPEN]},
+        {"IpPermissions": [dict(OPEN, FromPort=445, ToPort=445)]},
+    ),
     ("route53domains/domain", "NET-031"): ({"TransferLock": True}, {"TransferLock": False}),
     ("redshift/cluster", "DB-001"): ({"PubliclyAccessible": False}, {"PubliclyAccessible": True}),
     ("redshift/cluster", "ENC-001"): ({"Encrypted": True}, {"Encrypted": False}),
@@ -124,6 +137,12 @@ class Client:
     def get_account_summary(self) -> dict:
         return {"SummaryMap": {"AccountMFAEnabled": 1, "AccountAccessKeysPresent": 0}}
 
+    def get_account_password_policy(self) -> dict:
+        return {"PasswordPolicy": {"MinimumPasswordLength": 14}}
+
+    def get_ebs_encryption_by_default(self) -> dict:
+        return {"EbsEncryptionByDefault": True}
+
     def describe_addresses(self) -> dict:
         return {"Addresses": []}
 
@@ -161,12 +180,15 @@ class Client:
                 self.bucket_calls += 1
                 yield {"Buckets": [{"Name": "bucket"}]}
             elif operation == "describe_volumes":
-                yield {"Volumes": [{"VolumeId": "v1", "Encrypted": False}], "NextToken": "next"}
+                yield {"Volumes": [{"VolumeId": "v1", "Encrypted": False, "State": "in-use"}], "NextToken": "next"}
                 if self.denied:
                     raise PermissionError("do-not-print")
-                yield {"Volumes": [{"VolumeId": "v2", "Encrypted": True}]}
+                yield {"Volumes": [{"VolumeId": "v2", "Encrypted": True, "State": "in-use"}]}
             elif operation == "describe_vpcs":
                 yield {"Vpcs": [{"VpcId": "vpc-a"}]}
+            elif operation == "describe_snapshots" and "RestorableByUserIds" in kwargs:
+                assert kwargs == {"OwnerIds": ["self"], "RestorableByUserIds": ["all"]}
+                yield {"Snapshots": []}
             elif operation == "describe_snapshots":
                 assert kwargs == {"OwnerIds": ["self"]}
                 yield {
@@ -198,6 +220,7 @@ class Client:
                 keys = {
                     **{op: key for op, key, _ in REGIONAL_LISTS.values()},
                     "list_attached_user_policies": "AttachedPolicies",
+                    "list_access_keys": "AccessKeyMetadata",
                     "list_keys": "Keys",
                     "list_roles": "Roles",
                     "list_domains": "Domains",
@@ -232,8 +255,13 @@ def test_partial_ingress_keeps_confirmed_violations(malformed_first, bad):
     inventory.record(inventory.scope, kind, "group", {"IpPermissions": permissions})
     result = ScanEngine(inventory=inventory).run_scan()
     assert result["status"] == "incomplete" and result["score"] is None
-    assert result["failed_rule_ids"] == ["NET-002"]
-    assert {e["rule_id"]: e["status"] for e in result["evaluations"]} == {"NET-001": "FAIL", "NET-002": "UNKNOWN"}
+    assert result["failed_rule_ids"] == ["NET-002", "NET-032", "NET-033"]
+    assert {e["rule_id"]: e["status"] for e in result["evaluations"]} == {
+        "NET-001": "FAIL",
+        "NET-002": "UNKNOWN",
+        "NET-032": "UNKNOWN",
+        "NET-033": "UNKNOWN",
+    }
     assert [f["rule_id"] for f in result["findings"]] == ["NET-001"]
     assert result["findings"][0]["metadata"]["partial"] is True
 
@@ -273,7 +301,7 @@ def test_missing_login_profile_or_policy_differs_from_permission_denial() -> Non
 def test_denial_and_later_page_failure_preserve_other_controls() -> None:
     result = ScanEngine(inventory=AWS(Client(denied=True), None).inventory(["us-west-2"])).run_scan()
     assert result["status"] == "incomplete" and result["score"] is None
-    assert result["failed_rule_ids"] == ["BAK-008", "ENC-001", "STOR-012"]
+    assert result["failed_rule_ids"] == ["BAK-008", "ENC-001", "STOR-012", "STOR-016"]
     assert result["coverage"]["excluded_regions"] == ["us-east-1"]
     assert result["total_findings"] == 1
     assert "do-not-print" not in str(result)
@@ -364,6 +392,9 @@ class Estate(Client):
             return super().get_paginator(operation)
 
         def paginate(**kwargs):
+            if operation == "describe_snapshots" and "RestorableByUserIds" in kwargs:
+                assert kwargs == {"OwnerIds": ["self"], "RestorableByUserIds": ["all"]}
+                return [{"Snapshots": []}]
             if operation == "list_resources":
                 assert kwargs["Filters"]["FilterString"] == "accountid:123456789012 region:us-east-1,global"
                 assert 1 <= kwargs["MaxResults"] < 1000
@@ -645,7 +676,7 @@ def test_subnet_route_precedence_and_server_dependencies():
 def test_unresolved_disk_or_policy_is_a_coverage_gap():
     client = Estate()
     client.overrides["describe_security_groups"] = {"SecurityGroups": []}
-    client.overrides["describe_volumes"] = {"Volumes": [{"VolumeId": "v1", "Encrypted": False}]}
+    client.overrides["describe_volumes"] = {"Volumes": [{"VolumeId": "v1", "Encrypted": False, "State": "in-use"}]}
     report = estate_report(client)
     assert report["status"] == "incomplete"
     assert {"BAK-008", "ENC-001", "NET-001", "NET-002"} <= set(report["failed_rule_ids"])
@@ -795,3 +826,191 @@ def test_distribution_pagination_keeps_known_results(quantity, finish, expected)
     assert [e["status"] for e in report["evaluations"] if e["rule_id"] == "NET-030"] == expected
     assert any(f["rule_id"] == "NET-030" and f["resource_id"].endswith("/one") for f in report["findings"])
     assert report["status"] == ("incomplete" if "ERROR" in expected else "completed")
+
+
+@pytest.mark.parametrize(
+    ("kind", "rule", "data", "expected"),
+    [
+        (
+            "rds/db",
+            "DB-009",
+            {"DBInstanceIdentifier": "member", "DBClusterIdentifier": "cluster", "DeletionProtection": False},
+            "NOT_APPLICABLE",
+        ),
+        ("rds/cluster", "DB-009", {}, "UNKNOWN"),
+        ("backup/backup-vault", "BAK-010", {"Locked": "false"}, "UNKNOWN"),
+        ("ec2/volume", "STOR-016", {"State": "creating"}, "NOT_APPLICABLE"),
+        ("ec2/volume", "STOR-016", {"State": "error"}, "UNKNOWN"),
+        ("ec2/volume", "STOR-016", {"State": "available", "Attachments": [{"InstanceId": "vm"}]}, "UNKNOWN"),
+        ("ec2/elastic-ip", "NET-006", {"NetworkInterfaceId": "eni-1"}, "PASS"),
+        ("ec2/elastic-ip", "NET-006", {"InstanceId": 123}, "UNKNOWN"),
+    ],
+)
+def test_aws_lifecycle_decisions_require_unambiguous_evidence(kind, rule, data, expected):
+    inventory = Inventory("aws", "test", {kind: READERS[kind]}, ())
+    inventory.record("test", kind, "asset", data)
+    result = ScanEngine(inventory=inventory).run_scan()
+    assert [e["status"] for e in result["evaluations"] if e["rule_id"] == rule] == [expected]
+
+
+@pytest.mark.parametrize(
+    "tags,expected",
+    [
+        ([], "FAIL"),
+        ([{"Key": "client", "Value": "  "}], "FAIL"),
+        ([{"Key": "Client", "Value": "test"}], "FAIL"),
+        ([{"Key": "client", "Value": 1}], "UNKNOWN"),
+        ([{"Key": "Team", "Value": "private-team"}], "PASS"),
+    ],
+)
+def test_owner_tag_is_opt_in_scoped_and_redacted(tags, expected):
+    client = Estate()
+    instances = client.overrides["describe_instances"]["Reservations"][0]["Instances"]
+    instances[1]["Tags"] = tags
+    aws = AWS(client, None)
+    inventory = aws.inventory(["us-east-1"], owner_tags=["client", "Team"])
+    result = ScanEngine(inventory=inventory).run_scan()
+    assert [e["status"] for e in result["evaluations"] if e["rule_id"] == "GOV-011"] == ["PASS", expected]
+    assert "redact-this-tag" not in str(result) and "private-team" not in str(result)
+    assert "owner_tag" not in READERS["ec2/instance"]
+
+
+def test_shared_group_correlates_each_service_finding_to_both_servers_once():
+    client = Estate()
+    rules = [
+        dict(OPEN, FromPort=3305, ToPort=3307),
+        dict(OPEN, FromPort=5432, ToPort=5432),
+        dict(OPEN, FromPort=3306, ToPort=3306),
+        dict(OPEN, FromPort=445, ToPort=445),
+        dict(OPEN, FromPort=1, ToPort=65535, Ipv6Ranges=[{"CidrIpv6": "2001:db8::/32"}]),
+        dict(OPEN, IpProtocol="udp", FromPort=1, ToPort=65535),
+        None,
+    ]
+    client.overrides["describe_security_groups"]["SecurityGroups"][0]["IpPermissions"] = rules
+    result = estate_report(client)
+    assert result["status"] == "incomplete"
+    issues = [f for f in result["findings"] if f["rule_id"] in ("NET-032", "NET-033")]
+    assert len(issues) == 2
+    for finding in issues:
+        evidence = finding["metadata"]
+        assert evidence["partial"] and len(evidence["related_server_ids"]) == 2
+        assert evidence["unrestricted_ports"] == ([3306, 5432] if finding["rule_id"] == "NET-032" else [445])
+
+
+def test_inventory_reuses_hosted_password_key_and_snapshot_checks():
+    class Missing(Exception):
+        response = {"Error": {"Code": "NoSuchEntity"}}
+
+    class Unsafe(Estate):
+        def get_account_password_policy(self):
+            raise Missing
+
+        def get_account_summary(self):
+            return {"SummaryMap": {"AccountMFAEnabled": 0, "AccountAccessKeysPresent": 1}}
+
+        def get_ebs_encryption_by_default(self):
+            return {"EbsEncryptionByDefault": False}
+
+        def get_paginator(self, operation):
+            standard = super().get_paginator(operation)
+            if operation != "describe_snapshots":
+                return standard
+
+            def snapshots(**kwargs):
+                if "RestorableByUserIds" not in kwargs:
+                    return standard.paginate(**kwargs)
+                assert kwargs == {"OwnerIds": ["self"], "RestorableByUserIds": ["all"]}
+                return [{"Snapshots": [{"SnapshotId": "snap-v1", "OwnerId": "123456789012"}]}]
+
+            return SimpleNamespace(paginate=snapshots)
+
+    client = Unsafe()
+    client.overrides["list_access_keys"] = {
+        "AccessKeyMetadata": [
+            {"Status": "Active", "CreateDate": client.now - timedelta(days=91), "AccessKeyId": "PRIVATE-KEY-ID"}
+        ]
+    }
+    result = estate_report(client)
+    assert result["status"] == "completed" and "PRIVATE-KEY-ID" not in str(result)
+    hits = {finding["rule_id"]: finding for finding in result["findings"]}
+    assert {"IDN-032", "IDN-033", "STOR-017", "ENC-002"} <= hits.keys()
+    assert all(hits[rule]["severity"] == "CRITICAL" for rule in ("IDN-007", "IDN-029", "STOR-017"))
+    assert hits["STOR-017"]["metadata"]["related_server_ids"] == ["aws://123456789012/us-east-1/ec2/instance/i-1"]
+    assert sum(row["rule_id"] == "ENC-002" for row in result["evaluations"]) == 1
+    assert [row["status"] for row in result["evaluations"] if row["rule_id"] == "STOR-017"] == ["FAIL", "PASS"]
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_unavailable_configuration_does_not_suppress_independent_disk_evidence(malformed):
+    class Incomplete(Estate):
+        def get_account_password_policy(self):
+            if malformed:
+                return {"PasswordPolicy": {"MinimumPasswordLength": True}}
+            raise PermissionError("SENSITIVE-PROVIDER-DETAIL")
+
+        def get_ebs_encryption_by_default(self):
+            if malformed:
+                return {"EbsEncryptionByDefault": "false"}
+            raise PermissionError("SENSITIVE-PROVIDER-DETAIL")
+
+        def get_paginator(self, operation):
+            standard = super().get_paginator(operation)
+            if operation != "describe_snapshots":
+                return standard
+
+            def snapshots(**kwargs):
+                if "RestorableByUserIds" not in kwargs:
+                    return standard.paginate(**kwargs)
+                if malformed:
+                    return [{"Snapshots": [{"OwnerId": "other", "SnapshotId": "snap-v1"}]}]
+                raise PermissionError("SENSITIVE-PROVIDER-DETAIL")
+
+            return SimpleNamespace(paginate=snapshots)
+
+    client = Incomplete()
+    client.overrides["list_access_keys"] = (
+        {"AccessKeyMetadata": [{"Status": "Active", "CreateDate": "yesterday"}]}
+        if malformed
+        else PermissionError("SENSITIVE-PROVIDER-DETAIL")
+    )
+    result = estate_report(client)
+    assert (
+        result["status"] == "incomplete" and result["score"] is None and "SENSITIVE-PROVIDER-DETAIL" not in str(result)
+    )
+    assert set(result["failed_rule_ids"]) == {"IDN-032", "IDN-033", "STOR-017", "ENC-002"}
+    assert {row["status"] for row in result["evaluations"] if row["rule_id"] == "BAK-008"} == {"PASS"}
+    assert {row["status"] for row in result["evaluations"] if row["rule_id"] == "IDN-007"} == {"PASS"}
+
+
+@pytest.mark.parametrize("age,expected", [(90, "PASS"), (91, "FAIL"), (-1, "UNKNOWN")])
+def test_active_access_key_age_boundaries(age, expected):
+    from scanner.aws_client import oldest_active_key
+
+    client = Estate()
+    active = {"Status": "Active", "CreateDate": client.now - timedelta(days=age)}
+    client.overrides["list_access_keys"] = {"AccessKeyMetadata": [{"Status": "Inactive"}, active]}
+    assert [e["status"] for e in estate_report(client)["evaluations"] if e["rule_id"] == "IDN-033"] == [expected]
+    assert oldest_active_key([{"Status": "Expired"}, {"Status": "Inactive"}], client.now) is None
+    with pytest.raises(ValueError):
+        oldest_active_key([{"Status": "invalid"}], client.now)
+
+
+def test_encryption_defaults_apply_only_in_regions_with_volumes():
+    client = Estate()
+    client.overrides["describe_volumes"] = {"Volumes": []}
+    result = estate_report(client)
+    assert [e["status"] for e in result["evaluations"] if e["rule_id"] == "ENC-002"] == ["NOT_APPLICABLE"]
+    client.overrides["describe_volumes"] = PermissionError()
+    assert "ENC-002" in estate_report(client)["failed_rule_ids"]
+
+
+@pytest.mark.parametrize("protocol,low", [("-1", 0), ("tcp", 1), ("6", 0)])
+def test_all_tcp_is_critical_but_distinct_public_ports_do_not_imply_all_ports(protocol, low):
+    kind = "ec2/security-group"
+    inv = Inventory("aws", "test", {kind: READERS[kind]}, ())
+    inv.record("test", kind, "all", {"IpPermissions": [dict(OPEN, IpProtocol=protocol, FromPort=low, ToPort=65535)]})
+    inv.record("test", kind, "some", {"IpPermissions": [OPEN, dict(OPEN, FromPort=3389, ToPort=3389)]})
+    hits = ScanEngine(inventory=inv).run_scan()["findings"]
+    assert {f["severity"] for f in hits if f["resource_name"] == "all"} == {"CRITICAL"}
+    assert {f["severity"] for f in hits if f["resource_name"] == "some"} == {"HIGH"}
+    assert all(f["metadata"].get("all_tcp", False) == (f["resource_name"] == "all") for f in hits)

@@ -9,7 +9,7 @@ The server makes the following tools available to connected LLM hosts:
 
 | Tool | Description |
 |------|-------------|
-| `scan_subscription` | Trigger an Azure subscription scan and return the scan_id |
+| `scan_subscription` | Queue a scan of an authorized native account and return its scan ID |
 | `get_findings` | Return security findings, optionally filtered by severity or state |
 | `get_compliance_posture` | Return compliance score and gaps for cis, nist, iso27001, soc2, and other supported frameworks |
 | `get_attack_paths` | Return BFS attack paths for a completed scan |
@@ -20,6 +20,8 @@ This server is single-tenant and local: it serves exactly the one tenant named
 by `OPENSHIELD_TENANT_ID`, and the LLM caller never supplies or influences the
 tenant identifier. It is not a multi-tenant boundary; run one instance per
 tenant.
+
+The six tool names and the `subscription_id` argument remain unchanged. Pass an Azure UUID or a qualified account such as `aws:123456789012`, `contabo:12345` or `gcp:my-project`. Non-Azure access requires a deployment allowlist. Native scans use the [worker configuration](../docs/multicloud.md), including the Contabo pin. Collection-only accounts support stored findings. Compliance calculations remain Azure-specific, and paths and remediation depend on existing evidence and provider support.
 
 ## Prerequisites
 
@@ -34,7 +36,9 @@ tenant.
 | `DATABASE_URL` | Yes | PostgreSQL connection string, e.g. `postgresql://user:pass@host/db` |
 | `OPENSHIELD_TENANT_ID` | Yes | Tenant identifier passed to tool functions for audit logging; subscription-level isolation is enforced via subscription_id from the allowlist |
 | `OPENSHIELD_MCP_ROLE` | No | `viewer` (default), `operator`, or `admin`. Write tools (`scan_subscription`) require `operator`/`admin` |
-| `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` | No | Comma-separated allowlist of subscription IDs that may be scanned |
+| `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` | No | Comma-separated Azure subscription IDs |
+| `OPENSHIELD_AUTHORIZED_ACCOUNTS` | For non-Azure | Comma-separated provider-qualified account references |
+| `OPENSHIELD_CONTABO_CUSTOMER_ID` | For native Contabo | Exact customer ID pinned on the worker |
 
 ## Adding to Claude Desktop
 

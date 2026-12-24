@@ -424,3 +424,38 @@ def test_verified_unversioned_baseline_adoption_reaches_head(monkeypatch):
                 assert {"lease_expires_at", "compliance_mapping_snapshot"} <= columns
                 cur.execute("SELECT subscription_id, status FROM scans WHERE scan_id = %s", (scan_id,))
                 assert cur.fetchone() == (subscription_id, "completed")
+
+
+def test_provider_admission_upgrade_and_rollback_preserve_existing_scan_ids(monkeypatch):
+    before, after = "b9c1d3e5f7a8", "75712fae65d9"
+    with _scratch_database() as dsn:
+        _upgrade(dsn, before)
+        (first,) = _seed_active_scans(dsn, str(uuid.uuid4()), 1)
+        _upgrade(dsn, after)
+        assert _index_is_valid(dsn, "uq_scans_one_active_per_account")
+        assert _index_is_valid(dsn, "uq_scans_account_idempotency_key")
+        with monkeypatch.context() as settings:
+            settings.setenv("DATABASE_URL", dsn)
+            command.downgrade(_alembic_config(), "-1")
+        assert _current_revision(dsn) == before
+        assert _index_is_valid(dsn, _ACTIVE_INDEX)
+        assert _index_is_valid(dsn, "uq_scans_subscription_idempotency_key")
+        _upgrade(dsn, after)
+        with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT scan_id::text FROM scans WHERE status = 'pending'")
+            assert cur.fetchall() == [(first,)]
+            for provider in ("aws", "contabo"):
+                cur.execute(
+                    """INSERT INTO scans (scan_id, provider, subscription_id, started_at, status, idempotency_key)
+                       VALUES (%s, %s, '123456789012', CURRENT_TIMESTAMP, 'completed', 'retry')""",
+                    (str(uuid.uuid4()), provider),
+                )
+        with monkeypatch.context() as settings:
+            settings.setenv("DATABASE_URL", dsn)
+            with pytest.raises(RuntimeError, match="cross-provider retry keys"):
+                command.downgrade(_alembic_config(), before)
+        assert _current_revision(dsn) == after
+        assert _index_is_valid(dsn, "uq_scans_account_idempotency_key")
+        with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM scans")
+            assert cur.fetchone() == (3,)

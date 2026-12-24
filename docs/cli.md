@@ -55,12 +55,12 @@ Restrict permissions to approved resources and regions wherever supported. Use a
 | Area | IAM actions |
 | --- | --- |
 | Scope and discovery | `sts:GetCallerIdentity`, optional `organizations:ListAccounts` for scope discovery, `ec2:DescribeRegions`, `resource-explorer-2:Search`, `tag:GetResources` |
-| Identity | `iam:GetAccountSummary`, `iam:ListRoles`, `iam:ListUsers`, `iam:GetLoginProfile`, `iam:ListMFADevices`, `iam:ListAttachedUserPolicies` |
+| Identity | `iam:GetAccountSummary`, [`iam:GetAccountPasswordPolicy`](https://docs.aws.amazon.com/IAM/latest/APIReference/API_GetAccountPasswordPolicy.html), [`iam:ListAccessKeys`](https://docs.aws.amazon.com/IAM/latest/APIReference/API_ListAccessKeys.html), `iam:ListRoles`, `iam:ListUsers`, `iam:GetLoginProfile`, `iam:ListMFADevices`, `iam:ListAttachedUserPolicies` |
 | S3 | `s3:ListAllMyBuckets`, `s3:GetBucketPublicAccessBlock`, `s3:GetBucketPolicyStatus`, `s3:GetBucketAcl`, `s3:GetBucketVersioning` |
 | Compute and management | `ec2:DescribeInstances`, `ec2:DescribeImages`, `ec2:DescribeLaunchTemplates`, `autoscaling:DescribeAutoScalingGroups`, `cloudformation:ListStacks`, `ssm:DescribeInstanceInformation`, `ssm:DescribeInstancePatchStates` |
 | Network | `ec2:DescribeSecurityGroups`, `ec2:DescribeVpcs`, `ec2:DescribeFlowLogs`, `ec2:DescribeAddresses`, `ec2:DescribeSubnets`, `ec2:DescribeNetworkInterfaces`, `ec2:DescribeRouteTables`, `ec2:DescribeInternetGateways`, `ec2:DescribeNatGateways`, `ec2:DescribeNetworkAcls`, `ec2:DescribeVpcEndpoints`, `ec2:DescribeVpcPeeringConnections` |
 | Load balancing, edge and DNS | `elasticloadbalancing:DescribeLoadBalancers`, `elasticloadbalancing:DescribeTargetGroups`, `elasticloadbalancing:DescribeTargetHealth`, `route53:ListHostedZones`, `route53domains:ListDomains`, `cloudfront:ListDistributions` |
-| Storage and recovery | `ec2:DescribeVolumes`, `ec2:DescribeSnapshots`, `elasticfilesystem:DescribeFileSystems`, `backup:ListBackupPlans`, `backup:ListBackupVaults`, `backup:ListProtectedResources` |
+| Storage and recovery | `ec2:DescribeVolumes`, [`ec2:DescribeSnapshots`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSnapshots.html), [`ec2:GetEbsEncryptionByDefault`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_GetEbsEncryptionByDefault.html), `elasticfilesystem:DescribeFileSystems`, `backup:ListBackupPlans`, `backup:ListBackupVaults`, `backup:ListProtectedResources` |
 | Data services | `rds:DescribeDBInstances`, `rds:DescribeDBClusters`, `redshift:DescribeClusters`, `elasticache:DescribeReplicationGroups`, `elasticache:DescribeCacheClusters`, `dynamodb:ListTables` |
 | Containers and applications | `eks:ListClusters`, `eks:DescribeCluster`, `ecs:ListClusters`, `ecs:ListServices`, `ecr:DescribeRepositories`, `lambda:ListFunctions`, `sqs:ListQueues`, `sns:ListTopics`, `apigateway:GET` on the `/restapis` and `/apis` collections |
 | Audit and keys | `cloudtrail:DescribeTrails`, `cloudtrail:GetTrailStatus`, `logs:DescribeLogGroups`, `kms:ListKeys`, `kms:DescribeKey`, `kms:GetKeyRotationStatus`, `secretsmanager:ListSecrets` |
@@ -105,9 +105,14 @@ For example, an inbound rule allowing TCP ports 20–25 from all IPv4 or IPv6 ad
 | Provider | Current checks and boundaries |
 | --- | --- |
 | Azure | Existing manifest, subscription rules and legacy playbook links. Resource Graph and SDK rules can see different sets of resources. |
-| AWS | 25 default checks. Root MFA and access keys, user MFA and direct administrator policies, wildcard trust grants, S3 public access controls and versioning, SSH/RDP grants, subnet public IPv4 defaults, flow logs, CloudFront HTTPS, domain locks, EC2 metadata tokens, reported patch counts, EBS snapshots, EBS/EFS/RDS/Redshift/ElastiCache encryption, public databases, RDS backups, cache TLS, ECR tag immutability, EKS endpoint ranges, KMS and secret rotation, CloudTrail logging. |
-| Contabo | 10 default checks. Enabled-user TOTP and explicit administrator grants, firewall SSH/RDP grants and assignment, snapshot presence, domain locks, bucket ACLs, unconditional public policy grants and versioning. |
-| Google Cloud | Direct public project bindings, active user-managed service account keys, VPC firewall SSH/RDP grants, instance IP forwarding, subnet flow logs, bucket versioning, uniform access and local public access prevention, Cloud SQL backups, public IPv4 and TLS, GKE legacy authorization and public IP endpoint ranges, KMS rotation and Secret Manager rotation notifications. Other visible asset types appear as inventory only. |
+| AWS | 35 default controls, up to 37 with client policies. IAM including root, passwords and key age, S3 access and versioning, inbound grants, public IPs, subnet IPv4 defaults, flow logs, CloudFront HTTPS, domain locks, EC2 metadata and patch counts, EBS snapshots, volume use and encryption defaults, Backup Vault Lock, EBS/EFS/RDS/Redshift/ElastiCache encryption, public databases, RDS backups and deletion protection, cache TLS, ECR tag immutability, EKS endpoint ranges, KMS and secret rotation, CloudTrail logging. |
+| Contabo | 15 default controls, up to 18 with client policies. Enabled-user TOTP, verified email, administrator and all-resource roles, inbound grants and firewall assignment, snapshot presence, domain locks and listed DNSSEC keys, bucket ACLs, unconditional public policy grants and versioning. |
+| Google Cloud | 16 controls. Direct public project bindings, active user-managed service account keys, VPC firewall SSH/RDP grants, instance IP forwarding, subnet flow logs, bucket versioning, uniform access and local public access prevention, Cloud SQL backups, public IPv4 and TLS, GKE legacy authorization and public IP endpoint ranges, KMS rotation and Secret Manager rotation notifications. Other visible asset types appear as inventory only. |
+
+On AWS and Contabo, `NET-032` covers unrestricted TCP ports 1433, 1521, 3306, 5432, 6379 and 27017. `NET-033` covers TCP 445 and 2049. A single all-TCP grant from any address raises the associated portable findings to critical severity. Missing root MFA and active root access keys are also critical on AWS.
+
+- **AWS** flags an absent password policy or a minimum below 14 characters and active IAM user keys older than 90 whole days. It checks owned snapshots for public grants and regional default encryption where volumes exist. A disabled [deletion protection setting](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DBInstance.html) or missing [Vault Lock](https://docs.aws.amazon.com/aws-backup/latest/devguide/API_BackupVaultListMember.html) calls for a recovery policy review. Review reservations and retention with the owner before acting on an [unassociated Elastic IP](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Address.html) or [available volume](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Volume.html). These checks do not estimate savings.
+- **Contabo** checks for a role with access to all resources on an enabled non-administrator. The DNSSEC check looks for listed keys on ready domains in the [Contabo API](https://api.contabo.com/). It cannot verify the delegation chain.
 
 These are configuration checks. A firewall grant alone cannot establish effective reachability. Review rule priority, attachments and guest firewalls. Bucket policy inheritance, centralized AWS root management, central flow logging and secret rotation handlers require context. A snapshot alone cannot prove recoverability. The CLI does not inspect guest operating systems, objects or secret values.
 
@@ -120,12 +125,75 @@ For AWS and Contabo, `coverage.resource_counts` counts inventory rows by type. `
 
 `BAK-008` looks for at least one completed AWS EBS snapshot per volume or an unexpired Contabo snapshot per eligible instance. Add `--max-snapshot-age-days 7` to either scan to select `BAK-009` with a seven-day limit. Choose the limit from the client's recovery policy. The check is inapplicable without a current snapshot. An invalid timestamp or denied read cannot earn a pass. [Contabo Auto Backup](https://docs.contabo.com/docs/servers-hosting/vps-auto-backup/) is a separate service. Snapshot presence and backup timestamps alone cannot establish whether restoration works.
 
+Choose optional thresholds with the client. `--min-snapshot-valid-days 2` enables `BAK-011` on Contabo and asks whether a current snapshot will remain valid for at least two more days. `--owner-tag Owner` enables `GOV-011` on AWS or Contabo. Repeat it to accept any approved tag. AWS requires a matching tag key with a nonempty value. Contabo requires an assigned tag with the exact name. A tag cannot verify the responsible team.
+
 ### Client validation
 
 1. Have the client select an approved account or customer and compare the reported resource counts with its console inventory for the same scope and time. Investigate missing regions, restricted views, tag filters and denied calls.
 2. Pick a known server in each environment. Match its attached disks and network controls to the resource IDs in the report. Confirm the last patch and recovery evidence where available.
 3. Inspect `coverage.gaps`, `coverage.unsupported`, `UNKNOWN` and `ERROR` alongside findings. A known SSH grant remains a finding even if a second permission is malformed. A port without enough evidence remains unknown.
 4. Preview remediation for a verified finding, have the client review the action, then rescan after any approved change. Keep reports in the client's approved storage.
+
+## One client report
+
+Agree on account boundaries, expected server counts and owners before comparing findings. Keep scan files and the plan in a private directory. An approved plan describes the scope for reporting. It cannot grant access or authenticate a file.
+
+Use one explicit-provider scan per account. In this example the AWS client approved only `eu-west-1` for regional checks. Account-wide reads still run. Replace the example IDs, tag names and policy values.
+
+```sh
+umask 077
+openshield scan --provider aws --profile client-audit --account-id 123456789012 \
+  --region eu-west-1 --owner-tag Owner --max-snapshot-age-days 7 --format json > aws.json
+openshield scan --provider contabo --customer-id 12345 --owner-tag orders-team \
+  --max-snapshot-age-days 7 --min-snapshot-valid-days 2 --format json > contabo.json
+```
+
+Save the plan as `client.json`. Use unique display names without secrets or account identifiers. The report includes those labels verbatim.
+
+```json
+{
+  "client": "Example",
+  "max_scan_age_days": 7,
+  "targets": [
+    {
+      "account": "aws:123456789012",
+      "name": "Orders",
+      "owner": "Platform",
+      "environment": "Production",
+      "critical": true,
+      "regions": ["eu-west-1"],
+      "expected_servers": 2,
+      "required_controls": ["NET-001", "CMP-009"]
+    },
+    {
+      "account": "contabo:12345",
+      "name": "Storefront",
+      "owner": "Operations",
+      "expected_servers": 3,
+      "required_controls": ["NET-032", "BAK-011"]
+    }
+  ]
+}
+```
+
+```sh
+openshield report --plan client.json aws.json contabo.json
+openshield report --plan client.json aws.json contabo.json --format json > report.json
+```
+
+- Add `azure:<subscription UUID>` or `gcp:<project ID>` and the matching scan files for other approved targets. Use `scan --provider azure` for the coverage fields. A target may instead specify its exact CLI `scope`, such as `gcp://projects/123456789012`. Hosted Google Cloud reporting requires project IDs. Keep Contabo customer case exact for CLI files.
+- Only `client`, a nonempty `targets` list and each target's name and account or scope are mandatory. The optional age limit uses scan start time or an earlier inventory read time. Without `regions`, AWS expects every enabled region. Server counts apply to AWS and Contabo. Required controls use the scan's original IDs. A required `CMP-009` also checks for missing patch evidence on individual EC2 instances.
+- Exit `2` with a report means at least one target is missing, stale, incomplete or outside a stated requirement. Confirmed findings remain visible. Foreign accounts, unexpected AWS regions, duplicate inputs and inconsistent evidence reject the report before it prints any client results.
+- A directly assessed resource has at least one pass or fail. Review the remaining inventory and every gap. No combined score is computed. The report groups equivalent findings, then sorts by highest severity, critical targets, affected targets, linked servers and finding count. Linked servers can overlap across priorities.
+- Reports use only the files supplied on the command line. To use saved scans in the console or API, follow [Connect your clouds](multicloud.md#client-report).
+
+### Optional collection export
+
+```sh
+openshield export --account contabo:12345 contabo.json > collection.json
+```
+
+Export validates one complete AWS, Contabo or Google Cloud scan against the local [collection contract](../contracts/collection.v1.json). The expected account must match. Use all current default controls and all enabled AWS regions. A withheld score, unresolved checks, inventory-only types or an incomplete scan block export. Keep that evidence locally or run the native hosted scanner. Collection v1 carries resource IDs and findings and cannot preserve inventory coverage. Protect the file accordingly. No command above uploads data. [Delivery](multicloud.md#collection-delivery) is a separate operator action.
 
 ## Output and exit status
 

@@ -229,9 +229,30 @@ Example response:
 
 ---
 
+A scan with status `incomplete` is terminal. Read its known findings with `GET /api/findings?scan_id=<uuid>`. The default current findings view still uses the latest completed scan. New Azure and inventory scans include aggregate counts and evidence gaps in `compliance_mapping_snapshot._scan_rule_outcomes.coverage`. A withheld score is `null`.
+
+## POST /api/scans/report
+
+An authenticated viewer, operator or admin can post a [client plan](cli.md#one-client-report) as JSON. This is a read-only operation. It accepts no scans, file paths or cloud credentials.
+
+```json
+{
+  "client": "Example",
+  "max_scan_age_days": 7,
+  "targets": [
+    {"name": "Store", "account": "contabo:12345", "owner": "Shop team"},
+    {"name": "Orders", "account": "aws:123456789012", "critical": true}
+  ]
+}
+```
+
+The server checks all requested accounts before loading evidence. A forbidden target rejects the whole request with `403`. Invalid plans and unverified AWS region selections return `400`. A `200` response includes `client`, `status`, `summary`, `targets`, `priorities`, `limitations` and a printable `text` version. Always check `status`.
+
+For each approved account, the report uses the latest completed or incomplete scan. A missing target, failed newer attempt, unmeasured coverage or unmet requirement makes the report `incomplete`. The report counts findings across all pages and excludes raw resource IDs and descriptions. Client labels come directly from the plan.
+
 ## POST /api/scans/trigger
 
-Admits an asynchronous scan against the configured subscription. Execution happens in a background worker process; the response returns as soon as the scan is durably recorded.
+Queues a scan against an authorized account. The response returns after the database records the request and a worker performs the scan.
 
 Request body (optional — falls back to `AZURE_SUBSCRIPTION_ID`):
 
@@ -241,9 +262,7 @@ Request body (optional — falls back to `AZURE_SUBSCRIPTION_ID`):
 }
 ```
 
-For AWS and Google Cloud, send `{"account": "aws:123456789012"}` or
-`{"account": "gcp:my-project"}` instead. Other providers return `400`, because
-an outside collector scans them.
+For AWS, Google Cloud or a [pinned Contabo customer](multicloud.md#contabo), send `{"account":"aws:123456789012"}`, `{"account":"gcp:my-project"}` or `{"account":"contabo:12345"}`. Use one account field. `GET /api/accounts` lists account capabilities and `inventory_mode`. Import-only accounts return `400`. Inventory mode rejects `attack_test: true` with `400`.
 
 `"attack_test": true` adds an [attack test](attack-test.md). It needs the `admin`
 role. It returns `409` with `account_not_listed` if the account is not on the
@@ -252,21 +271,21 @@ result is `attack_report` on the scan.
 
 ### Admission semantics
 
-Admission is serialized per subscription and enforced by the database, so concurrent and replayed triggers converge on one logical scan rather than creating duplicates:
+Admission uses the provider and case-normalized account ID together.
 
-- **At most one active scan per subscription.** While a `pending` or `running` scan exists, a further trigger returns that existing scan instead of queueing another.
-- **`Idempotency-Key` (optional request header, 1–200 characters).** A repeat of the same key for the same subscription returns the original scan. The key is scoped to the subscription; the same key under a different subscription is a different request. A trigger carries no request input other than `subscription_id`, so a key that resolves to an existing scan is always a replay of the same logical request and there is no changed-payload conflict to report.
-- **`OPENSHIELD_MAX_SCANS_PER_SUBSCRIPTION_PER_HOUR`** adds an optional hourly admission quota. Unset or `0` (the default) applies no time-window limit; the one-active-scan rule still applies.
+- **One active scan per account**. A trigger returns the existing pending or running scan while that account is busy.
+- **Optional `Idempotency-Key` header**. Use 1–200 characters. A retry on the same account returns the original scan and its current status. Other providers and accounts have independent keys.
+- **Hourly quota**. `OPENSHIELD_MAX_SCANS_PER_SUBSCRIPTION_PER_HOUR` applies per provider and account. Unset or `0` disables the time-window limit.
 
 ### Responses
 
 | Status | When | Body |
 | --- | --- | --- |
 | `202 Accepted` | A new scan was admitted and queued. | `scan_id`, `status: "pending"`, `message` |
-| `200 OK` | The request resolved to an existing logical scan — an `Idempotency-Key` replay of the same request, or a trigger while a scan is already active for the subscription. | `scan_id`, `status` (the existing scan's `pending`/`running`), `message: "Existing logical scan returned."` |
+| `200 OK` | The request resolved to an existing logical scan — an `Idempotency-Key` replay of the same request, or a trigger while a scan is already active for the account. | `scan_id`, `status`, `message: "Existing logical scan returned."` |
 | `400 Bad Request` | Malformed body, invalid `subscription_id`, missing subscription, or an `Idempotency-Key` outside 1–200 characters. | `error` |
-| `403 Forbidden` | `subscription_id` is not on the `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` allowlist. | `error` |
-| `429 Too Many Requests` | The configured hourly quota for this subscription is exhausted. | `error: "Scan quota exceeded for this subscription."` |
+| `403 Forbidden` | The requester lacks access to the account. | `error` |
+| `429 Too Many Requests` | The configured hourly quota for this account is exhausted. | `error: "Scan quota exceeded for this subscription."` |
 
 New scan (`202`):
 
@@ -350,7 +369,7 @@ Poll `GET /api/scans/<scan_id>` for `cve_enrichment_status` (`PENDING`, `ENRICHI
 
 ## GET /api/score
 
-Returns the overall security posture score from 0 to 100. Under [severity contract v1](severity-contract.md), the score starts at 100 and deducts 20 per CRITICAL finding, 10 per HIGH finding, 5 per MEDIUM finding, and 2 per LOW finding; INFO findings deduct zero. Scoped to the most recent **completed** scan — if no completed scan exists yet, this returns `status: "NO_SCAN_DATA"` with `score: null` rather than a misleading 100 (a scan with no findings and no evidence at all would otherwise be indistinguishable).
+A completed inventory with an intentionally withheld score returns `status: "INCOMPLETE"` and `score: null`. Otherwise the endpoint returns the overall security posture score from 0 to 100. Under [severity contract v1](severity-contract.md), the score starts at 100 and deducts 20 per CRITICAL finding, 10 per HIGH finding, 5 per MEDIUM finding, and 2 per LOW finding; INFO findings deduct zero. Scoped to the most recent **completed** scan — if no completed scan exists yet, this returns `status: "NO_SCAN_DATA"` with `score: null` rather than a misleading 100 (a scan with no findings and no evidence at all would otherwise be indistinguishable).
 
 Query parameters:
 

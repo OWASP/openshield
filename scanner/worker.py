@@ -26,7 +26,8 @@ from api.observability import (
     configure_logging,
     init_sentry,
 )
-from openshield.accounts import AZURE, account_ref
+from openshield.accounts import AZURE, account_ref, inventory_mode
+from openshield.report import add_azure_coverage, coverage_summary
 from scanner import attack_test, automation, investigation_worker
 from scanner.hosted_cloud import ScanUnavailable, cloud_engine
 from scanner.engine import ScanEngine
@@ -213,11 +214,26 @@ def run_worker():
             heartbeat.start()
             try:
                 provider = scan.get("provider", AZURE)
+                if scan.get("attack_authorized_by") and inventory_mode(provider):
+                    raise ScanUnavailable("Inventory scans are read-only.")
                 if provider == AZURE:
                     engine = ScanEngine(subscription_id)
                 else:
+                    # A job may outlive its authorization or run on a worker
+                    # with a narrower account list than the API.
+                    allowed = deployment_accounts()
+                    ref = account_ref(provider, subscription_id)
+                    if scan.get("attack_authorized_by") and ref not in (allowed or ()):
+                        raise ScanUnavailable("This account may no longer be attack tested.")
+                    if allowed is not None and ref not in allowed:
+                        raise ScanUnavailable("This worker is no longer authorized for the account.")
                     engine = cloud_engine(provider, subscription_id)
                 result = engine.run_scan(scan_id)
+                if provider == AZURE and "snapshot_status" in result:
+                    evidence = result.copy()
+                    add_azure_coverage(evidence, engine.snapshot)
+                    result["coverage_summary"] = coverage_summary(evidence)
+                    del evidence
                 if scan.get("attack_authorized_by"):
                     # The allowlist may have changed since the request.
                     if account_ref(provider, subscription_id) not in (deployment_accounts() or ()):
@@ -228,7 +244,7 @@ def run_worker():
 
                 # Update result with completion metadata
                 result["completed_at"] = datetime.now(timezone.utc).isoformat()
-                result["status"] = "completed"
+                result.setdefault("status", "completed")
 
                 if not heartbeat.stop():
                     # Do not start another scan while a database call in this
@@ -248,10 +264,11 @@ def run_worker():
                 # Lifecycle application is now durable: save_scan() enqueues a
                 # lifecycle_job in the same transaction, so apply_scan() will
                 # run even if this worker crashes immediately after saving.
-                SCANS_TOTAL.labels(status="completed").inc()
+                SCANS_TOTAL.labels(status=result["status"]).inc()
                 logger.info(
-                    "Successfully completed scan %s",
+                    "Finished scan %s with status %s",
                     scan_id,
+                    result["status"],
                     extra={"scan_id": scan_id},
                 )
             except LostLease:

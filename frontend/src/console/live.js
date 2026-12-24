@@ -1,7 +1,7 @@
 import { api } from '../utils/api';
 
 const providers = { azure: 'Azure', aws: 'AWS', gcp: 'GCP', contabo: 'Contabo' };
-const scanStates = { pending: 'Queued', running: 'Running', completed: 'Completed', failed: 'Failed' };
+const scanStates = { pending: 'Queued', running: 'Running', completed: 'Completed', incomplete: 'Incomplete', failed: 'Failed' };
 const reviewStates = { PROPOSED: 'Pending', APPROVED: 'Approved', REJECTED: 'Rejected' };
 const findingStates = { Pending: 'Submitted', Approved: 'Accepted', Rejected: 'Rejected' };
 // Shared by refused requests and by changes the worker stopped.
@@ -71,17 +71,51 @@ export const accountRef = (provider, id) => id ? ((provider || 'azure') + ':' + 
 export const providerName = provider => providers[provider] || provider;
 export const isActive = task => ['Queued', 'Running'].includes(task.status);
 
+export function inventoryTarget(account, accounts) {
+  const ref = account.trim().toLowerCase();
+  return ref.startsWith('contabo:') || accounts.some(a => a.id === ref && a.inventoryMode);
+}
+
+export function coverageFacts(coverage) {
+  if (!coverage) return [];
+  const { servers, regions, excluded_regions: excluded, gaps } = coverage;
+  const noInventory = coverage.inventory_status === 'unavailable' ? 'Inventory unavailable' : 'No inventory records';
+  const facts = [
+    ['Assets with a pass or fail', coverage.inventory ? coverage.directly_assessed + ' of ' + coverage.inventory : noInventory],
+    ['Inventory only', coverage.inventory_only],
+    ['Controls with a pass or fail', coverage.controls_with_decisions + ' of ' + coverage.controls_selected],
+  ];
+  if (coverage.server_inventory_incomplete) facts.push(['Server inventory', 'Incomplete']);
+  if (servers?.discovered) {
+    facts.push(['Servers with findings', servers.with_findings + ' of ' + servers.discovered]);
+    if (servers.patch_evidence) facts.push(['Servers with patch evidence', (servers.patch_evidence.reported || 0) + ' of ' + servers.discovered]);
+  }
+  if (regions) facts.push(['Scanned regions', regions.join(', ') || 'None verified']);
+  if (excluded?.length) facts.push(['Excluded regions', excluded.join(', ')]);
+  if (coverage.read_time) facts.push(['Inventory timestamp', coverage.read_time]);
+  if (coverage.max_snapshot_age_days) facts.push(['Maximum snapshot age in days', coverage.max_snapshot_age_days]);
+  if (coverage.min_snapshot_valid_days) facts.push(['Minimum remaining snapshot life in days', coverage.min_snapshot_valid_days]);
+  for (const [reason, count] of Object.entries(gaps || {})) {
+    facts.push(['Gap · ' + reason.toLowerCase().replaceAll('_', ' '), count]);
+  }
+  if (coverage.score_withheld) facts.push(['Score', 'Withheld due to missing evidence or inventory-only assets']);
+  return facts;
+}
+
 export function liveTask(scan) {
   const id = String(scan.scan_id);
   const provider = providerName(scan.provider || 'azure');
+  const outcomes = scan.compliance_mapping_snapshot?._scan_rule_outcomes;
   return {
     id, name: 'Scan ' + id.slice(0, 8), started: scan.started_at, account: accountRef(scan.provider, scan.subscription_id),
     status: scanStates[scan.status] || 'Unknown', category: 'Cloud scan',
-    description: provider + ({ Azure: ' subscription assessment', AWS: ' account assessment', GCP: ' project assessment' }[provider] || ' collection'), goals: [],
-    total: scan.status === 'completed' ? scan.total_findings : null,
+    description: provider + (outcomes?.coverage ? ' inventory assessment'
+      : { Azure: ' subscription assessment', AWS: ' account assessment', GCP: ' project assessment' }[provider] || ' collection'), goals: [],
+    total: ['completed', 'incomplete'].includes(scan.status) ? scan.total_findings : null,
     completed: scan.completed_at, error: scan.error_message,
     attack: scan.attack_report || null,
-    failedRules: scan.compliance_mapping_snapshot?._scan_rule_outcomes?.failed_rule_ids || [],
+    failedRules: outcomes?.failed_rule_ids || [],
+    coverage: outcomes?.coverage,
   };
 }
 
@@ -191,6 +225,7 @@ function liveAccount(row) {
   return {
     id: row.ref, name: row.account_id, provider: providerName(row.provider), accountId: row.account_id,
     capabilities: row.capabilities, status: scanStates[row.latest_status] || 'Not assessed',
+    inventoryMode: Boolean(row.inventory_mode),
     scanId: row.latest_scan_id, error: row.latest_error, synced: row.last_completed_at,
   };
 }
