@@ -4,7 +4,10 @@ import logging
 import os
 from flask import Blueprint, g, jsonify
 
+from api.access import AccountForbidden, assessment, forbidden_account, requested_accounts
 from api.models.finding import DatabaseManager
+from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError
+from openshield.accounts import AZURE
 
 drift_bp = Blueprint("drift", __name__)
 logger = logging.getLogger(__name__)
@@ -17,134 +20,95 @@ def _get_db() -> DatabaseManager:
     return g.db
 
 
-def _ts(value) -> str:
-    """Normalise a datetime or string to an ISO-8601 string."""
-    return value.isoformat() if hasattr(value, "isoformat") else str(value)
+def _event(row: dict, change: str, changed_at: str) -> dict:
+    parts = (row["resource_id"] or "").split("/")
+    return {
+        "type": change,
+        "severity": row["severity"],
+        "provider": row["provider"],
+        "subscription_id": row["subscription_id"],
+        "scan_id": str(row["scan_id"]),
+        "finding_id": row["id"],
+        "resource_name": row["resource_name"],
+        "resource_type": row["resource_type"],
+        "resource_group": parts[4] if len(parts) > 4 else "",
+        "field": "security_policy",
+        "old_value": row["severity"] if change == "REMOVED" else None,
+        "new_value": row["severity"] if change == "ADDED" else None,
+        "changed_by": "azure-policy-scan" if row["provider"] == AZURE else f"{row['provider']}-scan",
+        "changed_at": changed_at,
+        "rule_violated": row["rule_id"],
+    }
 
 
 @drift_bp.get("/api/drift")
 def get_drift():
-    """Return configuration drift derived by comparing the two most recent scans.
+    """Compare the two most recent completed scans of each account.
 
     ADDED   = (rule_id, resource_id) in the latest scan but not the previous one.
     REMOVED = (rule_id, resource_id) in the previous scan but not the latest one.
 
-    If only one scan exists the response returns an empty event list.
+    Scans are only ever compared within one account. An account with fewer than
+    two completed scans contributes no events.
     """
     try:
         import psycopg2.extras
 
+        accounts = requested_accounts()
         db = _get_db()
-        conn = db._get_conn()
+        scans = db.get_latest_completed_scans(accounts, per_account=2)
+        by_account: dict = {}
+        for scan in scans:
+            by_account.setdefault((scan["provider"], scan["subscription_id"].lower()), []).append(scan)
+        pairs = [pair for pair in by_account.values() if len(pair) == 2]
 
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(
-                "SELECT scan_id, started_at FROM scans WHERE total_findings > 0 ORDER BY started_at DESC LIMIT 2"
-            )
-            scans = cur.fetchall()
+        findings: dict = {}
+        if pairs:
+            with db._get_conn().cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT f.id, f.rule_id, f.resource_id, f.resource_name, f.resource_type,
+                           f.category, f.severity, f.scan_id, s.provider, s.subscription_id
+                    FROM findings f JOIN scans s ON s.scan_id = f.scan_id
+                    WHERE f.scan_id = ANY(%s::uuid[])
+                    ORDER BY f.rule_id, f.resource_id
+                    """,
+                    ([str(scan["scan_id"]) for pair in pairs for scan in pair],),
+                )
+                for row in cur.fetchall():
+                    findings.setdefault(str(row["scan_id"]), {})[(row["rule_id"], row["resource_id"])] = row
 
-        if len(scans) < 2:
-            last_checked = _ts(scans[0]["started_at"]) if scans else None
-            return jsonify(
-                {
-                    "summary": {"total": 0, "added": 0, "removed": 0, "modified": 0, "last_checked": last_checked},
-                    "events": [],
-                }
-            )
+        added, removed = [], []
+        for latest, previous in pairs:
+            now = findings.get(str(latest["scan_id"]), {})
+            before = findings.get(str(previous["scan_id"]), {})
+            changed_at = latest["started_at"].isoformat()
+            added += [_event(row, "ADDED", changed_at) for key, row in now.items() if key not in before]
+            removed += [_event(row, "REMOVED", changed_at) for key, row in before.items() if key not in now]
 
-        latest_id = str(scans[0]["scan_id"])
-        previous_id = str(scans[1]["scan_id"])
-        last_checked = _ts(scans[0]["started_at"])
-        prev_ts = _ts(scans[1]["started_at"])
-
-        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(
-                """
-                SELECT rule_id, resource_id, resource_name, resource_type,
-                       category, severity, scan_id
-                FROM findings
-                WHERE scan_id IN (%s, %s)
-                """,
-                (latest_id, previous_id),
-            )
-            rows = cur.fetchall()
-
-        # Build lookup: key = (rule_id, resource_id) → row, per scan
-        latest_map: dict = {}
-        previous_map: dict = {}
-        for row in rows:
-            key = (row["rule_id"], row["resource_id"])
-            if str(row["scan_id"]) == latest_id:
-                latest_map[key] = row
-            else:
-                previous_map[key] = row
-
-        added_keys = set(latest_map) - set(previous_map)
-        removed_keys = set(previous_map) - set(latest_map)
-
-        def _rg(resource_id: str) -> str:
-            parts = (resource_id or "").split("/")
-            return parts[4] if len(parts) > 4 else ""
-
-        events = []
-        event_id = 1
-
-        for key in sorted(added_keys, key=lambda k: k[0]):
-            row = latest_map[key]
-            events.append(
-                {
-                    "id": event_id,
-                    "type": "ADDED",
-                    "severity": row["severity"],
-                    "resource_name": row["resource_name"],
-                    "resource_type": row["resource_type"],
-                    "resource_group": _rg(row["resource_id"]),
-                    "field": "security_policy",
-                    "old_value": None,
-                    "new_value": row["severity"],
-                    "changed_by": "azure-policy-scan",
-                    "changed_at": last_checked,
-                    "rule_violated": row["rule_id"],
-                }
-            )
-            event_id += 1
-
-        for key in sorted(removed_keys, key=lambda k: k[0]):
-            row = previous_map[key]
-            events.append(
-                {
-                    "id": event_id,
-                    "type": "REMOVED",
-                    "severity": row["severity"],
-                    "resource_name": row["resource_name"],
-                    "resource_type": row["resource_type"],
-                    "resource_group": _rg(row["resource_id"]),
-                    "field": "security_policy",
-                    "old_value": row["severity"],
-                    "new_value": None,
-                    "changed_by": "azure-policy-scan",
-                    "changed_at": prev_ts,
-                    "rule_violated": row["rule_id"],
-                }
-            )
-            event_id += 1
-
-        # Sort all events by changed_at desc
-        events.sort(key=lambda e: e["changed_at"] or "", reverse=True)
+        events = sorted(added + removed, key=lambda event: event["changed_at"], reverse=True)
+        for number, event in enumerate(events, start=1):
+            event["id"] = number
 
         return jsonify(
             {
                 "summary": {
                     "total": len(events),
-                    "added": len(added_keys),
-                    "removed": len(removed_keys),
+                    "added": len(added),
+                    "removed": len(removed),
                     "modified": 0,
-                    "last_checked": last_checked,
+                    "last_checked": scans[0]["started_at"].isoformat() if scans else None,
+                    "accounts_compared": len(pairs),
                 },
                 "events": events,
+                "assessments": [assessment(pair[0]) for pair in by_account.values()],
             }
         )
 
+    except AccountForbidden:
+        return forbidden_account()
+    except ValidationError:
+        return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
         logger.error("Failed to compute drift: %s", exc)
         return jsonify({"error": "Failed to retrieve drift"}), 500

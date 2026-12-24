@@ -7,8 +7,32 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Finding reviews in the API and console: operators submit, admins approve or reject with a note, and the decision commits with its audit row. Nothing executes a playbook.
+- Investigations: a stored, restartable, read-only check of one Azure blob container for anonymous access, with a versioned proposal. An admin can approve the change. OpenShield records the decision and does not change cloud settings: a person runs the command, and a fresh check confirms it. See `docs/investigations.md`.
+- Self-hosted install: `deploy/install.sh` runs the console, API, worker, database and HTTPS proxy on one host, and `python -m api.token` issues sign-in tokens. The image now includes the console. See `docs/deployment/self-hosted.md`.
+- Attack test: an admin can have a scan check from the internet, without signing in or changing anything, whether exposed storage and ports can be reached. The scan page shows each route in, its cause and fix, and possible backdoors. See `docs/attack-test.md`.
+- Investigations and approved fixes for public S3 and Google Cloud Storage buckets.
+- Self-hosted installs without Azure keep finding history. It failed before because no tenant ID was set.
+- `python -m openshield.check` tests the connection to every listed account. The install script runs it.
+- The agent's `get_attack_paths` tool returns stored paths and attack test results instead of "not available".
+- Multicloud: built-in read-only scanners for AWS (17 checks) and Google Cloud (11 checks), and `python -m openshield.ocsf` to send OCSF results of any other cloud. A scan page now lists the checks that could not run. See `docs/multicloud.md`.
+- Every console page now has a backend. Agents, models, skills, tools, MCP servers, notification channels, interception rules, files, chat history and settings are stored on the server. The worker delivers notifications, runs triggered agents and answers a Telegram bot. Interception rules are enforced on reviews, approvals, agent tools and before every write. See `docs/console-services.md`.
+- `GET /api/accounts`, `/api/worker` and `/api/activity`, and `POST /api/collections` with a versioned contract for collectors of any provider except Azure. Contabo has fixture validation only.
+- The console requests scans, follows them to a finding, and reopens records by URL. The posture pages now open inside the console.
+
+### Changed
+
+- Every read, aggregate and write is limited to the caller's cloud accounts. `/api/findings`, `/api/resources`, `/api/prioritization` and `/api/drift` use the latest completed scan of each visible account.
+- Migrations `a1b4c7d9e2f3` (scan provider), `c3e5f7a9b1d2` (review decisions), `d5e7f9a1b3c4` (investigations), `e6f8a0b2c4d5` (console workspace), `f7a9b1c3d5e6` (any provider), `a8b0c2d4e6f7` (attack tests) and `b9c1d3e5f7a8` (report account and refresh requester).
+- Shared console settings need an administrator of every account.
+- `/api/score` reports `INCOMPLETE` with no score when checks in the latest scan could not run.
+
 ### Fixed
 
+- `/api/compliance/<framework>` returned `500` for completed scans.
+- Playbooks with non-ASCII text were garbled on hosts whose default encoding is not UTF-8.
 - Follow all Microsoft Graph role-definition, role-assignment and PIM eligibility pages in AZ-IDN-004/005. Privileged guests on later pages are detected and later-page PIM eligibility no longer produces false missing-PIM findings. Failed or malformed collection pages now mark the rule failed instead of silently returning no findings; unsafe or repeated continuation links are rejected.
 
 ## [0.4.0]

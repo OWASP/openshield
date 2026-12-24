@@ -1,0 +1,4 @@
+# Containers run these, so they keep Unix line endings on every host.
+*.sh text eol=lf
+Dockerfile text eol=lf
+Caddyfile text eol=lf

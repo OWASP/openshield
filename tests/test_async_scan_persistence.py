@@ -138,7 +138,7 @@ def test_get_scan_status_reads_from_database(client, auth_headers, monkeypatch):
     assert resp.get_json()["status"] == "running"
     db_class.assert_called_once_with("postgresql://ci:ci@localhost/ci_db")
     mock_db.connect.assert_called_once()
-    mock_db.get_scan.assert_called_once_with(scan_id)
+    mock_db.get_scan.assert_called_once_with(scan_id, accounts=None)
 
 
 def test_get_scan_status_returns_not_found_for_missing_database_row(client, auth_headers, monkeypatch):
@@ -153,7 +153,7 @@ def test_get_scan_status_returns_not_found_for_missing_database_row(client, auth
 
     assert resp.status_code == 404
     assert resp.get_json() == {"error": "Scan not found"}
-    mock_db.get_scan.assert_called_once_with(scan_id)
+    mock_db.get_scan.assert_called_once_with(scan_id, accounts=None)
 
 
 def test_claim_next_pending_scan_increments_attempt_count():

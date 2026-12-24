@@ -12,6 +12,8 @@ import logging
 import os
 import uuid
 
+from openshield.accounts import AZURE, SCANNED
+
 logger = logging.getLogger(__name__)
 
 
@@ -25,7 +27,11 @@ def _get_valid_frameworks() -> frozenset:
         from api.models.finding import FRAMEWORK_FILE_MAP  # noqa: PLC0415
 
         return frozenset(FRAMEWORK_FILE_MAP.keys())
-    except (ImportError, AttributeError):
+    except (ImportError, AttributeError) as exc:
+        logger.warning(
+            "Failed to load FRAMEWORK_FILE_MAP (%s); falling back to minimal framework set",
+            exc,
+        )
         return frozenset({"cis", "iso27001"})
 
 
@@ -47,7 +53,7 @@ def _configured_hourly_quota() -> int:
     return max(0, quota)
 
 
-def scan_subscription(db_manager, subscription_id: str, tenant_id: str) -> dict:
+def scan_subscription(db_manager, subscription_id: str, tenant_id: str, cloud: str = AZURE) -> dict:
     """Queue a scan through the shared admission path.
 
     Unlike the other tools, the first argument is a ``DatabaseManager`` (not a
@@ -60,9 +66,13 @@ def scan_subscription(db_manager, subscription_id: str, tenant_id: str) -> dict:
     """
     from api.models.finding import ScanQuotaExceeded
 
+    if cloud not in SCANNED:
+        return {"error": "an outside collector scans this account"}
     scan_id = str(uuid.uuid4())
     try:
-        row, created = db_manager.admit_scan(scan_id, subscription_id, max_scans_per_hour=_configured_hourly_quota())
+        row, created = db_manager.admit_scan(
+            scan_id, subscription_id, provider=cloud, max_scans_per_hour=_configured_hourly_quota()
+        )
     except ScanQuotaExceeded:
         # Keep the specific quota message so the agent/MCP caller can surface it.
         raise
@@ -88,6 +98,7 @@ def get_findings(
     tenant_id: str,
     severity: str = None,
     state: str = None,
+    cloud: str = AZURE,
 ) -> list | dict:
     """Return findings from the most recent completed scan for the subscription.
 
@@ -105,12 +116,12 @@ def get_findings(
     """
     check_sql = (
         "SELECT scan_id FROM scans"  # nosec B608
-        " WHERE subscription_id = %s AND status = 'completed'"
+        " WHERE subscription_id = %s AND provider = %s AND status = 'completed'"
         " ORDER BY started_at DESC LIMIT 1"
     )
     try:
         with db_conn.cursor() as cur:
-            cur.execute(check_sql, (subscription_id,))
+            cur.execute(check_sql, (subscription_id, cloud))
             scan_row = cur.fetchone()
     except Exception:
         try:
@@ -170,7 +181,9 @@ def get_findings(
         return [{"error": "db_error"}]
 
 
-def get_compliance_posture(db_manager, framework: str, subscription_id: str, tenant_id: str) -> dict:
+def get_compliance_posture(
+    db_manager, framework: str, subscription_id: str, tenant_id: str, cloud: str = AZURE
+) -> dict:
     """Return compliance posture using DatabaseManager.get_compliance_score.
 
     The first argument must be a DatabaseManager so that the richer
@@ -186,6 +199,8 @@ def get_compliance_posture(db_manager, framework: str, subscription_id: str, ten
     A read FAILURE returns {"framework": ..., "error": "db_error"} instead of a
     zeroed score so callers can distinguish "db down" from "posture is clean".
     """
+    if cloud != AZURE:
+        return {"framework": framework, "error": "compliance frameworks cover Azure accounts only"}
     if framework.lower() not in _VALID_FRAMEWORKS:
         raise ValueError(f"Unknown compliance framework: {framework!r}. Valid options: {sorted(_VALID_FRAMEWORKS)}")
 
@@ -207,28 +222,62 @@ def get_compliance_posture(db_manager, framework: str, subscription_id: str, ten
         return {"framework": framework, "error": "db_error"}
 
 
-def get_attack_paths(db_conn, scan_id: str, tenant_id: str) -> dict:
-    """Return BFS attack paths for a scan.
+def get_attack_paths(db_conn, scan_id: str, subscription_id: str, tenant_id: str, cloud: str = AZURE) -> dict:
+    """Return the routes an attack test confirmed and the paths the evidence graph derives.
 
-    Returns a not_available response until the graph traversal PRs (#352-354)
-    are deployed. Returning a clear status prevents the agent from interpreting
-    an empty list as "no attack paths found".
+    ``scan_id`` may be empty for the latest completed scan. The account filter
+    keeps a guessed scan ID from reading another account. The answer says when
+    something was not examined, so that an empty list is not read as "safe".
     """
-    logger.warning(
-        "get_attack_paths called for scan_id=%s but attack path traversal is not yet deployed",
-        scan_id,
-    )
+    if scan_id:
+        try:
+            scan_id = str(uuid.UUID(scan_id))
+        except ValueError:
+            return {"error": "scan_id must be a scan's UUID"}
+    with db_conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT scan_id::text, attack_report FROM scans
+            WHERE provider = %s AND lower(subscription_id) = lower(%s) AND status = 'completed'
+              AND (%s = '' OR scan_id::text = %s)
+            ORDER BY completed_at DESC LIMIT 1
+            """,
+            (cloud, subscription_id, scan_id, scan_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return {"status": "no_completed_scan"}
+        scan_id, report = row
+        cur.execute(
+            """
+            SELECT src.name, tgt.name, tgt.resource_type, ap.relationship_types, ap.min_confidence
+            FROM attack_paths ap
+            JOIN graph_nodes src ON src.node_id = ap.source_node_id
+            JOIN graph_nodes tgt ON tgt.node_id = ap.target_node_id
+            WHERE ap.scan_id = %s::uuid AND lower(src.subscription_id) = lower(%s)
+              AND lower(tgt.subscription_id) = lower(%s)
+            ORDER BY ap.path_length, ap.min_confidence DESC LIMIT 20
+            """,
+            (scan_id, subscription_id, subscription_id),
+        )
+        paths = cur.fetchall()
     return {
-        "status": "not_available",
-        "reason": (
-            "Attack path traversal is not yet available in this deployment. "
-            "The graph traversal feature is pending deployment. "
-            "Use get_findings to review individual security findings instead."
-        ),
+        "status": "ok",
+        "scan_id": scan_id,
+        "attack_test": "done" if report else "not run for this scan",
+        "confirmed_routes": (report or {}).get("routes", [])[:20],
+        "possible_backdoors": (report or {}).get("persistence", [])[:20],
+        "derived_paths": [
+            {"from": a, "to": b, "type": kind, "via": list(via), "confidence": float(sure)}
+            for a, b, kind, via, sure in paths
+        ],
+        "note": "Derived paths come from configuration and were not tested."
+        if cloud == AZURE
+        else "Derived paths exist for Azure only.",
     }
 
 
-def explain_finding(db_conn, finding_id: int, subscription_id: str, tenant_id: str) -> dict | None:
+def explain_finding(db_conn, finding_id: int, subscription_id: str, tenant_id: str, cloud: str = AZURE) -> dict | None:
     """Return full detail for a finding from the baseline ``findings`` table.
 
     Joins ``scans`` and filters by ``subscription_id`` so a caller authorised
@@ -245,12 +294,12 @@ def explain_finding(db_conn, finding_id: int, subscription_id: str, tenant_id: s
         " FROM findings f"
         " JOIN scans s ON s.scan_id = f.scan_id"
         " WHERE f.id = %s"
-        "   AND s.subscription_id = %s"
+        "   AND s.subscription_id = %s AND s.provider = %s"
         " LIMIT 1"
     )
     try:
         with db_conn.cursor() as cur:
-            cur.execute(sql, (finding_id, subscription_id))
+            cur.execute(sql, (finding_id, subscription_id, cloud))
             row = cur.fetchone()
             if row is None:
                 return None
@@ -272,13 +321,15 @@ def explain_finding(db_conn, finding_id: int, subscription_id: str, tenant_id: s
         return {"error": "db_error"}
 
 
-def suggest_remediation(db_conn, finding_id: int, subscription_id: str, tenant_id: str) -> dict | None:
+def suggest_remediation(
+    db_conn, finding_id: int, subscription_id: str, tenant_id: str, cloud: str = AZURE
+) -> dict | None:
     """Return step-by-step remediation for a finding.
 
     Reuses explain_finding internally. Returns None if finding not found or
     belongs to a different subscription.
     """
-    detail = explain_finding(db_conn, finding_id, subscription_id, tenant_id)
+    detail = explain_finding(db_conn, finding_id, subscription_id, tenant_id, cloud)
     if detail is None or "error" in detail:
         return None
     return {

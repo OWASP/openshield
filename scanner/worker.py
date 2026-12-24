@@ -13,6 +13,7 @@ import traceback
 import uuid
 from datetime import datetime, timezone
 
+from api.access import deployment_accounts
 from api.models.finding import (
     DEFAULT_WORKER_HEARTBEAT_RETENTION_SECONDS,
     DatabaseManager,
@@ -25,6 +26,9 @@ from api.observability import (
     configure_logging,
     init_sentry,
 )
+from openshield.accounts import AZURE, account_ref
+from scanner import attack_test, automation, investigation_worker
+from scanner.hosted_cloud import ScanUnavailable, cloud_engine
 from scanner.engine import ScanEngine
 from scanner.enrichment_worker import process_enrichment_job
 from scanner.graph.graph_populator import populate_graph
@@ -208,8 +212,19 @@ def run_worker():
             )
             heartbeat.start()
             try:
-                engine = ScanEngine(subscription_id)
+                provider = scan.get("provider", AZURE)
+                if provider == AZURE:
+                    engine = ScanEngine(subscription_id)
+                else:
+                    engine = cloud_engine(provider, subscription_id)
                 result = engine.run_scan(scan_id)
+                if scan.get("attack_authorized_by"):
+                    # The allowlist may have changed since the request.
+                    if account_ref(provider, subscription_id) not in (deployment_accounts() or ()):
+                        raise ScanUnavailable("This account may no longer be attack tested.")
+                    if heartbeat.lost.is_set():
+                        raise LostLease(f"Scan {scan_id} lost its lease before its attack test")
+                    result["attack_report"] = attack_test.run(provider, engine, result["findings"])
 
                 # Update result with completion metadata
                 result["completed_at"] = datetime.now(timezone.utc).isoformat()
@@ -257,6 +272,8 @@ def run_worker():
 
                 # Sanitize public error message
                 public_error = "An internal error occurred during the scan. Please check the logs."
+                if isinstance(exc, ScanUnavailable):
+                    public_error = str(exc)
                 try:
                     db.update_scan_status(
                         scan_id,
@@ -278,4 +295,7 @@ def run_worker():
 
 
 if __name__ == "__main__":
+    if os.environ.get("DATABASE_URL"):
+        investigation_worker.start(os.environ["DATABASE_URL"])
+        automation.start(os.environ["DATABASE_URL"])
     run_worker()

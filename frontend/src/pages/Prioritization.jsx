@@ -12,13 +12,15 @@ import EmptyState from '../components/shared/EmptyState';
 import ErrorState from '../components/shared/ErrorState';
 import usePageData from '../hooks/usePageData';
 
-export default function Prioritization() {
+export default function Prioritization({ account }) {
   const [filters, setFilters] = useState({ category: 'All', severity: 'All' });
   const [selectedId, setSelectedId] = useState(null);
   const loadPrioritization = useCallback(async () => {
-    const [data, findings] = await Promise.all([api.getPrioritization(), api.getFindings()]);
+    const [data, findings] = await Promise.all([
+      api.getPrioritization({ account }), api.getFindings({}, { account }),
+    ]);
     return { data, findings };
-  }, []);
+  }, [account]);
   const { status, data: loaded, retry } = usePageData(loadPrioritization);
 
   if (status === 'loading') return <Loader rows={8} />;

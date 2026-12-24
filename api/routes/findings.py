@@ -5,7 +5,8 @@ import os
 from pathlib import Path
 from flask import Blueprint, g, jsonify, request
 
-from api.models.finding import DatabaseManager
+from api.access import AccountForbidden, allowed_accounts, forbidden_account, requested_accounts
+from api.models.finding import FINDINGS_PAGE_LIMIT, DatabaseManager
 from api.validation import (
     CATEGORIES,
     RULE_ID_RE,
@@ -43,9 +44,13 @@ def list_findings():
         category  - Storage | Network | Identity | Database | Compute | KeyVault
         rule_id   - e.g. AZ-STOR-001
         scan_id   - UUID of a specific scan
+        account   - provider:account_id, or subscription_id for Azure
+
+    Without scan_id this returns the latest completed scan of every account the
+    caller may read.
     """
     try:
-        allowed = {"severity", "category", "rule_id", "scan_id"}
+        allowed = {"severity", "category", "rule_id", "scan_id", "account", "subscription_id"}
         unknown = set(request.args) - allowed
         if unknown:
             raise ValidationError(f"Unsupported query parameter: {sorted(unknown)[0]}")
@@ -64,9 +69,14 @@ def list_findings():
             )
         if "scan_id" in request.args:
             filters["scan_id"] = uuid_string(request.args["scan_id"], "scan_id")
+        accounts = requested_accounts()
         db = _get_db()
-        findings = db.get_findings(filters)
-        return jsonify({"count": len(findings), "findings": findings})
+        findings = db.get_findings(filters, accounts=accounts)
+        return jsonify(
+            {"count": len(findings), "truncated": len(findings) >= FINDINGS_PAGE_LIMIT, "findings": findings}
+        )
+    except AccountForbidden:
+        return forbidden_account()
     except ValidationError:
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
@@ -80,7 +90,7 @@ def get_finding(finding_id: int):
     try:
         finding_id = positive_integer(finding_id, "finding_id")
         db = _get_db()
-        finding = db.get_finding_by_id(finding_id)
+        finding = db.get_finding_by_id(finding_id, accounts=allowed_accounts())
         if not finding:
             return jsonify({"error": "Finding not found"}), 404
         return jsonify(finding)
@@ -101,7 +111,7 @@ def get_playbook(finding_id: int):
     try:
         finding_id = positive_integer(finding_id, "finding_id")
         db = _get_db()
-        finding = db.get_finding_by_id(finding_id)
+        finding = db.get_finding_by_id(finding_id, accounts=allowed_accounts())
         if not finding:
             return jsonify({"error": "Finding not found"}), 404
 
@@ -121,7 +131,7 @@ def get_playbook(finding_id: int):
             logger.warning("Rejected malformed rule_id for playbook lookup: %r", rule_id)
 
         if script_path is not None and script_path.exists():
-            raw = script_path.read_text()
+            raw = script_path.read_text(encoding="utf-8")
             # Strip comment-only lines and blank lines; join multi-line commands
             lines = raw.splitlines()
             cmd_lines = [

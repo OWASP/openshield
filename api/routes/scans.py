@@ -5,6 +5,14 @@ import os
 import uuid
 from flask import Blueprint, g, jsonify, request
 
+from api.access import (
+    AccountForbidden,
+    allowed_accounts,
+    deployment_accounts,
+    forbidden_account,
+    is_allowed,
+    requested_accounts,
+)
 from api.models.finding import DatabaseManager, ScanQuotaExceeded
 from api.validation import (
     VALIDATION_ERROR_MESSAGE,
@@ -13,11 +21,11 @@ from api.validation import (
     require_json_object,
     uuid_string,
 )
+from openshield.accounts import AZURE, SCANNED, account_ref, parse_account_ref
 
 scans_bp = Blueprint("scans", __name__)
 logger = logging.getLogger(__name__)
 
-_AUTHORIZED_SUBSCRIPTIONS_ENV = "OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS"
 _MAX_SCANS_PER_HOUR_ENV = "OPENSHIELD_MAX_SCANS_PER_SUBSCRIPTION_PER_HOUR"
 
 
@@ -35,11 +43,28 @@ def _subscription_is_authorized(subscription_id: str) -> bool:
     Left unset (the default), every subscription_id is accepted - identical
     to today's behavior, so existing single-operator deployments aren't
     broken by this change. api.app's startup check warns loudly when it's
-    left unset.
+    left unset. A token that names its own accounts is limited to those too.
     """
-    raw = os.environ.get(_AUTHORIZED_SUBSCRIPTIONS_ENV, "")
-    allowlist = {value.strip().lower() for value in raw.split(",") if value.strip()}
-    return not allowlist or subscription_id.lower() in allowlist
+    return is_allowed(AZURE, subscription_id)
+
+
+class MissingSubscription(ValidationError):
+    """No account was supplied and the deployment has no default."""
+
+
+def requested_account(body: dict) -> tuple[str, str]:
+    """Return ``(provider, account_id)`` named by ``account`` or ``subscription_id``."""
+    if body.get("account"):
+        if body.get("subscription_id"):
+            raise ValidationError("send either account or subscription_id")
+        try:
+            return parse_account_ref(body["account"])
+        except ValueError as exc:
+            raise ValidationError("account is invalid") from exc
+    subscription_id = body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
+    if not subscription_id:
+        raise MissingSubscription("subscription_id is required")
+    return AZURE, subscription_id
 
 
 def _get_db() -> DatabaseManager:
@@ -50,6 +75,12 @@ def _get_db() -> DatabaseManager:
         g.db = DatabaseManager(db_url)
         g.db.connect()
     return g.db
+
+
+def _public(scan: dict) -> dict:
+    """Public demo visitors can read scans, so say that a test was authorized but not by whom."""
+    shown = {key: value for key, value in scan.items() if key != "attack_authorized_by"}
+    return shown | {"attack_test": bool(scan.get("attack_authorized_by"))}
 
 
 def _configured_hourly_quota() -> int:
@@ -65,11 +96,16 @@ def _configured_hourly_quota() -> int:
 
 @scans_bp.get("/api/scans")
 def list_scans():
-    """Return all historical scan results ordered by most recent first."""
+    """Return the caller's most recent scans, newest first."""
     try:
+        accounts = requested_accounts()
         db = _get_db()
-        result = db.get_scans()
-        return jsonify(result)
+        result = db.get_scans(accounts=accounts)
+        return jsonify([_public(scan) for scan in result])
+    except ValidationError:
+        return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
+    except AccountForbidden:
+        return forbidden_account()
     except Exception as exc:
         logger.error("Failed to list scans: %s", exc)
         return jsonify({"error": "Failed to retrieve scans"}), 500
@@ -81,10 +117,10 @@ def get_scan_status(scan_id):
     try:
         scan_id = uuid_string(scan_id, "scan_id")
         db = _get_db()
-        scan = db.get_scan(scan_id)
+        scan = db.get_scan(scan_id, accounts=allowed_accounts())
         if not scan:
             return jsonify({"error": "Scan not found"}), 404
-        return jsonify(scan)
+        return jsonify(_public(scan))
     except ValidationError:
         return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
@@ -94,9 +130,10 @@ def get_scan_status(scan_id):
 
 @scans_bp.post("/api/scans/trigger")
 def trigger_scan():
-    """Trigger an asynchronous scan against the configured subscription.
+    """Trigger an asynchronous scan of one Azure, AWS or Google Cloud account.
 
-    Accepts an optional JSON body with ``subscription_id``. Falls back to the
+    Accepts an optional JSON body with ``subscription_id``, or ``account`` as
+    ``<provider>:<account id>``. Falls back to the
     ``AZURE_SUBSCRIPTION_ID`` environment variable if not provided.
 
     Returns 202 Accepted with the scan_id immediately.
@@ -104,18 +141,32 @@ def trigger_scan():
     try:
         raw_body = request.get_json(silent=True)
         body = {} if raw_body is None and not request.data else require_json_object(raw_body)
-        reject_unknown_fields(body, {"subscription_id"})
-        subscription_id = body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")
-
-        if not subscription_id:
+        reject_unknown_fields(body, {"subscription_id", "account", "attack_test"})
+        if not body.get("account") and not (body.get("subscription_id") or os.environ.get("AZURE_SUBSCRIPTION_ID")):
             return jsonify({"error": "subscription_id is required"}), 400
-        subscription_id = uuid_string(subscription_id, "subscription_id")
+        provider, subscription_id = requested_account(body)
+        if provider == AZURE:
+            subscription_id = uuid_string(subscription_id, "subscription_id")
 
-        if not _subscription_is_authorized(subscription_id):
+        if not is_allowed(provider, subscription_id):
             logger.warning("Scan trigger rejected: subscription %s is not on the authorized allowlist", subscription_id)
             return jsonify({"error": "Subscription is not authorized for this deployment"}), 403
 
-        # A trigger's only semantic input is subscription_id, and an
+        if provider not in SCANNED:
+            return jsonify({"error": "An outside collector scans this provider"}), 400
+
+        attack = body.get("attack_test", False)
+        if type(attack) is not bool:
+            raise ValidationError("attack_test must be true or false")
+        if attack and (g.user.get("role") != "admin" or not g.user.get("sub")):
+            return jsonify({"error": "Only an admin can request an attack test"}), 403
+        # Without an explicit list, any account ID would count as authorized.
+        if attack and account_ref(provider, subscription_id) not in (deployment_accounts() or ()):
+            return jsonify(
+                {"error": "List this account in OPENSHIELD_AUTHORIZED_ACCOUNTS first", "code": "account_not_listed"}
+            ), 409
+
+        # Besides attack_test, a trigger's only semantic input is subscription_id, and an
         # Idempotency-Key is scoped to one subscription (see
         # docs/api-reference.md). Two requests carrying the same key under the
         # same subscription are therefore always the same logical request,
@@ -132,8 +183,10 @@ def trigger_scan():
             admitted, created = db.admit_scan(
                 scan_id,
                 subscription_id,
+                provider=provider,
                 idempotency_key=idempotency_key,
                 max_scans_per_hour=_configured_hourly_quota(),
+                **({"attack_authorized_by": g.user["sub"]} if attack else {}),
             )
         except ScanQuotaExceeded:
             return jsonify({"error": "Scan quota exceeded for this subscription."}), 429
@@ -142,6 +195,10 @@ def trigger_scan():
             return jsonify({"error": "Database error"}), 500
 
         response_scan_id = str(admitted["scan_id"])
+        if attack and not admitted.get("attack_authorized_by"):
+            return jsonify(
+                {"error": "A scan without an attack test is already running", "code": "scan_in_progress"}
+            ), 409
         if not created:
             return jsonify(
                 {
@@ -181,7 +238,7 @@ def enrich_scan(scan_id):
         scan_id = uuid_string(scan_id, "scan_id")
         db = _get_db()
 
-        current_scan = db.get_scan(scan_id)
+        current_scan = db.get_scan(scan_id, accounts=allowed_accounts())
 
         if not current_scan:
             return jsonify({"error": "Scan not found"}), 404

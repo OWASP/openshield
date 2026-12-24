@@ -24,3 +24,11 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 0
+
+  - package-ecosystem: "npm"
+    directory: "/website"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 0

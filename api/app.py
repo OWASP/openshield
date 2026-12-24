@@ -9,8 +9,11 @@ from flask import Flask, g, jsonify, request
 from flask_cors import CORS
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+from api.access import deployment_accounts
 from api.auth import SHARED_SECRET_MODE, KNOWN_ROLES, WRITE_ROLES, TokenRejected, build_verifier
 from api.models.finding import DatabaseManager, get_pool_stats
+from api.traffic import register_traffic
+from api.ui import is_ui_request, register_ui, ui_directory
 from api.observability import (
     configure_logging,
     get_request_id,
@@ -50,6 +53,9 @@ _WRITE_ROLES = WRITE_ROLES
 
 # POST paths that read-only roles (viewer) may also call
 _READ_ACCESSIBLE_POSTS = frozenset({"/api/agent/query"})
+# Writes that only ever touch the caller's own preferences and chat history.
+_OWN_DATA_PATH = "/api/console-preferences"
+_OWN_DATA_PREFIX = "/api/console/conversations/"
 
 # Generous enough for legitimate manual or automated readiness checks from
 # one source, but bounded well under the default pool size
@@ -193,13 +199,16 @@ def create_app() -> Flask:
             "Do not use this setting with real Azure scan data in production."
         )
 
-    if not os.environ.get("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS"):
+    if deployment_accounts() is None:
         logger.warning(
             "!!! SECURITY WARNING: OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS NOT SET !!! "
             "Any authenticated operator/admin token can trigger a scan against any "
             "subscription_id. Set this to a comma-separated allowlist of the "
             "subscription(s) this deployment is authorized to scan."
         )
+
+    register_traffic(app)
+    ui = ui_directory()
 
     @app.teardown_appcontext
     def close_db(error=None):
@@ -224,10 +233,14 @@ def create_app() -> Flask:
             return None
         if request.path in _ALWAYS_PUBLIC:
             return None
-        if public_demo and request.method == "GET":
+        if ui is not None and is_ui_request(request.method, request.path):
+            return None
+        auth = request.headers.get("Authorization", "")
+        # Anonymous demo reads only. A supplied token is always verified, so a
+        # signed-in caller keeps their own scope and sees an expired session.
+        if public_demo and request.method == "GET" and not auth:
             return None
 
-        auth = request.headers.get("Authorization", "")
         if len(auth) > _MAX_AUTHORIZATION_HEADER_LENGTH or not auth.startswith("Bearer "):
             return jsonify(
                 {
@@ -248,6 +261,8 @@ def create_app() -> Flask:
             request.method not in ("GET", "HEAD")
             and role not in _WRITE_ROLES
             and request.path not in _READ_ACCESSIBLE_POSTS
+            and request.path != _OWN_DATA_PATH
+            and not request.path.startswith(_OWN_DATA_PREFIX)
         ):
             return jsonify(
                 {
@@ -266,40 +281,59 @@ def create_app() -> Flask:
     from api.routes.assurance import assurance_bp
     from api.routes.attack_graph import attack_graph_bp
     from api.routes.cbom import cbom_bp
+    from api.routes.console import console_bp
+    from api.routes.collections import collections_bp
     from api.routes.compliance import compliance_bp
     from api.routes.crypto import crypto_bp
     from api.routes.drift import drift_bp
     from api.routes.findings import findings_bp
+    from api.routes.investigations import investigations_bp
     from api.routes.patterns import patterns_bp
     from api.routes.prioritization import prioritization_bp
     from api.routes.resources import resources_bp
+    from api.routes.reviews import reviews_bp
     from api.routes.scans import scans_bp
     from api.routes.score import score_bp
+    from api.routes.workspace import workspace_bp
 
     app.register_blueprint(agent_bp)
     app.register_blueprint(ai_bp)
     app.register_blueprint(assurance_bp)
     app.register_blueprint(attack_graph_bp)
     app.register_blueprint(cbom_bp)
+    app.register_blueprint(collections_bp)
     app.register_blueprint(compliance_bp)
+    app.register_blueprint(console_bp)
     app.register_blueprint(crypto_bp)
     app.register_blueprint(drift_bp)
     app.register_blueprint(findings_bp)
+    app.register_blueprint(investigations_bp)
     app.register_blueprint(patterns_bp)
     app.register_blueprint(prioritization_bp)
     app.register_blueprint(resources_bp)
+    app.register_blueprint(reviews_bp)
     app.register_blueprint(scans_bp)
     app.register_blueprint(score_bp)
+    app.register_blueprint(workspace_bp)
 
     # ------------------------------------------------------------------ #
     # Routes (public)                                                      #
     # ------------------------------------------------------------------ #
 
-    @app.get("/")
-    def index():
-        return jsonify(
-            {"message": "Welcome to the OpenShield REST API", "version": "1.0.0", "docs": "/docs", "status": "online"}
-        )
+    if ui is not None:
+        register_ui(app, ui)
+    else:
+
+        @app.get("/")
+        def index():
+            return jsonify(
+                {
+                    "message": "Welcome to the OpenShield REST API",
+                    "version": "1.0.0",
+                    "docs": "/docs",
+                    "status": "online",
+                }
+            )
 
     @app.get("/health")
     def health():

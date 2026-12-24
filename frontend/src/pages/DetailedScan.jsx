@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { FiArrowLeft, FiX, FiAlertTriangle } from 'react-icons/fi';
 import { api } from '../utils/api';
 import FindingHeader from '../components/scan/FindingHeader';
@@ -85,13 +85,16 @@ function FromPrioritizationBanner({ state, finding, onDismiss }) {
   );
 }
 
-export default function DetailedScan() {
+export default function DetailedScan({ account }) {
   const location = useLocation();
-  const [selectedId, setSelectedId] = useState(null);
+  // The selection lives in the URL so Back, refresh and shared links keep it.
+  const [params, setParams] = useSearchParams();
+  const selectedId = Number(params.get('finding')) || null;
+  const setSelectedId = (id) => setParams({ finding: id }, { state: location.state });
   const [playbookState, setPlaybookState] = useState({ findingId: null, data: null });
   const [showBanner, setShowBanner] = useState(!!location.state?.fromPrioritization);
-  const preSelectRuleId = location.state?.ruleId;
-  const loadFindings = useCallback(() => api.getFindings(), []);
+  const preSelectRuleId = params.get('rule') || location.state?.ruleId;
+  const loadFindings = useCallback(() => api.getFindings({}, { account }), [account]);
   const { status, data: findings, retry } = usePageData(loadFindings);
 
   const preselected = preSelectRuleId
@@ -133,6 +136,7 @@ export default function DetailedScan() {
     />
   );
 
+  const missing = selectedId && !findings.some((finding) => finding.id === selectedId);
   const fromState = location.state?.fromPrioritization ? location.state : null;
 
   return (
@@ -144,6 +148,15 @@ export default function DetailedScan() {
           finding={selected}
           onDismiss={() => setShowBanner(false)}
         />
+      )}
+
+      {missing && (
+        <p role="status" className="text-sm text-text-secondary dark:text-text-dark-tertiary">
+          The latest scans do not report finding {selectedId}.{' '}
+          <Link className="font-semibold text-brand-primary hover:underline" to={'/function/findings/detail?id=' + selectedId}>
+            Open its stored record
+          </Link>
+        </p>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -191,6 +204,10 @@ export default function DetailedScan() {
             <>
               <Card>
                 <FindingHeader finding={enriched} />
+                <Link className="inline-block mt-4 text-sm font-semibold text-brand-primary hover:underline"
+                  to={'/function/findings/detail?id=' + enriched.id} state={{ from: '/scan?finding=' + enriched.id }}>
+                  Open finding record and review
+                </Link>
               </Card>
 
               <Card>

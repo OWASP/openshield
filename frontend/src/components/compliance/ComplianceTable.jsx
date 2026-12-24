@@ -43,8 +43,8 @@ export default function ComplianceTable({ controls }) {
               <td className="px-4 py-3">
                 {c.ruleId && c.status === 'FAIL' && (
                   <button
-                    onClick={() => navigate('/scan', { state: { ruleId: c.ruleId } })}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity inline-flex items-center gap-1 text-xs font-semibold text-brand-primary hover:text-brand-secondary whitespace-nowrap"
+                    onClick={() => navigate('/scan?rule=' + encodeURIComponent(c.ruleId))}
+                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity inline-flex items-center gap-1 text-xs font-semibold text-brand-primary hover:text-brand-secondary whitespace-nowrap"
                     title={`View finding for ${c.ruleId}`}
                   >
                     View finding <FiArrowRight size={11} />

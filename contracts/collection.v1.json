@@ -1,0 +1,20 @@
+{
+  "contract": "openshield.collection",
+  "version": "1.0.0",
+  "provider_pattern": "[a-z][a-z0-9-]{1,31}",
+  "excluded_providers": ["azure"],
+  "statuses": ["completed", "failed"],
+  "capabilities": ["compute", "network", "storage", "identity"],
+  "collection": {
+    "required": ["contract_version", "provider", "account_id", "scan_id", "started_at", "completed_at", "status", "capabilities", "errors", "findings"],
+    "optional": []
+  },
+  "error": {
+    "required": ["code", "message"],
+    "optional": ["capability"]
+  },
+  "finding": {
+    "required": ["rule_id", "rule_name", "severity", "category", "resource_id", "resource_name", "resource_type", "detected_at", "evidence"],
+    "optional": ["description", "remediation", "finding_discriminator"]
+  }
+}

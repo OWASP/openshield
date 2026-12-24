@@ -21,7 +21,7 @@ Every accepted token resolves to one of `viewer`, `operator`, or `admin`:
 - In `oidc` mode a valid identity with no mapped OpenShield app role is rejected with `403`, and a self-asserted `role` claim is ignored. HS256 and unsigned tokens are refused, so a token minted with `JWT_SECRET` can never pass as an IdP token. If the JWKS endpoint cannot be reached the API fails closed with `503`.
 - `OPENSHIELD_AUTH_MODE=oidc` with a missing `OIDC_ISSUER`, `OIDC_AUDIENCE` or `OIDC_JWKS_URL`, a non-HTTPS JWKS URL, or a symmetric algorithm stops the API at startup.
 
-`viewer` is read-only: any non-`GET`/`HEAD` request (scan trigger, AI endpoints) from a `viewer` token is rejected with `403`, regardless of demo mode. Only `operator` and `admin` may perform a write. This is enforced in `api/app.py`'s middleware, not per-route, so it applies uniformly to every current and future write endpoint.
+`viewer` is read-only: any non-`GET`/`HEAD` request (scan trigger, AI endpoints) from a `viewer` token is rejected with `403`, regardless of demo mode. The exceptions are the agent query and the viewer's own preferences and conversations. Only `operator` and `admin` may perform a write. This is enforced in `api/app.py`'s middleware, not per-route, so it applies uniformly to every current and future write endpoint.
 
 The dashboard never embeds a token (see [authentication and containment](security/authentication.md)). `scripts/generate_demo_jwt.py` mints a short-lived `viewer` token for local API calls in `shared_secret` mode only.
 
@@ -29,11 +29,36 @@ The dashboard never embeds a token (see [authentication and containment](securit
 
 `POST /api/scans/trigger` also checks `subscription_id` against `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS`, a comma-separated allowlist. A valid `operator`/`admin` token can otherwise trigger a scan against *any* subscription_id — role alone doesn't say which subscription a caller is entitled to. Left unset, every subscription_id is accepted (matches historical behavior); the API logs a loud startup warning when it's unset. This is a single-tenant containment boundary, not a substitute for real per-tenant authorization — see issue #294 for the remaining tenant-ownership scope this is a stopgap for.
 
+### Account scope
+
+`api/access.py` decides which cloud accounts a request may use, from the
+verified token and server configuration only. It applies to lists, details,
+aggregates and writes. An account is written `<provider>:<account id>`; a bare
+ID means Azure.
+
+- The token claims `subscription_id` or `accounts` (a list of references) limit
+  the caller to those accounts. An empty list grants none.
+- `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` and `OPENSHIELD_AUTHORIZED_ACCOUNTS`
+  limit the deployment. They also apply to tokens without an account claim.
+- An OIDC token without an account claim is accepted only for the deployment's
+  own tenant. Otherwise it has no accounts.
+- `OPENSHIELD_PUBLIC_DEMO_ACCOUNTS` limits what anonymous demo readers see.
+- With none of these set, a `shared_secret` deployment is unrestricted.
+
+Read routes accept `?account=azure:<id>` or `?subscription_id=<id>`, not both.
+Naming an account outside the caller's scope returns `403`. A record in another
+account returns `404`.
+
+Without a selection, findings, resources, prioritization and drift use the
+latest completed scan of each visible account. Score and compliance describe
+one scan, the most recent.
+
 ## Input limits
 
 - Request bodies are limited to 2 MiB.
-- Scan and subscription identifiers use canonical UUID format.
-- Finding filters accept only `severity`, `category`, `rule_id`, and `scan_id`;
+- Scan and Azure subscription identifiers use canonical UUID format.
+- Finding filters accept only `severity`, `category`, `rule_id`, `scan_id`, and
+  the account selectors;
   unknown or repeated parameters return `400`.
 - AI routes accept a supported provider, an API key of at most 4,096 characters,
   an optional model identifier of at most 128 characters, questions of at most
@@ -216,6 +241,15 @@ Request body (optional — falls back to `AZURE_SUBSCRIPTION_ID`):
 }
 ```
 
+For AWS and Google Cloud, send `{"account": "aws:123456789012"}` or
+`{"account": "gcp:my-project"}` instead. Other providers return `400`, because
+an outside collector scans them.
+
+`"attack_test": true` adds an [attack test](attack-test.md). It needs the `admin`
+role. It returns `409` with `account_not_listed` if the account is not on the
+deployment's list, or `scan_in_progress` if a scan without a test is active. The
+result is `attack_report` on the scan.
+
 ### Admission semantics
 
 Admission is serialized per subscription and enforced by the database, so concurrent and replayed triggers converge on one logical scan rather than creating duplicates:
@@ -344,6 +378,9 @@ Example response (no completed scan exists yet):
   "message": "No completed scan is available yet, so there is no security posture to score."
 }
 ```
+
+If checks in the latest scan could not run, `status` is `INCOMPLETE` and `score`
+is `null`, because a check that did not run cannot count as passed.
 
 Consumers must check `status` and treat a `null` `score` as "not assessed" — never coerce it to `0`, which would misrepresent absence of evidence as a confirmed worst-case score.
 
@@ -705,10 +742,13 @@ Request body:
 ```
 
 - `question` (required) — cleaned and length-capped before use.
+- `account` (optional): `<provider>:<account id>` for any cloud, instead of `subscription_id`.
 - `subscription_id` (optional) — falls back to `AZURE_SUBSCRIPTION_ID`; checked against `OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS` like `POST /api/scans/trigger`.
+- `agent` (optional): the saved agent to ask. Default `main`. `409` with code `agent_disabled` or `unknown_agent` if it cannot answer.
+- `session` (optional): groups the recorded calls of one conversation.
 - `framework` (optional) — appended to the question as a compliance-framework hint; it is never a security input.
 
-Server-side configuration: `AI_PROVIDER` (`azure_openai` default, `openai`, or `anthropic`), `AI_API_KEY`, optional `AI_MODEL`, and for Azure `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_DEPLOYMENT`. Missing key returns `503`.
+Server-side configuration: `AI_PROVIDER` (`azure_openai` default, `openai`, or `anthropic`), `AI_API_KEY`, optional `AI_MODEL`, and for Azure `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_DEPLOYMENT`. A profile saved on the LLM page is used first: see [Connect the console to your services](console-services.md). With neither, the answer is `503`.
 
 Response `200`:
 
@@ -731,6 +771,23 @@ Response `200`:
 - Rate limited to 20 requests/min per caller (`429` beyond that).
 
 ---
+
+## Workspace endpoints
+
+All of these require a token, including in public demo mode.
+
+| Route | Returns |
+|---|---|
+| `GET /api/accounts` | Visible accounts with provider, capabilities, latest status and error, last completed time, and the caller's role |
+| `GET /api/worker` | `available` and `last_seen_at` for the scan worker |
+| `GET /api/activity` | The latest 200 stored scan, review and investigation events |
+| `POST /api/findings/<id>/reviews`, `GET /api/reviews`, `GET /api/reviews/<id>`, `POST /api/reviews/<id>/decision` | See [Remediation Gate](remediation-gate.md) |
+| `/api/investigations`, `/api/proposals`, `GET /api/model-profiles` | See [Investigations](investigations.md#api) |
+| `GET /api/console?revision=` | Saved entries, settings and records for the console pages. Entries are left out when `revision` is current |
+| `PUT`, `DELETE /api/console/<collection>/<id>` | Changes one entry. `version` must be current, otherwise `409` with code `changed` |
+| `PATCH /api/console-settings`, `PATCH /api/console-preferences` | Shared settings (admin), and the caller's own display preferences |
+| `GET /api/console-servers`, `POST /api/console-channels/<id>/test`, `POST /api/console-bot/test` | MCP connection states, one test message, and the Telegram connection test |
+| `POST /api/collections` | Stores one provider collection. `201` new, `200` repeated, `409` conflicting. See [Console integration](console-integration.md) |
 
 ## Deferred endpoints
 

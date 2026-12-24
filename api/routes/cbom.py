@@ -7,7 +7,9 @@ from typing import Any, Dict, List
 
 from flask import Blueprint, g, jsonify
 
+from api.access import AccountForbidden, forbidden_account, requested_accounts
 from api.models.finding import DatabaseManager
+from api.validation import VALIDATION_ERROR_MESSAGE, ValidationError
 
 cbom_bp = Blueprint("cbom", __name__)
 logger = logging.getLogger(__name__)
@@ -69,11 +71,12 @@ def _summary(assets: List[Dict[str, Any]]) -> Dict[str, int]:
 
 
 def _latest_cbom() -> Dict[str, Any] | None:
+    accounts = requested_accounts()
     db = _get_db()
-    scan = db.get_latest_completed_scan()
+    scan = db.get_latest_completed_scan(accounts=accounts, provider="azure")
     if not scan:
         return None
-    findings = db.get_findings({"scan_id": str(scan["scan_id"])})
+    findings = db.get_findings({"scan_id": str(scan["scan_id"])}, accounts=accounts)
     assets = sorted(
         (_asset(finding) for finding in findings if finding.get("rule_id") in _PQC_RULE_IDS),
         key=lambda asset: asset["quantum_risk_score"],
@@ -99,6 +102,10 @@ def get_cbom():
         if cbom is None:
             return jsonify({"error": "No completed scan found"}), 404
         return jsonify(cbom)
+    except AccountForbidden:
+        return forbidden_account()
+    except ValidationError:
+        return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
         logger.error("Failed to retrieve CBOM: %s", exc)
         return jsonify({"error": "Failed to retrieve CBOM"}), 500
@@ -119,6 +126,10 @@ def get_cbom_summary():
                 "top_risk_assets": cbom["assets"][:5],
             }
         )
+    except AccountForbidden:
+        return forbidden_account()
+    except ValidationError:
+        return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
         logger.error("Failed to retrieve CBOM summary: %s", exc)
         return jsonify({"error": "Failed to retrieve CBOM summary"}), 500
@@ -164,6 +175,10 @@ def get_migration_roadmap():
                 "phases": phases,
             }
         )
+    except AccountForbidden:
+        return forbidden_account()
+    except ValidationError:
+        return jsonify({"error": VALIDATION_ERROR_MESSAGE}), 400
     except Exception as exc:
         logger.error("Failed to retrieve CBOM migration roadmap: %s", exc)
         return jsonify({"error": "Failed to retrieve CBOM migration roadmap"}), 500
