@@ -79,12 +79,14 @@ export function inventoryTarget(account, accounts) {
 export function coverageFacts(coverage) {
   if (!coverage) return [];
   const { servers, regions, excluded_regions: excluded, gaps } = coverage;
+  const noInventory = coverage.inventory_status === 'unavailable' ? 'Inventory unavailable' : 'No inventory records';
   const facts = [
-    ['Assets with a pass or fail', coverage.directly_assessed + ' of ' + coverage.inventory],
+    ['Assets with a pass or fail', coverage.inventory ? coverage.directly_assessed + ' of ' + coverage.inventory : noInventory],
     ['Inventory only', coverage.inventory_only],
     ['Controls with a pass or fail', coverage.controls_with_decisions + ' of ' + coverage.controls_selected],
   ];
-  if (servers) {
+  if (coverage.server_inventory_incomplete) facts.push(['Server inventory', 'Incomplete']);
+  if (servers?.discovered) {
     facts.push(['Servers with findings', servers.with_findings + ' of ' + servers.discovered]);
     if (servers.patch_evidence) facts.push(['Servers with patch evidence', (servers.patch_evidence.reported || 0) + ' of ' + servers.discovered]);
   }

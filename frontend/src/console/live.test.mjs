@@ -35,6 +35,11 @@ assert.equal(facts['Gap · inventory unavailable'], 2);
 assert.equal(facts['Excluded regions'], 'us-east-1');
 assert.match(facts.Score, /Withheld/);
 assert.deepEqual(live.coverageFacts(null), []);
+const missing = Object.fromEntries(live.coverageFacts({ ...coverage, inventory: 0, directly_assessed: 0,
+  inventory_status: 'unavailable', server_inventory_incomplete: true, servers: { discovered: 0, with_findings: 0 } }));
+assert.equal(missing['Assets with a pass or fail'], 'Inventory unavailable');
+assert.equal(missing['Server inventory'], 'Incomplete');
+assert.ok(!Object.values(missing).includes('0 of 0'));
 assert.equal(live.inventoryTarget(' CONTABO:C-1 ', []), true);
 assert.equal(live.inventoryTarget('aws:123456789012', [{ id: 'aws:123456789012', inventoryMode: true }]), true);
 assert.equal(live.inventoryTarget('aws:123456789012', []), false);

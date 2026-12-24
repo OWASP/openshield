@@ -196,7 +196,9 @@ def _assess(target: Row, scan: Row, cutoff: datetime | None, coverage: Row) -> N
         reported = coverage["servers"]
         count = reported["discovered"]
         target.update(servers=count, linked_servers=reported["with_findings"])
-        if count != target.get("expected_servers", count):
+        if coverage.get("server_inventory_incomplete"):
+            gaps.append("Server inventory incomplete. Verify the compute and region reads before comparing counts.")
+        elif count != target.get("expected_servers", count):
             gaps.append(f"Expected {target['expected_servers']} servers and found {count}. Reconcile inventory.")
         if provider == "aws":
             absent = count - reported["patch_evidence"].get("reported", 0)
@@ -209,6 +211,7 @@ def _assess(target: Row, scan: Row, cutoff: datetime | None, coverage: Row) -> N
         evidence_at=evidence_at.isoformat(),
         findings=scan["total_findings"],
         inventory=coverage["inventory"],
+        inventory_status=coverage["inventory_status"],
         directly_assessed=coverage["directly_assessed"],
         without_direct_decision=coverage["inventory"] - coverage["directly_assessed"],
         inventory_only=coverage["inventory_only"],
@@ -263,8 +266,15 @@ def coverage_summary(scan: Row) -> Row:
     linked = defaultdict(set)
     for finding in scan["findings"]:
         linked[finding["rule_id"]].update(finding.get("metadata", {}).get("related_server_ids", []))
+    inventory_status = "reported" if scan["inventory"] else "empty"
+    if any(gap["reason_code"] == "INVENTORY_UNAVAILABLE" for gap in coverage["gaps"]):
+        inventory_status = "partial" if scan["inventory"] else "unavailable"
+    server_type = _SERVER_TYPES.get(scan["provider"])
     return {
         "inventory": len(scan["inventory"]),
+        "inventory_status": inventory_status,
+        "server_inventory_incomplete": bool(server_type)
+        and any(gap.get("resource_type") in (server_type, "ec2/regions") for gap in coverage["gaps"]),
         "inventory_only": sum(coverage["unsupported"].values()),
         "directly_assessed": sum(key(row) in assessed for row in scan["inventory"]),
         "controls_selected": len(coverage["control_ids"]),
@@ -548,8 +558,7 @@ def _finish(plan: Row, targets: dict[str, Row], groups: dict, supplied: int) -> 
             "linked_servers",
         )
     }
-    totals["targets_with_inventory"] = sum("inventory" in t for t in results)
-    totals["targets_with_server_counts"] = sum("servers" in t for t in results)
+    totals["targets_with_inventory"] = sum(bool(t.get("inventory")) for t in results)
     return {
         "client": plan["client"],
         "status": "completed" if all(t["status"] == "completed" for t in results) else "incomplete",
@@ -569,12 +578,12 @@ def render_text(report: Row) -> str:
     lines = [
         f"OpenShield | {report['client']} | {report['status'].upper()}",
         f"{totals['scans_supplied']} of {totals['approved_targets']} approved scans supplied",
-        f"{totals['findings']} findings | Inventory measured for "
+        f"{totals['findings']} findings | Inventory records for "
         f"{totals['targets_with_inventory']} of {totals['approved_targets']} targets",
     ]
     if totals["targets_with_inventory"]:
         lines.append(f"{totals['directly_assessed']} of {totals['inventory']} resources directly assessed")
-    if totals["targets_with_server_counts"]:
+    if totals["servers"]:
         lines.append(
             f"{totals['linked_servers']} of {totals['servers']} inventoried AWS and Contabo servers linked to findings"
         )
@@ -590,12 +599,17 @@ def render_text(report: Row) -> str:
                 f"  {target['completed_at']} | {target['findings']} findings | "
                 f"{target['controls_with_decisions']} of {target['controls_selected']} controls with decisions"
             )
-            lines.append(
-                f"  {target['directly_assessed']} of {target['inventory']} resources directly assessed | "
-                f"{target['inventory_only']} inventory only | "
-                f"{target['without_direct_decision']} without a direct decision"
-            )
-            if "servers" in target:
+            if target["inventory"]:
+                lines.append(
+                    f"  {target['directly_assessed']} of {target['inventory']} resources directly assessed | "
+                    f"{target['inventory_only']} inventory only | "
+                    f"{target['without_direct_decision']} without a direct decision"
+                )
+            elif target["inventory_status"] == "unavailable":
+                lines.append("  Inventory unavailable. Resource coverage is unknown.")
+            else:
+                lines.append("  No inventory records returned.")
+            if target.get("servers"):
                 lines.append(f"  {target['servers']} servers | {target['linked_servers']} with linked findings")
             if target.get("servers_without_patch_evidence") and "CMP-009" not in target.get("required_controls", []):
                 lines.append(f"  Servers without reported patch evidence | {target['servers_without_patch_evidence']}")

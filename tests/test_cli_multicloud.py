@@ -323,6 +323,41 @@ def test_four_cloud_report_retains_azure_unknowns_and_google_inventory_age(
     assert ssh[0]["targets"] == ["Marketing", "Orders", "Payments", "Shop"]
 
 
+def test_report_with_the_full_azure_manifest_does_not_treat_a_failed_inventory_as_empty(tmp_path, monkeypatch, capsys):
+    from scanner.engine import RULES_DIR
+    from tests.test_engine_integration import _offline_mock
+
+    monkeypatch.setattr("socket.socket.connect", Mock(side_effect=AssertionError("Unexpected network")))
+    monkeypatch.setattr("scanner.engine.AzureClient", lambda *_: _offline_mock())
+    monkeypatch.setattr("scanner.engine.collect_snapshot", lambda *_: None)
+    monkeypatch.setattr(cli, "_preflight", lambda *args: "tenant")
+    assert cli.main(["scan", "--provider", "azure", "--subscription-id", SUB, "--format", "json"]) == 2
+    scan = tmp_path / "azure.json"
+    scan.write_text(capsys.readouterr().out, encoding="utf-8")
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"client": "Example", "targets": [{"account": "azure:" + SUB, "name": "Shop"}]}))
+    args = ["report", "--plan", str(plan), str(scan)]
+    assert cli.main(args + ["--format", "json"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    (target,) = result["targets"]
+    assert target["controls_selected"] == len((RULES_DIR / "manifest.txt").read_text().split())
+    assert target["inventory_status"] == "unavailable"
+    assert target["findings"] == json.loads(scan.read_text())["total_findings"]
+    assert result["summary"]["targets_with_inventory"] == 0
+    assert cli.main(args) == 2
+    text = capsys.readouterr().out
+    assert "Inventory unavailable" in text and "0 of 0" not in text and SUB not in text
+
+
+def test_missing_server_reads_cannot_confirm_an_empty_estate(client_files, capsys):
+    session = ContaboSession()
+    session.data["compute/instances"] = [403]
+    Path(client_files[2]).write_text(json.dumps(contabo_report(session)), encoding="utf-8")
+    assert cli.main(["report", "--plan", *client_files]) == 2
+    text = capsys.readouterr().out
+    assert "Server inventory incomplete" in text and "found 0" not in text
+
+
 @pytest.mark.parametrize("issue", ["missing", "denial", "stale", "required", "servers", "patch", "region"])
 def test_incomplete_report_preserves_confirmed_findings(client_files, capsys, issue):
     plan, account, store = map(Path, client_files)
