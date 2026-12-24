@@ -321,6 +321,10 @@ def test_four_cloud_report_retains_azure_unknowns_and_google_inventory_age(
     ssh = [p for p in result["priorities"] if p["rule_id"] == "NET-001"]
     assert len(ssh) == 1 and ssh[0]["findings"] == 4
     assert ssh[0]["targets"] == ["Marketing", "Orders", "Payments", "Shop"]
+    assert cli.main(["report", "--plan", *client_files, str(azure), str(google)]) == 2
+    text = capsys.readouterr().out
+    assert "Evidence from 2025-11-01" in text and "AWS regions scanned | us-east-1" in text
+    assert "| 1 finding |" in text and "| 1 findings |" not in text
 
 
 def test_report_with_the_full_azure_manifest_does_not_treat_a_failed_inventory_as_empty(tmp_path, monkeypatch, capsys):

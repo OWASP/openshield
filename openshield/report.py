@@ -177,7 +177,9 @@ def _assess(target: Row, scan: Row, cutoff: datetime | None, coverage: Row) -> N
         raise ValueError("Invalid scan interval")
     evidence_at = min(started, timestamp(coverage["read_time"])) if coverage.get("read_time") else started
     if cutoff and evidence_at < cutoff:
-        gaps.append("Scan outside the approved age limit. Rescan this target.")
+        gaps.append(
+            f"Evidence from {evidence_at:%Y-%m-%d %H:%M UTC} exceeds the approved age limit. Rescan this target."
+        )
     if provider == "aws":
         _regions(target, coverage, gaps)
     decisions = _ids(coverage["decided_controls"], _CONTROL_ID)
@@ -185,7 +187,7 @@ def _assess(target: Row, scan: Row, cutoff: datetime | None, coverage: Row) -> N
     if not decisions:
         gaps.append("No pass or fail decisions. Check permissions and applicability.")
     if unresolved:
-        gaps.append(f"Review {len(unresolved)} controls with missing or failed evidence.")
+        gaps.append(f"Review {_count(len(unresolved), 'control')} with missing or failed evidence.")
     missing = sorted(set(target.get("required_controls", [])) - decisions)
     if missing:
         gaps.append("Required controls without a decision " + ", ".join(missing))
@@ -573,19 +575,23 @@ def _finish(plan: Row, targets: dict[str, Row], groups: dict, supplied: int) -> 
     }
 
 
+def _count(n: int, singular: str) -> str:
+    return f"{n} {singular}{'' if n == 1 else 's'}"
+
+
 def render_text(report: Row) -> str:
     totals = report["summary"]
     lines = [
         f"OpenShield | {report['client']} | {report['status'].upper()}",
-        f"{totals['scans_supplied']} of {totals['approved_targets']} approved scans supplied",
-        f"{totals['findings']} findings | Inventory records for "
-        f"{totals['targets_with_inventory']} of {totals['approved_targets']} targets",
+        f"{totals['scans_supplied']} of {_count(totals['approved_targets'], 'approved scan')} supplied",
+        f"{_count(totals['findings'], 'finding')} | Inventory records for "
+        f"{totals['targets_with_inventory']} of {_count(totals['approved_targets'], 'target')}",
     ]
     if totals["targets_with_inventory"]:
-        lines.append(f"{totals['directly_assessed']} of {totals['inventory']} resources directly assessed")
+        lines.append(f"{totals['directly_assessed']} of {_count(totals['inventory'], 'resource')} directly assessed")
     if totals["servers"]:
         lines.append(
-            f"{totals['linked_servers']} of {totals['servers']} inventoried AWS and Contabo servers linked to findings"
+            f"{totals['linked_servers']} of {_count(totals['servers'], 'inventoried server')} linked to findings"
         )
     lines.extend(["", "Coverage and gaps"])
     for target in report["targets"]:
@@ -594,37 +600,49 @@ def render_text(report: Row) -> str:
             f"{target['name']} | {target['provider']} | {target['environment']}{critical} | "
             f"{target['owner']} | {target['status'].upper()}"
         )
+        if "findings" not in target:
+            lines.extend(f"  * {gap}" for gap in target["gaps"])
+            continue
+        completed = timestamp(target["completed_at"])
+        result = f"  {completed:%Y-%m-%d %H:%M UTC} | {_count(target['findings'], 'finding')}"
         if "inventory" in target:
             lines.append(
-                f"  {target['completed_at']} | {target['findings']} findings | "
-                f"{target['controls_with_decisions']} of {target['controls_selected']} controls with decisions"
+                f"{result} | {target['controls_with_decisions']} of "
+                f"{_count(target['controls_selected'], 'control')} with decisions"
             )
+            if target.get("scanned_regions"):
+                lines.append("  AWS regions scanned | " + ", ".join(target["scanned_regions"]))
             if target["inventory"]:
-                lines.append(
-                    f"  {target['directly_assessed']} of {target['inventory']} resources directly assessed | "
-                    f"{target['inventory_only']} inventory only | "
-                    f"{target['without_direct_decision']} without a direct decision"
-                )
+                resources = _count(target["inventory"], "resource")
+                assessed = f"  {target['directly_assessed']} of {resources} directly assessed"
+                if target["without_direct_decision"]:
+                    assessed += f" | {target['without_direct_decision']} without a direct decision"
+                    if target["inventory_only"]:
+                        assessed += f", including {_count(target['inventory_only'], 'inventory-only resource')}"
+                lines.append(assessed)
             elif target["inventory_status"] == "unavailable":
                 lines.append("  Inventory unavailable. Resource coverage is unknown.")
             else:
                 lines.append("  No inventory records returned.")
             if target.get("servers"):
-                lines.append(f"  {target['servers']} servers | {target['linked_servers']} with linked findings")
+                lines.append(
+                    f"  {_count(target['servers'], 'server')} | {target['linked_servers']} with linked findings"
+                )
             if target.get("servers_without_patch_evidence") and "CMP-009" not in target.get("required_controls", []):
                 lines.append(f"  Servers without reported patch evidence | {target['servers_without_patch_evidence']}")
             if target["unresolved_controls"]:
                 counts = target["evaluations"]
                 lines.append(f"  {counts.get('UNKNOWN', 0)} unknown and {counts.get('ERROR', 0)} error evaluations")
-        elif "findings" in target:
-            lines.append(f"  {target['completed_at']} | {target['findings']} findings | Coverage unknown")
+        else:
+            lines.append(f"{result} | Coverage unknown")
         lines.extend(f"  * {gap}" for gap in target["gaps"])
     lines.extend(["", "Priorities by severity, business criticality and reach"])
     for index, p in enumerate(report["priorities"], start=1):
         lines.extend(
             [
                 f"{index}. [{p['severity']}] {p['rule_id']} | {p['title']}",
-                f"   {p['findings']} findings | {p['linked_servers']} linked servers | {', '.join(p['targets'])}",
+                f"   {_count(p['findings'], 'finding')} | {_count(p['linked_servers'], 'linked server')} | "
+                f"{', '.join(p['targets'])}",
                 f"   {', '.join(p['owners'])} | {p['action']}",
             ]
         )
