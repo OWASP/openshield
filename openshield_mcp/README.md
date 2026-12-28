@@ -21,7 +21,9 @@ by `OPENSHIELD_TENANT_ID`, and the LLM caller never supplies or influences the
 tenant identifier. It is not a multi-tenant boundary; run one instance per
 tenant.
 
-The six tool names and the `subscription_id` argument remain unchanged. Pass an Azure UUID or a qualified account such as `aws:123456789012`, `contabo:12345` or `gcp:my-project`. Non-Azure access requires a deployment allowlist. Native scans use the [worker configuration](../docs/multicloud.md), including the Contabo pin. Collection-only accounts support stored findings. Compliance calculations remain Azure-specific, and paths and remediation depend on existing evidence and provider support.
+Every tool call requires `subscription_id`, even when the server has `AZURE_SUBSCRIPTION_ID` set. Pass an Azure UUID or a qualified account such as `aws:123456789012`, `contabo:12345` or `gcp:my-project`. Include `scan_id` for `get_attack_paths` and `finding_id` for `explain_finding` and `suggest_remediation`.
+
+Non-Azure access requires a deployment allowlist. Native scans use the [worker configuration](../docs/multicloud.md), including the Contabo pin. Collection-only accounts support stored findings. Compliance calculations remain Azure-specific, and paths and remediation depend on existing evidence and provider support.
 
 ## Prerequisites
 

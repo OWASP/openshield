@@ -110,7 +110,7 @@ _TOOL_SPECS: list[dict] = [
                     "description": "UUID of the completed scan",
                 },
             },
-            "required": ["scan_id"],
+            "required": ["subscription_id", "scan_id"],
         },
     },
     {
@@ -122,7 +122,7 @@ _TOOL_SPECS: list[dict] = [
                 "subscription_id": _ACCOUNT,
                 "finding_id": {"type": "integer"},
             },
-            "required": ["finding_id"],
+            "required": ["subscription_id", "finding_id"],
         },
     },
     {
@@ -134,7 +134,7 @@ _TOOL_SPECS: list[dict] = [
                 "subscription_id": _ACCOUNT,
                 "finding_id": {"type": "integer"},
             },
-            "required": ["finding_id"],
+            "required": ["subscription_id", "finding_id"],
         },
     },
 ]
@@ -234,7 +234,9 @@ def _build_app():
         # Write tools are gated by the configured MCP role before anything else.
         if not _role_allows(name):
             return [TextContent(type="text", text=json.dumps({"error": "insufficient_permissions"}))]
-        target = _target(arguments.get("subscription_id", os.environ.get("AZURE_SUBSCRIPTION_ID", "")))
+        if "subscription_id" not in arguments:
+            return [TextContent(type="text", text=json.dumps({"error": "subscription_id is required"}))]
+        target = _target(arguments["subscription_id"])
         if target is None:
             error = {"error": "subscription_id is not authorized for this deployment"}
             return [TextContent(type="text", text=json.dumps(error))]

@@ -40,13 +40,19 @@ def test_tool_names():
 
 
 def test_tool_schemas():
-    """Every tool must have an inputSchema with at least one required field."""
+    """Every tool needs an explicit account in addition to its operation-specific inputs."""
+    extra_fields = {
+        "get_compliance_posture": {"framework"},
+        "get_attack_paths": {"scan_id"},
+        "explain_finding": {"finding_id"},
+        "suggest_remediation": {"finding_id"},
+    }
     for tool in TOOLS:
         schema = tool["inputSchema"]
         assert schema.get("type") == "object"
-        assert "properties" in schema
-        assert "required" in schema
-        assert len(schema["required"]) >= 1
+        required = {"subscription_id"} | extra_fields.get(tool["name"], set())
+        assert set(schema["required"]) == required
+        assert required <= schema["properties"].keys()
 
 
 def test_subscription_is_authorized_no_allowlist(monkeypatch):
@@ -225,15 +231,32 @@ def test_existing_tools_pass_the_same_authorized_account_and_tenant(monkeypatch)
         )
 
 
+def test_missing_account_never_dispatches_even_with_an_azure_default(monkeypatch):
+    monkeypatch.setenv("OPENSHIELD_MCP_ROLE", "operator")
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS", "default-azure")
+    monkeypatch.delenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", raising=False)
+    fakes = {tool["name"]: MagicMock() for tool in TOOLS}
+    fn, _ = _build_call_tool(monkeypatch, tool_overrides=fakes)
+    for default in (None, "default-azure"):
+        if default is None:
+            monkeypatch.delenv("AZURE_SUBSCRIPTION_ID", raising=False)
+        else:
+            monkeypatch.setenv("AZURE_SUBSCRIPTION_ID", default)
+        for name, handler in fakes.items():
+            arguments = {"scan_id": "00000000-0000-0000-0000-000000000001", "finding_id": 1, "framework": "cis"}
+            result = _run(fn, name, arguments)
+            assert json.loads(result[0].text) == {"error": "subscription_id is required"}
+            handler.assert_not_called()
+
+
 def test_unlisted_cloud_and_tool_failures_cannot_expose_data(monkeypatch):
     for variable in ("OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS", "OPENSHIELD_AUTHORIZED_ACCOUNTS"):
         monkeypatch.delenv(variable, raising=False)
-    monkeypatch.setenv("AZURE_SUBSCRIPTION_ID", "default-azure")
     detail = MagicMock(side_effect=RuntimeError("private details"))
     fn, db = _build_call_tool(monkeypatch, tool_overrides={"explain_finding": detail})
     result = _run(fn, "explain_finding", {"finding_id": 1, "subscription_id": "aws:123456789012"})
     assert "not authorized" in result[0].text
     detail.assert_not_called()
-    result = _run(fn, "explain_finding", {"finding_id": 1})
+    result = _run(fn, "explain_finding", {"finding_id": 1, "subscription_id": "default-azure"})
     detail.assert_called_once_with(db.conn, 1, "default-azure", "expected-tenant", cloud="azure")
     assert "private" not in result[0].text and "error" in result[0].text
