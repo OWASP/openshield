@@ -754,14 +754,26 @@ Response `200`:
 
 ```json
 {
-  "answer": "You have 3 critical findings.",
+  "answer": "Evidence-backed facts from the returned tool results: Scope: Azure account 00000000-0000-0000-0000-000000000000. 3 finding record(s) returned by the completed-scan query. This is not a total-estate count or proof of a clean assessment. Returned finding severity counts: CRITICAL: 3.",
   "tools_used": ["get_findings"],
   "iterations": 2,
   "confidence": "HIGH"
 }
 ```
 
-`confidence` is `HIGH` only when at least one tool call returned real evidence; provider failures and tool errors degrade to `LOW`, never a `500`.
+`confidence` is `HIGH` only when usable built-in cloud evidence is available,
+no required evidence is missing, and the model selects valid server-provided
+fact IDs and exact values. The server renders those facts rather than treating
+free-form model prose as verified. Missing evidence, unsupported claims,
+malformed selections and provider/tool failures degrade to `LOW`; returned
+facts remain usable when available. Counts describe records actually returned
+by the query (which may be capped), not the entire estate. Compliance scores
+are technical evidence coverage, not certification. Context-only knowledge or
+external tools and scan queue receipts do not establish cloud posture.
+
+The public response shape is unchanged. The internal model selection contract
+is `{"claims":[{"id":"E1.count","value":3}]}`; the caller does not pass these
+IDs. They are generated from the scoped tool results for that run.
 
 ### Access and safety
 

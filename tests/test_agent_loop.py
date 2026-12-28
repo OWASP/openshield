@@ -70,11 +70,12 @@ def test_tool_then_answer_is_grounded_high(monkeypatch):
         monkeypatch,
         [
             {"type": "tool_use", "id": "1", "name": "get_findings", "args": {"severity": "HIGH"}},
-            {"type": "text", "text": "You have 1 HIGH finding."},
+            {"type": "text", "text": json.dumps({"claims": [{"id": "E1.count", "value": 1}]})},
         ],
     )
     assert result["tools_used"] == ["get_findings"]
-    assert "HIGH finding" in result["answer"]
+    assert "1 finding record(s)" in result["answer"]
+    assert "HIGH: 1" in result["answer"]
     assert result["iterations"] == 2
     assert result["confidence"] == "HIGH"
 
@@ -85,7 +86,7 @@ def test_empty_findings_still_counts_as_grounded(monkeypatch):
         monkeypatch,
         [
             {"type": "tool_use", "id": "1", "name": "get_findings", "args": {}},
-            {"type": "text", "text": "You have no findings."},
+            {"type": "text", "text": json.dumps({"claims": [{"id": "E1.count", "value": 0}]})},
         ],
     )
     assert result["confidence"] == "HIGH"
@@ -177,7 +178,9 @@ def test_duplicate_tool_call_is_not_repeated(monkeypatch):
         ],
     )
     assert calls["n"] == 1  # second identical call skipped
-    assert result["answer"] == "answer"
+    assert "could not be verified" in result["answer"]
+    assert "0 finding record(s)" in result["answer"]
+    assert result["confidence"] == "LOW"
 
 
 def test_malformed_tool_name_does_not_raise(monkeypatch):
@@ -281,7 +284,7 @@ def test_successful_tool_does_not_mask_unavailable_evidence(monkeypatch, unavail
         [
             {"type": "tool_use", "id": "1", "name": "get_findings", "args": {}},
             {"type": "tool_use", "id": "2", "name": "get_compliance_posture", "args": {"framework": "cis"}},
-            {"type": "text", "text": "No risks and fully compliant."},
+            {"type": "text", "text": json.dumps({"claims": [{"id": "E1.count", "value": 0}]})},
         ],
     )
     assert result["confidence"] == "LOW"
@@ -303,7 +306,7 @@ def test_queue_receipt_does_not_prevent_confidence_in_later_completed_findings(m
         [
             {"type": "tool_use", "id": "1", "name": "scan_subscription", "args": {}},
             {"type": "tool_use", "id": "2", "name": "get_findings", "args": {}},
-            {"type": "text", "text": "A scan was queued; earlier scan has one finding."},
+            {"type": "text", "text": json.dumps({"claims": [{"id": "E1.count", "value": 1}]})},
         ],
         user_role="operator",
     )
@@ -315,14 +318,24 @@ def test_queue_receipt_does_not_prevent_confidence_in_later_completed_findings(m
 )
 def test_compliance_counts_are_not_execution_errors(monkeypatch, unknown, error, score, expected):
     """The v3 compliance response has an error count, not an error envelope."""
-    payload = {"contract_version": "3", "status": "OK", "unknown": unknown, "error": error, "score_percent": score}
+    values = {
+        "passed": 1,
+        "failed": 0,
+        "unknown": unknown,
+        "error": error,
+        "evaluated": 1 + unknown + error,
+        "score_percent": score,
+        "framework": "cis",
+        "scan_id": "scan-test",
+    }
+    payload = {"contract_version": "3", "status": "OK", **values}
     monkeypatch.setattr(agent_mod._tools, "get_compliance_posture", lambda *a, **k: payload)
     calls = []
     result, _ = _run(
         monkeypatch,
         [
             {"type": "tool_use", "id": "1", "name": "get_compliance_posture", "args": {"framework": "cis"}},
-            {"type": "text", "text": "Coverage report."},
+            {"type": "text", "text": json.dumps({"claims": [{"id": "E1.compliance", "value": values}]})},
         ],
         on_call=lambda *args: calls.append(args),
     )
