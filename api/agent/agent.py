@@ -62,12 +62,15 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "get_findings",
-            "description": "List findings for the current subscription, optionally filtered by severity/state.",
+            "description": (
+                "List findings for the current subscription, optionally filtered by severity. "
+                "Only OPEN is supported; pass through any requested state for validation."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "severity": {"type": "string", "description": "CRITICAL/HIGH/MEDIUM/LOW"},
-                    "state": {"type": "string", "description": "e.g. OPEN/RESOLVED/REOPENED"},
+                    "state": {"type": "string", "description": "Requested state. Only OPEN is supported."},
                 },
             },
         },
@@ -178,6 +181,9 @@ def _has_evidence_gap(result: Any, name: str) -> bool:
     return False
 
 
+_UNSUPPORTED_STATE = "Unsupported finding state. This query supports only OPEN findings."
+
+
 def _dispatch_tool(
     tool_name: str,
     args: dict,
@@ -203,6 +209,9 @@ def _dispatch_tool(
         if tool_name == "scan_subscription":
             return _tools.scan_subscription(db_conn, subscription_id, tenant_id, cloud)
         if tool_name == "get_findings":
+            state = args.get("state", "OPEN")
+            if not isinstance(state, str) or state.strip().upper() != "OPEN":
+                return {"error": _UNSUPPORTED_STATE}
             return _tools.get_findings(
                 read_conn,
                 subscription_id,
@@ -373,6 +382,9 @@ def run_agent(
             tools_used.append(name)
             if on_call is not None:
                 on_call(name, args, round((time.monotonic() - started) * 1000), not _is_error_result(result, name))
+            # Do not let a model retry without the filter and report unrelated counts.
+            if name == "get_findings" and result == {"error": _UNSUPPORTED_STATE}:
+                return _final(_UNSUPPORTED_STATE, "LOW")
             if _has_evidence_gap(result, name):
                 evidence_gap = True
             elif name in EVIDENCE_TOOLS:

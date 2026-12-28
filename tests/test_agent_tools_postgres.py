@@ -325,3 +325,34 @@ def test_agent_finding_metadata_no_completed_scan_distinguishes_attempt(pg_conn)
     assert result["latest_attempt_id"] == scan and result["latest_attempt_status"] == "failed"
     none = get_findings(pg_conn, str(uuid.uuid4()), "tenant", include_metadata=True)
     assert none["status"] == "no_completed_scan" and none["latest_attempt_id"] is None
+
+
+@pytest.mark.parametrize(
+    "state", ["RESOLVED", "resolved", "REOPENED", "unknown", "", None, True, [], "OPEN", "open", " Open "]
+)
+def test_agent_finding_state_on_completed_scan(scan_with_findings, state):
+    from api.agent.agent import run_agent
+
+    conn, _, subscription, tenant = scan_with_findings
+    steps = iter(
+        [
+            {"type": "tool_use", "id": "1", "name": "get_findings", "args": {"state": state, "severity": "HIGH"}},
+            {"type": "text", "text": '{"claims":[{"id":"E1.count","value":1}]}'},
+        ]
+    )
+    result = run_agent(
+        "List matching findings",
+        subscription,
+        tenant,
+        conn,
+        provider="azure_openai",
+        api_key="k",
+        complete=lambda *_: next(steps),
+    )
+    if state in ("OPEN", "open", " Open "):
+        assert result["confidence"] == "HIGH"
+        assert "1 of 1 matching" in result["answer"]
+    else:
+        assert result["confidence"] == "LOW"
+        assert "only OPEN" in result["answer"]
+        assert "matching finding" not in result["answer"]
