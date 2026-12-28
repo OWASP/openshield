@@ -356,3 +356,33 @@ def test_context_only_tool_is_not_cloud_posture_evidence(monkeypatch, name):
     )
     assert result["answer"] == "General guidance."
     assert result["confidence"] == "LOW"
+
+
+@pytest.mark.parametrize("marker", ["done", "not run for this scan", None, "", "unknown", True, {}, []])
+@pytest.mark.parametrize("derived", [[], [{"from": "a", "to": "b"}]])
+def test_attack_test_required_for_confidence(monkeypatch, marker, derived):
+    payload = {
+        "status": "ok",
+        "scan_id": "demo",
+        "confirmed_routes": [],
+        "possible_backdoors": [],
+        "derived_paths": derived,
+    }
+    if marker is not None:
+        payload["attack_test"] = marker
+    monkeypatch.setattr(agent_mod._tools, "get_attack_paths", lambda *a, **k: payload)
+    value = {
+        "scan_id": "demo",
+        "attack_test": str(marker) if marker is not None else "not available",
+        "confirmed_routes": 0,
+        "possible_backdoors": 0,
+        "derived_paths": len(derived),
+    }
+    result, _ = _run(
+        monkeypatch,
+        [
+            {"type": "tool_use", "id": "1", "name": "get_attack_paths", "args": {}},
+            {"type": "text", "text": json.dumps({"claims": [{"id": "E1.paths", "value": value}]})},
+        ],
+    )
+    assert result["confidence"] == ("HIGH" if marker == "done" else "LOW")
