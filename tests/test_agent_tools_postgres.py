@@ -346,7 +346,7 @@ def test_agent_finding_state_on_completed_scan(scan_with_findings, state):
         tenant,
         conn,
         provider="azure_openai",
-        api_key="k",
+        api_key=str(),  # Scripted completion needs no credential.
         complete=lambda *_: next(steps),
     )
     if state in ("OPEN", "open", " Open "):
