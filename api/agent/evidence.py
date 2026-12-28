@@ -42,6 +42,7 @@ class Fact:
     value: Any
     text: str
     summary: bool = True
+    compact: str = ""
 
 
 def _label(value: Any, maximum: int = _MAX_VALUE_TEXT) -> str:
@@ -223,7 +224,7 @@ def _facts(ref: str, name: str, result: Any) -> tuple[list[Fact], bool]:
             f"{value['derived_paths']} derived path(s) returned; "
             f"attack test: {value['attack_test']}. Derived paths are not confirmed tests; results may be capped."
         )
-        return [Fact(f"{ref}.paths", value, text)], False
+        return [Fact(f"{ref}.paths", value, text)], result.get("attack_test") != "done"
 
     if name in {"explain_finding", "suggest_remediation"}:
         record = _record(result)
@@ -242,7 +243,8 @@ def _facts(ref: str, name: str, result: Any) -> tuple[list[Fact], bool]:
             f"{action} for finding {record['finding_id']} ({record['rule_id']}) "
             f"on {record['resource_id']}: {value[key]}"
         )
-        return [Fact(f"{ref}.detail", value, text)], False
+        compact = f"{action} for finding {record['finding_id']} ({record['rule_id']})."
+        return [Fact(f"{ref}.detail", value, text, compact=compact)], False
     return [], True
 
 
@@ -298,18 +300,20 @@ class EvidenceReport:
     def render(self, text: Any) -> tuple[str, bool]:
         """Render validated facts, never arbitrary verified model prose.
 
-        Always include summary facts from every evidence response, so selecting
-        a favourable row cannot hide other returned evidence.
+        Require all summaries for verification. On overflow preserve selected
+        facts first, disclose omissions and return an unverified report.
         """
         if not self.attempted:
             return str(text), False  # ordinary guidance, never verified posture
         selected = self._selected(text)
-        lines = [fact.text for fact in self.facts.values() if fact.summary]
+        chosen = {fact.id for fact in selected or []}
+        summaries = [fact for fact in self.facts.values() if fact.summary and fact.id not in chosen]
+        lines = [fact.text for fact in selected or []]
+        lines.extend(fact.text for fact in summaries)
         if selected is None:
             heading = "The model's factual summary could not be verified. Returned evidence only:"
         else:
             heading = "Evidence-backed facts from the returned tool results:"
-            lines.extend(fact.text for fact in selected if not fact.summary)
         if self.scope:
             heading += f" Scope: {self.scope}."
         if not lines:
@@ -320,14 +324,16 @@ class EvidenceReport:
             heading += (
                 " Some requested evidence was unavailable or incomplete; no assessment-wide conclusion can be drawn."
             )
-        # Never silently truncate an incomplete-evidence warning or a summary.
-        kept: list[str] = []
-        used = len(heading)
-        for line in lines:
-            if used + len(line) + 1 > _MAX_RENDERED:
-                heading += " Some returned evidence is omitted due to the report size limit."
-                break
-            kept.append(line)
-            used += len(line) + 1
-        complete = len(kept) == len(lines)
-        return " ".join([heading, *kept]), selected is not None and not self.incomplete and complete
+        answer = " ".join([heading, *lines])
+        if len(answer) <= _MAX_RENDERED:
+            return answer, selected is not None and not self.incomplete
+
+        # Reserve the notice before packing whole facts. A long line must not
+        # prevent a shorter fact later in the selection from fitting.
+        answer = heading + " Some returned evidence is omitted due to the report size limit."
+        bounded = [fact.text for fact in selected or []]
+        bounded.extend(fact.compact or fact.text for fact in summaries)
+        for line in bounded:
+            if len(answer) + 1 + len(line) <= _MAX_RENDERED:
+                answer += " " + line
+        return answer, False

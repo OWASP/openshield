@@ -113,7 +113,8 @@ def test_attack_path_summary_qualifies_unconfirmed_paths():
         },
     )
     answer, verified = report.render(selection(facts[0]["id"], facts[0]["value"]))
-    assert verified and "Derived paths are not confirmed tests" in answer
+    assert not verified and "unavailable or incomplete" in answer
+    assert "Derived paths are not confirmed tests" in answer
 
 
 def test_remediation_guidance_is_recorded_not_executed():
@@ -166,3 +167,14 @@ def test_provenance_is_always_rendered_and_gaps_lower_confidence(historical, tru
     assert "Results truncated" in answer if truncated else "Results truncated" not in answer
     if truncated:
         assert "1 of 205 matching finding record(s)" in answer
+
+
+def test_selected_finding_survives_long_detail_summaries():
+    report = EvidenceReport("Azure account demo")
+    for i in range(9):
+        report.capture("explain_finding", {**ROW, "finding_id": i + 1, "description": "X" * 500})
+    report.capture("get_findings", [ROW])
+    answer, verified = report.render(selection("E10.finding.11", ROW))
+    assert "Finding 11:" in answer and "Scope: Azure account demo" in answer
+    assert "omitted due to the report size limit" in answer and not verified
+    assert len(answer) <= 3700
