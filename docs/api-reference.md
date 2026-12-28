@@ -731,6 +731,9 @@ Finding fields such as `resource_name` and `description` can contain text writte
 
 Natural-language CSPM Q&A. The server runs a native tool-use agent loop (max 8 iterations) that can call six read/write tools (`get_findings`, `get_compliance_posture`, `get_attack_paths`, `explain_finding`, `suggest_remediation`, `scan_subscription`) and returns one grounded answer. Unlike the `/api/ai/*` endpoints, the provider and key are server-side configuration, never request fields.
 
+When the agent retrieves findings, it includes the completed scan identity and timestamps, the latest scan attempt and its status, the applied severity filter, the exact matching count and the bounded returned count (maximum 200). The report explicitly marks truncated or historical evidence as LOW confidence; even a complete result is a snapshot, not a live security guarantee. A newer failed, queued or running scan cannot turn an older successful scan into a current assessment. The agent response fields are unchanged. Existing direct/MCP finding-list consumers retain their return shape.
+
+
 Request body:
 
 ```json

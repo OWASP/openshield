@@ -70,7 +70,7 @@ def test_summary_from_each_call_is_visible_even_when_model_selects_a_favourable_
 
 def test_missing_scan_or_mixed_evidence_is_never_high():
     report = EvidenceReport()
-    assert report.capture("get_findings", {"status": "no_completed_scan"}) == []
+    assert report.capture("get_findings", {"status": "no_completed_scan"})[0]["id"] == "E1.availability"
     report.capture("get_findings", [ROW])
     answer, verified = report.render(selection("E2.count", 1))
     assert not verified and "unavailable or incomplete" in answer and "1 finding record" in answer
@@ -137,3 +137,32 @@ def test_unbounded_report_is_explicitly_limited_and_not_high():
     fact = next(iter(report.facts.values()))
     answer, verified = report.render(selection(fact.id, fact.value))
     assert not verified and "omitted due to the report size limit" in answer and len(answer) < 4000
+
+
+@pytest.mark.parametrize("historical,truncated", [(False, False), (True, False), (False, True), (True, True)])
+def test_provenance_is_always_rendered_and_gaps_lower_confidence(historical, truncated):
+    report = EvidenceReport()
+    result = {
+        "status": "ok",
+        "scan_id": "scan-a",
+        "scan_started_at": "2026-12-26",
+        "scan_completed_at": "2026-12-26",
+        "latest_attempt_id": "scan-b" if historical else "scan-a",
+        "latest_attempt_status": "failed" if historical else "completed",
+        "latest_attempt_started_at": "2026-12-27",
+        "historical": historical,
+        "truncated": truncated,
+        "matched_count": 205 if truncated else 1,
+        "returned_count": 1,
+        "limit": 200,
+        "severity_filter": "HIGH",
+        "findings": [ROW],
+    }
+    report.capture("get_findings", result)
+    answer, verified = report.render(selection("E1.count", 1))
+    assert verified is (not historical and not truncated)
+    assert "Completed scan scan-a" in answer and "severity filter: HIGH" in answer
+    assert "Historical evidence" in answer if historical else "Historical evidence" not in answer
+    assert "Results truncated" in answer if truncated else "Results truncated" not in answer
+    if truncated:
+        assert "1 of 205 matching finding record(s)" in answer

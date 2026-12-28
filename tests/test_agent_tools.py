@@ -162,8 +162,16 @@ class TestScanSubscription:
 class TestGetFindings:
     def test_no_filters_returns_list(self):
         """get_findings with no optional filters returns a list of dicts."""
-        rows = [(1, "AZ-NET-001", "/subs/sub-1/rg/rg1", "HIGH", "OPEN")]
-        conn = _FakeConn(rows=rows)
+        rows = [
+            {
+                "finding_id": 1,
+                "rule_id": "AZ-NET-001",
+                "resource_id": "/subs/sub-1/rg/rg1",
+                "severity": "HIGH",
+                "state": "open",
+            }
+        ]
+        conn = _FakeConn(rows=[("scan", None, None, "scan", "completed", None, 1, rows)])
         result = get_findings(conn, subscription_id="sub-1", tenant_id="tenant-1")
         assert isinstance(result, list)
         assert len(result) == 1
@@ -175,7 +183,7 @@ class TestGetFindings:
         # Provide a non-empty rows list so the scan-existence check (fetchone)
         # returns a truthy scan_id; the same rows are reused for the findings
         # query (fetchall), which is acceptable for this param-checking test.
-        scan_row = [("fake-scan-id",)]
+        scan_row = [("fake-scan-id", None, None, "fake-scan-id", "completed", None, 0, [])]
         conn = _FakeConn(rows=scan_row)
         get_findings(
             conn,
@@ -201,7 +209,7 @@ class TestGetFindings:
         no-op until PR #326 ships.
         """
         # Provide a scan row so the check passes; the state filter is then applied.
-        conn = _FakeConn(rows=[("fake-scan-id",)])
+        conn = _FakeConn(rows=[("fake-scan-id", None, None, "fake-scan-id", "completed", None, 0, [])])
         result = get_findings(
             conn,
             subscription_id="sub-1",

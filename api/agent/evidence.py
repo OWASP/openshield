@@ -81,10 +81,76 @@ def _record(row: dict) -> dict | None:
 def _facts(ref: str, name: str, result: Any) -> tuple[list[Fact], bool]:
     """Return server-rendered facts and whether the result leaves an evidence gap."""
     if name == "get_findings":
+        metadata_facts = []
+        metadata_gap = False
+        if isinstance(result, dict):
+            if result.get("status") == "no_completed_scan":
+                attempt = _label(result.get("latest_attempt_status"))
+                return [
+                    Fact(
+                        f"{ref}.availability",
+                        {"latest_attempt_status": attempt},
+                        f"No completed scan available; latest attempt status: {attempt}.",
+                    )
+                ], True
+            if result.get("status") != "ok" or not isinstance(result.get("findings"), list):
+                return [], True
+            total, returned, limit = (result.get(key) for key in ("matched_count", "returned_count", "limit"))
+            truncated, historical = result.get("truncated"), result.get("historical")
+            if (
+                not all(_number(value) for value in (total, returned, limit))
+                or returned != len(result["findings"])
+                or not 0 < limit
+                or returned > limit
+                or total < returned
+                or type(truncated) is not bool
+                or truncated != (total > returned)
+                or type(historical) is not bool
+                or not result.get("scan_id")
+                or not result.get("latest_attempt_id")
+                or historical != (result["scan_id"] != result["latest_attempt_id"])
+            ):
+                return [], True
+            value = {
+                key: _label(result.get(key))
+                for key in (
+                    "scan_id",
+                    "scan_started_at",
+                    "scan_completed_at",
+                    "latest_attempt_id",
+                    "latest_attempt_status",
+                    "latest_attempt_started_at",
+                    "severity_filter",
+                )
+            } | {
+                "matched_count": total,
+                "returned_count": returned,
+                "limit": limit,
+                "truncated": truncated,
+                "historical": historical,
+            }
+            text = (
+                f"Completed scan {value['scan_id']} (started {value['scan_started_at']}, "
+                f"completed {value['scan_completed_at']}); severity filter: {value['severity_filter']}. "
+                f"{returned} of {total} matching finding record(s) returned (limit {limit}). "
+            )
+            if truncated:
+                text += "Results truncated; not all matching findings are shown. "
+            if historical:
+                text += (
+                    f"Historical evidence: newer scan {value['latest_attempt_id']} "
+                    f"started {value['latest_attempt_started_at']} "
+                    f"has status {value['latest_attempt_status']}; not current posture."
+                )
+            else:
+                text += "Latest scan attempt is the completed scan; this does not establish live posture."
+            metadata_facts.append(Fact(f"{ref}.provenance", value, text))
+            metadata_gap = truncated or historical
+            result = result["findings"]
         if not isinstance(result, list) or any(not isinstance(row, dict) or "error" in row for row in result):
             return [], True
         count = len(result)
-        facts = [
+        facts = metadata_facts + [
             Fact(
                 f"{ref}.count",
                 count,
@@ -115,7 +181,9 @@ def _facts(ref: str, name: str, result: Any) -> tuple[list[Fact], bool]:
             if "state" in values:
                 text += f"; returned state {values['state']}"
             facts.append(Fact(f"{ref}.finding.{values['finding_id']}", values, text, summary=False))
-        return facts, any(not _number(row.get("finding_id")) or row["finding_id"] == 0 for row in result)
+        return facts, metadata_gap or any(
+            not _number(row.get("finding_id")) or row["finding_id"] == 0 for row in result
+        )
 
     if not isinstance(result, dict):
         return [], True

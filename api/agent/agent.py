@@ -159,6 +159,8 @@ def _has_evidence_gap(result: Any, name: str) -> bool:
     if result is None or _is_error_result(result, name):
         return True
     if isinstance(result, dict):
+        if name == "get_findings" and (result.get("historical") or result.get("truncated")):
+            return True
         if str(result.get("status", "")).lower() in _NO_EVIDENCE_STATUSES:
             return True
         if _compliance_counts(name, result):
@@ -198,6 +200,7 @@ def _dispatch_tool(
                 severity=args.get("severity"),
                 state=args.get("state"),
                 cloud=cloud,
+                include_metadata=True,
             )
         if tool_name == "get_compliance_posture":
             return _tools.get_compliance_posture(

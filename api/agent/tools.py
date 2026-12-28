@@ -92,6 +92,9 @@ def scan_subscription(db_manager, subscription_id: str, tenant_id: str, cloud: s
     }
 
 
+_FINDINGS_LIMIT = 200
+
+
 def get_findings(
     db_conn,
     subscription_id: str,
@@ -99,86 +102,91 @@ def get_findings(
     severity: str = None,
     state: str = None,
     cloud: str = AZURE,
+    *,
+    include_metadata: bool = False,
 ) -> list | dict:
-    """Return findings from the most recent completed scan for the subscription.
+    """Read a bounded snapshot of the latest completed scan and latest attempt.
 
-    Queries the baseline ``findings`` and ``scans`` tables. ``state`` is not
-    supported without lifecycle tables and is silently ignored; all results are
-    returned as 'open'. The parameter is kept for API compatibility with callers
-    that will pass it once the lifecycle tables from PR #326 are deployed.
-
-    Returns a list of dicts with keys:
-        finding_id, rule_id, resource_id, severity, state
-
-    Returns a dict ``{"status": "no_completed_scan", "message": ...}`` when no
-    completed scan exists for the subscription, to prevent a false all-clear.
-    Callers must handle both return types.
+    The agent opts into provenance metadata. Existing direct/MCP consumers keep
+    their list contract unless they explicitly opt into the evidence envelope.
+    State filtering is unchanged and addressed separately.
     """
-    check_sql = (
-        "SELECT scan_id FROM scans"  # nosec B608
-        " WHERE subscription_id = %s AND provider = %s AND status = 'completed'"
-        " ORDER BY started_at DESC LIMIT 1"
-    )
+    # A single statement captures scan selection, total and sample from the same
+    # database snapshot. This prevents a concurrent scan from changing the scope
+    # between the count and list. The stable ID order makes the cap repeatable.
+    sql = """
+        WITH latest_attempt AS (
+            SELECT scan_id, status, started_at
+            FROM scans
+            WHERE subscription_id = %s AND provider = %s
+            ORDER BY started_at DESC NULLS LAST, scan_id DESC LIMIT 1
+        ), completed_scan AS (
+            SELECT scan_id, started_at, completed_at
+            FROM scans
+            WHERE subscription_id = %s AND provider = %s AND status = 'completed'
+            ORDER BY started_at DESC NULLS LAST, scan_id DESC LIMIT 1
+        ), matched AS (
+            SELECT f.id AS finding_id, f.rule_id, f.resource_id, f.severity,
+                   'open' AS state
+            FROM findings f JOIN completed_scan c ON f.scan_id = c.scan_id
+            WHERE (%s::text IS NULL OR UPPER(f.severity) = UPPER(%s::text))
+        ), sampled AS (
+            SELECT * FROM matched ORDER BY finding_id LIMIT %s
+        )
+        SELECT c.scan_id::text, c.started_at::text, c.completed_at::text,
+               a.scan_id::text, a.status, a.started_at::text,
+               (SELECT count(*) FROM matched),
+               COALESCE((SELECT json_agg(sampled ORDER BY finding_id) FROM sampled), '[]'::json)
+        FROM (SELECT 1) AS anchor
+        LEFT JOIN completed_scan c ON TRUE
+        LEFT JOIN latest_attempt a ON TRUE
+    """
     try:
         with db_conn.cursor() as cur:
-            cur.execute(check_sql, (subscription_id, cloud))
-            scan_row = cur.fetchone()
-    except Exception:
-        try:
-            db_conn.rollback()
-        except Exception:
-            pass
-        logger.exception(
-            "get_findings scan lookup failed for subscription_id=%s",
-            subscription_id,
-        )
-        return [{"error": "db_error"}]
-
-    if scan_row is None:
+            cur.execute(
+                sql,
+                (subscription_id, cloud, subscription_id, cloud, severity, severity, _FINDINGS_LIMIT),
+            )
+            row = cur.fetchone()
+        if row is None or row[0] is None:
+            result = {
+                "status": "no_completed_scan",
+                "message": "No completed scan found for this subscription. Run a scan first.",
+            }
+            if include_metadata:
+                result.update(
+                    latest_attempt_id=row[3] if row else None,
+                    latest_attempt_status=row[4] if row else None,
+                    latest_attempt_started_at=row[5] if row else None,
+                    severity_filter=severity,
+                )
+            return result
+        scan_id, started, completed, attempt_id, attempt_status, attempt_started, total, findings = row
+        if not include_metadata:
+            return findings
         return {
-            "status": "no_completed_scan",
-            "message": "No completed scan found for this subscription. Run a scan first.",
+            "status": "ok",
+            "scan_id": scan_id,
+            "scan_started_at": started,
+            "scan_completed_at": completed,
+            "latest_attempt_id": attempt_id,
+            "latest_attempt_status": attempt_status,
+            "latest_attempt_started_at": attempt_started,
+            "historical": attempt_id != scan_id,
+            "severity_filter": severity,
+            "matched_count": total,
+            "returned_count": len(findings),
+            "limit": _FINDINGS_LIMIT,
+            "truncated": total > len(findings),
+            "findings": findings,
         }
-
-    latest_scan_id = scan_row[0]
-    params: list = [subscription_id, latest_scan_id]
-    extra = ""
-    if severity is not None:
-        extra += " AND UPPER(f.severity) = UPPER(%s)"
-        params.append(severity)
-
-    sql = (
-        "SELECT f.id AS finding_id, f.rule_id, f.resource_id, f.severity, 'open' AS state"  # nosec B608
-        " FROM findings f"
-        " JOIN scans s ON s.scan_id = f.scan_id"
-        " WHERE s.subscription_id = %s"
-        "   AND s.status = 'completed'"
-        "   AND s.scan_id = %s" + extra + " LIMIT 200"
-    )
-    try:
-        with db_conn.cursor() as cur:
-            cur.execute(sql, params)
-            rows = cur.fetchall()
-            return [
-                {
-                    "finding_id": row[0],
-                    "rule_id": row[1],
-                    "resource_id": row[2],
-                    "severity": row[3],
-                    "state": row[4],
-                }
-                for row in rows
-            ]
     except Exception:
         try:
             db_conn.rollback()
         except Exception:
             pass
-        logger.exception(
-            "get_findings failed for subscription_id=%s",
-            subscription_id,
-        )
-        return [{"error": "db_error"}]
+        logger.exception("get_findings failed for subscription_id=%s", subscription_id)
+        return {"error": "db_error"} if include_metadata else [{"error": "db_error"}]
 
 
 def get_compliance_posture(
