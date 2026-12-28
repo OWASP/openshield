@@ -426,11 +426,17 @@ def test_verified_unversioned_baseline_adoption_reaches_head(monkeypatch):
                 assert cur.fetchone() == (subscription_id, "completed")
 
 
-def test_provider_admission_upgrade_and_rollback_preserve_existing_scan_ids(monkeypatch):
-    before, after = "b9c1d3e5f7a8", "75712fae65d9"
+def test_provider_admission_upgrade_and_rollback_preserve_scans_and_crypto_snapshots(monkeypatch):
+    before, after = "c1a2b3d4e5f6", "75712fae65d9"
     with _scratch_database() as dsn:
         _upgrade(dsn, before)
         (first,) = _seed_active_scans(dsn, str(uuid.uuid4()), 1)
+        with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO crypto_inventory_snapshots
+                   (snapshot_id, tenant_id, account_id, provider, generated_at, payload)
+                   VALUES ('snapshot', 'tenant', 'account', 'aws', now(), '{}')"""
+            )
         _upgrade(dsn, after)
         assert _index_is_valid(dsn, "uq_scans_one_active_per_account")
         assert _index_is_valid(dsn, "uq_scans_account_idempotency_key")
@@ -442,6 +448,8 @@ def test_provider_admission_upgrade_and_rollback_preserve_existing_scan_ids(monk
         assert _index_is_valid(dsn, "uq_scans_subscription_idempotency_key")
         _upgrade(dsn, after)
         with psycopg2.connect(dsn) as conn, conn.cursor() as cur:
+            cur.execute("SELECT snapshot_id FROM crypto_inventory_snapshots")
+            assert cur.fetchall() == [("snapshot",)]
             cur.execute("SELECT scan_id::text FROM scans WHERE status = 'pending'")
             assert cur.fetchall() == [(first,)]
             for provider in ("aws", "contabo"):

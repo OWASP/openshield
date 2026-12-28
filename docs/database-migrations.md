@@ -44,7 +44,9 @@ deployment configuration.
 
 ### Provider-aware scan admission
 
-Revision `75712fae65d9` follows `b9c1d3e5f7a8`. It builds unique indexes for active scans and idempotency keys on provider and case-normalized account ID. The old indexes stay in place until the replacements finish. Upgrade before deploying the new admission code. Check existing data for duplicate active scans or replay keys that differ only in account casing.
+From `b9c1d3e5f7a8`, `alembic upgrade head` applies the shared crypto inventory revision `c1a2b3d4e5f6` before provider-aware scan admission `75712fae65d9`. The admission revision builds unique indexes for active scans and idempotency keys on provider and case-normalized account ID. The old indexes stay in place until the replacements finish. Upgrade before deploying the new admission code. Check existing data for duplicate active scans or replay keys that differ only in account casing.
+
+To roll back scan admission alone, target `c1a2b3d4e5f6` to retain crypto snapshots. Downgrading past that revision drops the snapshot table and its data.
 
 Before rolling back, pause admissions and check for different clouds sharing an active account ID or an account ID and replay key. The old indexes cannot represent those combinations. Downgrade refuses collisions and preserves the data. Resolve active work and review any replay history with the operator before retrying.
 

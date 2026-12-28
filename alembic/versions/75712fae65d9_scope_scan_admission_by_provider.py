@@ -1,7 +1,7 @@
 """scope scan admission by provider
 
 Revision ID: 75712fae65d9
-Revises: b9c1d3e5f7a8
+Revises: c1a2b3d4e5f6
 Create Date: 2026-12-23 16:40:52.954902
 """
 
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 # Revision identifiers, used by Alembic.
 revision: str = "75712fae65d9"
-down_revision: Union[str, Sequence[str], None] = "b9c1d3e5f7a8"
+down_revision: Union[str, Sequence[str], None] = "c1a2b3d4e5f6"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
