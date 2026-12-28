@@ -167,6 +167,16 @@ def _has_evidence_gap(result: Any, name: str) -> bool:
     """Distinguish a completed empty query from incomplete or absent evidence."""
     if result is None or _is_error_result(result, name):
         return True
+    if name == "get_attack_paths":
+        # A successful graph lookup does not imply that the attack test ran.
+        return (
+            not isinstance(result, dict)
+            or result.get("status") != "ok"
+            or result.get("attack_test") != "done"
+            or not all(
+                isinstance(result.get(key), list) for key in ("confirmed_routes", "possible_backdoors", "derived_paths")
+            )
+        )
     if isinstance(result, dict):
         if str(result.get("status", "")).lower() in _NO_EVIDENCE_STATUSES:
             return True
