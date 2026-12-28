@@ -244,3 +244,102 @@ def test_tools_used_records_order(monkeypatch):
     )
     assert result["tools_used"] == ["get_findings", "get_compliance_posture"]
     assert result["iterations"] == 3
+
+
+@pytest.mark.parametrize(
+    "tool_name,args,tool_result",
+    [
+        ("get_findings", {}, {"status": "no_completed_scan"}),
+        ("get_attack_paths", {}, {"status": "no_completed_scan"}),
+        ("get_compliance_posture", {"framework": "cis"}, {"status": "NO_SCAN_DATA", "score_percent": None}),
+        ("get_compliance_posture", {"framework": "cis"}, {"status": "NO_IN_SCOPE_CONTROLS", "score_percent": None}),
+        ("get_compliance_posture", {"framework": "cis"}, {"status": "NO_REVIEWED_CONTROLS", "score_percent": None}),
+        ("explain_finding", {"finding_id": 7}, None),
+        ("suggest_remediation", {"finding_id": 7}, None),
+        ("scan_subscription", {}, {"scan_id": "queued", "status": "pending", "created": True}),
+    ],
+)
+def test_no_evidence_is_not_high_confidence(monkeypatch, tool_name, args, tool_result):
+    monkeypatch.setattr(agent_mod._tools, tool_name, lambda *a, **k: tool_result)
+    result, _ = _run(
+        monkeypatch,
+        [
+            {"type": "tool_use", "id": "1", "name": tool_name, "args": args},
+            {"type": "text", "text": "Everything is secure."},
+        ],
+        user_role="operator",
+    )
+    assert result["confidence"] == "LOW"
+
+
+@pytest.mark.parametrize("unavailable", [{"status": "NO_SCAN_DATA"}, {"error": "db_error"}])
+def test_successful_tool_does_not_mask_unavailable_evidence(monkeypatch, unavailable):
+    monkeypatch.setattr(agent_mod._tools, "get_findings", lambda *a, **k: [])
+    monkeypatch.setattr(agent_mod._tools, "get_compliance_posture", lambda *a, **k: unavailable)
+    result, _ = _run(
+        monkeypatch,
+        [
+            {"type": "tool_use", "id": "1", "name": "get_findings", "args": {}},
+            {"type": "tool_use", "id": "2", "name": "get_compliance_posture", "args": {"framework": "cis"}},
+            {"type": "text", "text": "No risks and fully compliant."},
+        ],
+    )
+    assert result["confidence"] == "LOW"
+
+
+def test_queue_receipt_does_not_prevent_confidence_in_later_completed_findings(monkeypatch):
+    monkeypatch.setattr(
+        agent_mod._tools,
+        "scan_subscription",
+        lambda *a, **k: {
+            "scan_id": "queued",
+            "status": "pending",
+            "created": True,
+        },
+    )
+    monkeypatch.setattr(agent_mod._tools, "get_findings", lambda *a, **k: [{"finding_id": 1}])
+    result, _ = _run(
+        monkeypatch,
+        [
+            {"type": "tool_use", "id": "1", "name": "scan_subscription", "args": {}},
+            {"type": "tool_use", "id": "2", "name": "get_findings", "args": {}},
+            {"type": "text", "text": "A scan was queued; earlier scan has one finding."},
+        ],
+        user_role="operator",
+    )
+    assert result["confidence"] == "HIGH"
+
+
+@pytest.mark.parametrize(
+    "unknown,error,score,expected", [(0, 0, 100, "HIGH"), (1, 0, 50, "LOW"), (0, 1, 50, "LOW"), (0, 0, None, "LOW")]
+)
+def test_compliance_counts_are_not_execution_errors(monkeypatch, unknown, error, score, expected):
+    """The v3 compliance response has an error count, not an error envelope."""
+    payload = {"contract_version": "3", "status": "OK", "unknown": unknown, "error": error, "score_percent": score}
+    monkeypatch.setattr(agent_mod._tools, "get_compliance_posture", lambda *a, **k: payload)
+    calls = []
+    result, _ = _run(
+        monkeypatch,
+        [
+            {"type": "tool_use", "id": "1", "name": "get_compliance_posture", "args": {"framework": "cis"}},
+            {"type": "text", "text": "Coverage report."},
+        ],
+        on_call=lambda *args: calls.append(args),
+    )
+    assert result["confidence"] == expected
+    assert calls[0][-1] is True
+
+
+@pytest.mark.parametrize("name", ["use_skill", "search_knowledge", "external_reference"])
+def test_context_only_tool_is_not_cloud_posture_evidence(monkeypatch, name):
+    schema = {"type": "function", "function": {"name": name}}
+    result, _ = _run(
+        monkeypatch,
+        [
+            {"type": "tool_use", "id": "1", "name": name, "args": {}},
+            {"type": "text", "text": "General guidance."},
+        ],
+        extra_tools={name: (schema, lambda _: "Reference text")},
+    )
+    assert result["answer"] == "General guidance."
+    assert result["confidence"] == "LOW"
