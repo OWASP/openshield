@@ -862,20 +862,63 @@ class AzureClient:
             endpoints = list(network.private_endpoints.list_by_subscription())
             approved: Dict[str, set[str]] = {}
             records: List[Dict[str, Any]] = []
-            for endpoint in endpoints:
-                endpoint_connections = list(getattr(endpoint, "private_link_service_connections", None) or [])
-                endpoint_connections.extend(getattr(endpoint, "manual_private_link_service_connections", None) or [])
-                for connection in endpoint_connections:
+            for endpoint_index, endpoint in enumerate(endpoints):
+                raw_endpoint_id = getattr(endpoint, "id", None)
+                endpoint_id = (
+                    raw_endpoint_id.strip()
+                    if isinstance(raw_endpoint_id, str) and raw_endpoint_id.strip()
+                    else f"private-endpoint-{endpoint_index}"
+                )
+                raw_endpoint_name = getattr(endpoint, "name", None)
+                endpoint_name = (
+                    raw_endpoint_name.strip()
+                    if isinstance(raw_endpoint_name, str) and raw_endpoint_name.strip()
+                    else None
+                )
+                # Tag each connection with its ARM segment; the index runs
+                # across both lists so fallback ids cannot collide.
+                endpoint_connections = [
+                    (connection, "privateLinkServiceConnections")
+                    for connection in (getattr(endpoint, "private_link_service_connections", None) or [])
+                ]
+                endpoint_connections.extend(
+                    (connection, "manualPrivateLinkServiceConnections")
+                    for connection in (getattr(endpoint, "manual_private_link_service_connections", None) or [])
+                )
+                for index, (connection, segment) in enumerate(endpoint_connections):
                     target = str(getattr(connection, "private_link_service_id", "") or "").lower()
                     state = getattr(connection, "private_link_service_connection_state", None)
-                    status = str(getattr(state, "status", "") or "")
+                    raw_status = getattr(state, "status", None)
+                    raw_status = getattr(raw_status, "value", raw_status)
+                    status = raw_status.strip() if isinstance(raw_status, str) and raw_status.strip() else None
                     groups = {str(value).lower() for value in (getattr(connection, "group_ids", None) or [])}
-                    if target and status.lower() == "approved":
+                    if target and status is not None and status.lower() == "approved":
                         approved.setdefault(target, set()).update(groups)
-                    elif target and status.lower() in {"pending", "rejected", "disconnected"}:
-                        records.append(
-                            {"id": endpoint.id, "name": endpoint.name, "service": "connection", "status": status}
+                    # Record every connection, whatever its status or target:
+                    # dropping one reads NOT_APPLICABLE (or a lone PASS) for
+                    # AZ-PE-006 instead of judging the connection that exists.
+                    # The id is unique per connection so several connections
+                    # on one endpoint stay distinct findings/evaluations.
+                    raw_name = getattr(connection, "name", None)
+                    connection_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
+                    raw_id = getattr(connection, "id", None)
+                    connection_id = (
+                        raw_id.strip()
+                        if isinstance(raw_id, str) and raw_id.strip()
+                        else (
+                            f"{endpoint_id}/{segment}/{connection_name}"
+                            if connection_name
+                            else f"{endpoint_id}#connection-{index}"
                         )
+                    )
+                    records.append(
+                        {
+                            "id": connection_id,
+                            "name": connection_name or endpoint_name,
+                            "service": "connection",
+                            "status": status,
+                        }
+                    )
 
             def add(resource: Any, service: str, public: Any, required: set[str]) -> None:
                 rid = str(getattr(resource, "id", "") or "")
@@ -930,9 +973,14 @@ class AzureClient:
                             public = "Disabled"
                         add(item, "web", public, {"sites"})
                     except Exception as exc:
+                        # Keep the listed app with unknown public access:
+                        # dropping it would read NOT_APPLICABLE for a
+                        # subscription that has a Web App. The site's own
+                        # value is not reused as evidence without its config.
                         logger.warning(
                             "Web/Function App posture unavailable for %s: %s", getattr(item, "name", "?"), exc
                         )
+                        add(item, "web", None, {"sites"})
             except Exception as exc:
                 logger.warning("Web/Function App network posture unavailable: %s", exc)
                 records.append({"service": "web", "collection_failed": True})

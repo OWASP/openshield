@@ -234,8 +234,8 @@ def test_connection_inventory_paths():
     getter = "get_private_endpoint_posture"
     failed = az_pe_006.evaluate(_client(getter, None), SUB)
     assert _statuses(failed) == [(EvaluationStatus.ERROR, INVENTORY_UNAVAILABLE)]
-    # The collector only returns unhealthy connections, so a posture with no
-    # connection records is NOT_APPLICABLE, never an invented PASS.
+    # The collector returns every connection, so a posture with no connection
+    # records means none exist: NOT_APPLICABLE, never an invented PASS.
     for posture in ([], [_record("storage")]):
         empty = az_pe_006.evaluate(_client(getter, posture), SUB)
         assert _statuses(empty) == [(EvaluationStatus.NOT_APPLICABLE, NO_RESOURCES_FOUND)]
@@ -318,6 +318,41 @@ def test_backup_inventory_paths(rule, bad, unknown, good_evidence):
     assert rule.scan(_client(getter, None), SUB) == []
 
 
+def test_backup_immutability_malformed_state_is_unknown_not_pass():
+    """AZ-BAK-002 allowlist: only Locked PASSes; Disabled/Unlocked FAIL;
+    malformed values are UNKNOWN, never a false PASS."""
+    from enum import Enum
+
+    class _State(Enum):
+        LOCKED = "Locked"
+        DISABLED = "Disabled"
+        UNLOCKED = "Unlocked"
+        UNSET = None
+
+    getter = "get_recovery_vault_security_posture"
+    cases = [
+        ("Locked", EvaluationStatus.PASS),
+        (_State.LOCKED, EvaluationStatus.PASS),
+        ("Disabled", EvaluationStatus.FAIL),
+        ("Unlocked", EvaluationStatus.FAIL),
+        (_State.DISABLED, EvaluationStatus.FAIL),
+        (None, EvaluationStatus.UNKNOWN),
+        ("", EvaluationStatus.UNKNOWN),
+        ("garbage", EvaluationStatus.UNKNOWN),
+        (123, EvaluationStatus.UNKNOWN),
+        (_State.UNSET, EvaluationStatus.UNKNOWN),
+        (False, EvaluationStatus.UNKNOWN),
+        (True, EvaluationStatus.UNKNOWN),
+        ("none", EvaluationStatus.UNKNOWN),
+        ("false", EvaluationStatus.UNKNOWN),
+        (" Locked ", EvaluationStatus.PASS),
+        (_State.UNLOCKED, EvaluationStatus.FAIL),
+    ]
+    vaults = [_vault(f"v{i}", immutability_state=value) for i, (value, _expected) in enumerate(cases)]
+    evaluations = az_bak_002.evaluate(_client(getter, vaults), SUB)
+    assert [e.status for e in evaluations] == [expected for _value, expected in cases]
+
+
 def test_backup_non_numeric_retention_is_unknown_not_a_crash():
     getter = "get_recovery_vault_security_posture"
     evaluations = az_bak_001.evaluate(_client(getter, [_vault(soft_delete_retention_days="35")]), SUB)
@@ -392,3 +427,81 @@ def test_private_partial_collection_keeps_records_and_reports_error():
         (EvaluationStatus.ERROR, INVENTORY_UNAVAILABLE),
         (EvaluationStatus.PASS, None),
     ]
+
+
+def test_connection_state_mapping_removed_fails_transient_states_unknown():
+    """Removed is definitively not an active path (FAIL); Provisioning,
+    Failed and a missing status are unknown evidence, never PASS or FAIL."""
+    from enum import Enum
+
+    class _Status(Enum):
+        APPROVED = "Approved"
+
+    getter = "get_private_endpoint_posture"
+    cases = [
+        ("Removed", EvaluationStatus.FAIL),
+        ("Provisioning", EvaluationStatus.UNKNOWN),
+        ("Failed", EvaluationStatus.UNKNOWN),
+        (None, EvaluationStatus.UNKNOWN),
+        ("approved", EvaluationStatus.PASS),
+        (" Approved ", EvaluationStatus.PASS),
+        (_Status.APPROVED, EvaluationStatus.PASS),
+        (0, EvaluationStatus.UNKNOWN),
+        (1, EvaluationStatus.UNKNOWN),
+        (123, EvaluationStatus.UNKNOWN),
+        (False, EvaluationStatus.UNKNOWN),
+    ]
+    posture = [_connection(f"c{i}", status) for i, (status, _expected) in enumerate(cases)]
+    evaluations = az_pe_006.evaluate(_client(getter, posture), SUB)
+    assert [e.status for e in evaluations] == [expected for _status, expected in cases]
+
+
+def test_connection_records_do_not_pollute_private_service_rules():
+    """A posture holding only connection records is NOT_APPLICABLE for
+    AZ-PE-001..005; connections reach AZ-PE-006 only."""
+    getter = "get_private_endpoint_posture"
+    posture = [_connection("approved", "Approved"), _connection("pending", "Pending")]
+    for rule, _service, _resource_type in PRIVATE_CASES:
+        assert _statuses(rule.evaluate(_client(getter, posture), SUB)) == [
+            (EvaluationStatus.NOT_APPLICABLE, NO_RESOURCES_FOUND)
+        ]
+
+
+def test_web_public_access_tri_state_garbage_is_unknown():
+    """AZ-PE-004: only Enabled/Disabled spellings and real booleans are
+    evidence; "none"/"false"/""/garbage/0/1/None are UNKNOWN, never PASS."""
+    from enum import Enum
+
+    class _Public(Enum):
+        DISABLED = "Disabled"
+
+    getter = "get_private_endpoint_posture"
+    cases = [
+        ("none", EvaluationStatus.UNKNOWN),
+        ("false", EvaluationStatus.UNKNOWN),
+        ("", EvaluationStatus.UNKNOWN),
+        ("garbage", EvaluationStatus.UNKNOWN),
+        (0, EvaluationStatus.UNKNOWN),
+        (1, EvaluationStatus.UNKNOWN),
+        (None, EvaluationStatus.UNKNOWN),
+        (" Disabled ", EvaluationStatus.PASS),
+        (False, EvaluationStatus.PASS),
+        (True, EvaluationStatus.FAIL),
+        (_Public.DISABLED, EvaluationStatus.PASS),
+    ]
+    posture = [_record("web", f"app{i}", public_network_access=value) for i, (value, _e) in enumerate(cases)]
+    evaluations = az_pe_004.evaluate(_client(getter, posture), SUB)
+    assert [e.status for e in evaluations] == [expected for _value, expected in cases]
+
+
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [("Locked", EvaluationStatus.PASS), ("Disabled", EvaluationStatus.FAIL)],
+)
+def test_backup_immutability_mixed_vaults_garbage_stays_unknown(first, expected):
+    """A garbage immutability state beside a judged vault is UNKNOWN; it
+    neither inherits the other vault's verdict nor drops out."""
+    getter = "get_recovery_vault_security_posture"
+    vaults = [_vault("judged", immutability_state=first), _vault("odd", immutability_state="garbage")]
+    evaluations = az_bak_002.evaluate(_client(getter, vaults), SUB)
+    assert [e.status for e in evaluations] == [expected, EvaluationStatus.UNKNOWN]

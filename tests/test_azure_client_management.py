@@ -277,7 +277,273 @@ def test_private_endpoint_posture_one_web_app_failure_does_not_drop_others(clien
         records = client.get_private_endpoint_posture()
 
     assert records is not None
-    assert [(record["service"], record["name"]) for record in records] == [("web", "good")]
+    # The failed app is retained with unknown public access (UNKNOWN
+    # downstream), never dropped and never judged on its own value alone.
+    assert [(record["service"], record["name"], record["public_network_access"]) for record in records] == [
+        ("web", "bad", None),
+        ("web", "good", "Enabled"),
+    ]
+
+
+def _private_endpoint_records(client, endpoints, web_apps, get_configuration=None):
+    with (
+        patch("scanner.azure_client.NetworkManagementClient") as network_ctor,
+        patch("scanner.azure_client.StorageManagementClient") as storage_ctor,
+        patch("scanner.azure_client.SqlManagementClient") as sql_ctor,
+        patch("azure.mgmt.web.WebSiteManagementClient") as web_ctor,
+        patch("azure.mgmt.postgresqlflexibleservers.PostgreSQLManagementClient") as pg_ctor,
+        patch("azure.mgmt.recoveryservices.RecoveryServicesClient") as recovery_ctor,
+    ):
+        network_ctor.return_value.private_endpoints.list_by_subscription.return_value = endpoints
+        storage_ctor.return_value.storage_accounts.list.return_value = []
+        sql_ctor.return_value.servers.list.return_value = []
+        pg_ctor.return_value.servers.list.return_value = []
+        recovery_ctor.return_value.vaults.list_by_subscription_id.return_value = []
+        web_ctor.return_value.web_apps.list.return_value = web_apps
+        if get_configuration is not None:
+            web_ctor.return_value.web_apps.get_configuration.side_effect = get_configuration
+        return client.get_private_endpoint_posture()
+
+
+def test_private_endpoint_posture_sole_bad_web_app_is_retained_unknown(client):
+    """The only Web App failing its config lookup must still produce a web
+    record, so AZ-PE-004 reads UNKNOWN instead of NOT_APPLICABLE."""
+    from scanner.evaluation import EvaluationStatus
+    from scanner.rules import az_pe_004
+
+    bad_app = SimpleNamespace(id="/apps/bad", name="bad", public_network_access="Disabled")
+
+    def get_configuration(resource_group, name):
+        raise RuntimeError("configuration unavailable")
+
+    records = _private_endpoint_records(client, [], [bad_app], get_configuration)
+    assert records is not None
+    web_records = [r for r in records if r["service"] == "web"]
+    assert [(r["name"], r["public_network_access"]) for r in web_records] == [("bad", None)]
+
+    posture_client = SimpleNamespace(get_private_endpoint_posture=lambda: records)
+    evaluations = az_pe_004.evaluate(posture_client, "sub-1")
+    assert [e.status for e in evaluations] == [EvaluationStatus.UNKNOWN]
+
+
+def test_private_endpoint_posture_records_approved_and_pending_connections(client):
+    """Approved connections are recorded (AZ-PE-006 PASS), pending ones stay
+    recorded (FAIL), and approved groups still reach the target record."""
+    from scanner.evaluation import EvaluationStatus
+    from scanner.rules import az_pe_006
+
+    def connection(status, target="/apps/good"):
+        return SimpleNamespace(
+            private_link_service_id=target,
+            private_link_service_connection_state=SimpleNamespace(status=status),
+            group_ids=["sites"],
+        )
+
+    endpoint = SimpleNamespace(
+        id="/pe/one",
+        name="one",
+        private_link_service_connections=[connection("Approved"), connection("Pending", target="/apps/other")],
+        manual_private_link_service_connections=[],
+    )
+    records = _private_endpoint_records(client, [endpoint], [])
+    assert records is not None
+    connections = [r for r in records if r["service"] == "connection"]
+    assert [r["status"] for r in connections] == ["Approved", "Pending"]
+
+    posture_client = SimpleNamespace(get_private_endpoint_posture=lambda: records)
+    evaluations = az_pe_006.evaluate(posture_client, "sub-1")
+    assert [e.status for e in evaluations] == [EvaluationStatus.PASS, EvaluationStatus.FAIL]
+
+    # Only-approved subscription: PASS, not NOT_APPLICABLE.
+    approved_only = [r for r in records if r.get("status") == "Approved"]
+    only_client = SimpleNamespace(get_private_endpoint_posture=lambda: approved_only)
+    assert [e.status for e in az_pe_006.evaluate(only_client, "sub-1")] == [EvaluationStatus.PASS]
+
+
+@pytest.mark.parametrize(
+    ("good_public", "expected"),
+    [("Disabled", "PASS"), ("Enabled", "FAIL")],
+)
+def test_private_endpoint_posture_mixed_web_apps_bad_config_stays_unknown(client, good_public, expected):
+    """A failed Web App beside a healthy one is UNKNOWN, never dropped and
+    never judged on the healthy app's public-access state."""
+    from scanner.evaluation import EvaluationStatus
+    from scanner.rules import az_pe_004
+
+    bad_app = SimpleNamespace(id="/apps/bad", name="bad", public_network_access="Disabled")
+    good_app = SimpleNamespace(id="/apps/good", name="good", public_network_access=good_public)
+
+    def get_configuration(resource_group, name):
+        if name == "bad":
+            raise RuntimeError("configuration unavailable")
+        return SimpleNamespace(public_network_access=good_public)
+
+    records = _private_endpoint_records(client, [], [bad_app, good_app], get_configuration)
+    posture_client = SimpleNamespace(get_private_endpoint_posture=lambda: records)
+    evaluations = az_pe_004.evaluate(posture_client, "sub-1")
+    assert [e.status for e in evaluations] == [EvaluationStatus.UNKNOWN, getattr(EvaluationStatus, expected)]
+
+
+def _connection_records(statuses, target="/apps/good"):
+    from enum import Enum
+
+    class _Status(Enum):
+        APPROVED = "Approved"
+
+    def connection(status):
+        return SimpleNamespace(
+            private_link_service_id=target,
+            private_link_service_connection_state=SimpleNamespace(
+                status=_Status.APPROVED if status == "enum-approved" else status
+            ),
+            group_ids=["sites"],
+        )
+
+    endpoint = SimpleNamespace(
+        id="/pe/one",
+        name="one",
+        private_link_service_connections=[connection(status) for status in statuses],
+        manual_private_link_service_connections=[],
+    )
+    fresh = AzureClient("sub-1", credential=MagicMock())
+    records = _private_endpoint_records(fresh, [endpoint], [])
+    assert records is not None
+    return [r for r in records if r["service"] == "connection"]
+
+
+def _connection_statuses(records):
+    from scanner.rules import az_pe_006
+
+    posture_client = SimpleNamespace(get_private_endpoint_posture=lambda: records)
+    return [e.status for e in az_pe_006.evaluate(posture_client, "sub-1")]
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        (["Approved", "Pending"], ["PASS", "FAIL"]),
+        (["Approved", "Approved"], ["PASS", "PASS"]),
+    ],
+)
+def test_private_endpoint_posture_duplicate_connections_get_unique_ids(statuses, expected):
+    """Several connections on one endpoint are separate records with unique
+    ids, so neither evaluation nor finding dedup can collapse them."""
+    from scanner.evaluation import EvaluationStatus
+
+    connections = _connection_records(statuses)
+    assert len(connections) == 2
+    assert [r["id"] for r in connections] == ["/pe/one#connection-0", "/pe/one#connection-1"]
+    assert _connection_statuses(connections) == [getattr(EvaluationStatus, name) for name in expected]
+
+
+@pytest.mark.parametrize(
+    ("statuses", "target", "expected"),
+    [
+        (["Provisioning"], "/apps/good", ["UNKNOWN"]),
+        (["Approved", "Provisioning"], "/apps/good", ["PASS", "UNKNOWN"]),
+        (["Approved", None], "/apps/good", ["PASS", "UNKNOWN"]),
+        (["Removed"], "/apps/good", ["FAIL"]),
+        (["Failed"], "/apps/good", ["UNKNOWN"]),
+        (["approved"], "/apps/good", ["PASS"]),
+        ([" Approved "], "/apps/good", ["PASS"]),
+        (["enum-approved"], "/apps/good", ["PASS"]),
+        ([123], "/apps/good", ["UNKNOWN"]),
+        (["Provisioning"], "", ["UNKNOWN"]),
+        (["Approved"], None, ["PASS"]),
+    ],
+)
+def test_private_endpoint_posture_records_every_connection_status(statuses, target, expected):
+    """No connection is dropped for its status or a missing target: unknown
+    states stay UNKNOWN for AZ-PE-006 instead of reading NOT_APPLICABLE."""
+    from scanner.evaluation import EvaluationStatus
+
+    connections = _connection_records(statuses, target=target)
+    assert len(connections) == len(statuses)
+    assert _connection_statuses(connections) == [getattr(EvaluationStatus, name) for name in expected]
+
+
+def _endpoint(connection_lists, endpoint_id="/pe/one", name="one"):
+    standard, manual = connection_lists
+    return SimpleNamespace(
+        id=endpoint_id,
+        name=name,
+        private_link_service_connections=standard,
+        manual_private_link_service_connections=manual,
+    )
+
+
+def _raw_connection(status="Approved", **fields):
+    return SimpleNamespace(
+        private_link_service_connection_state=SimpleNamespace(status=status),
+        group_ids=["sites"],
+        **fields,
+    )
+
+
+def test_private_endpoint_posture_targetless_approved_passes_and_empty_lists_record_nothing(client):
+    """Gemini round-2 condition: a connection with no
+    private_link_service_id attribute at all still records its Approved
+    status and evaluates PASS in AZ-PE-006; empty/None connection lists
+    produce no synthetic UNKNOWN records."""
+    from scanner.evaluation import EvaluationStatus
+
+    targetless = _raw_connection("Approved")  # no private_link_service_id attr
+    records = _private_endpoint_records(client, [_endpoint(([targetless], []))], [])
+    connections = [r for r in records if r["service"] == "connection"]
+    assert [(r["status"], r["id"]) for r in connections] == [("Approved", "/pe/one#connection-0")]
+    assert _connection_statuses(connections) == [EvaluationStatus.PASS]
+
+    fresh = AzureClient("sub-1", credential=MagicMock())
+    empty = _private_endpoint_records(
+        fresh,
+        [_endpoint((None, None)), _endpoint(([], []), endpoint_id="/pe/two", name="two")],
+        [],
+    )
+    assert [r for r in empty if r["service"] == "connection"] == []
+
+
+def test_private_endpoint_posture_standard_and_manual_connections_never_collide(client):
+    """Fallback index runs across both lists, and named manual connections
+    use the manualPrivateLinkServiceConnections segment."""
+    nameless = [_raw_connection("Approved"), _raw_connection("Pending")]
+    records = _private_endpoint_records(client, [_endpoint(([nameless[0]], [nameless[1]]))], [])
+    connections = [r for r in records if r["service"] == "connection"]
+    assert [r["id"] for r in connections] == ["/pe/one#connection-0", "/pe/one#connection-1"]
+
+    named = [_raw_connection("Approved", name="same"), _raw_connection("Approved", name="same")]
+    fresh = AzureClient("sub-1", credential=MagicMock())
+    records = _private_endpoint_records(fresh, [_endpoint(([named[0]], [named[1]]))], [])
+    connections = [r for r in records if r["service"] == "connection"]
+    assert [r["id"] for r in connections] == [
+        "/pe/one/privateLinkServiceConnections/same",
+        "/pe/one/manualPrivateLinkServiceConnections/same",
+    ]
+
+
+def test_private_endpoint_posture_missing_endpoint_id_and_whitespace_fields(client):
+    """endpoint.id None must not mint "None#connection-0" ids that collide
+    across endpoints; whitespace-only connection id/name count as missing."""
+    endpoints = [
+        _endpoint(([_raw_connection("Approved", id="  ", name=" ")], []), endpoint_id=None, name="one"),
+        _endpoint(([_raw_connection("Pending")], []), endpoint_id=None, name="one"),
+    ]
+    records = _private_endpoint_records(client, endpoints, [])
+    connections = [r for r in records if r["service"] == "connection"]
+    assert [r["id"] for r in connections] == [
+        "private-endpoint-0#connection-0",
+        "private-endpoint-1#connection-0",
+    ]
+    assert connections[0]["name"] == "one"
+
+
+@pytest.mark.parametrize("status", [0, 1, 123, False])
+def test_private_endpoint_posture_non_string_status_is_unknown(status):
+    """Non-string statuses record as None and evaluate UNKNOWN, no crash."""
+    from scanner.evaluation import EvaluationStatus
+
+    connections = _connection_records([status])
+    assert [r["status"] for r in connections] == [None]
+    assert _connection_statuses(connections) == [EvaluationStatus.UNKNOWN]
 
 
 def test_function_app_security_posture_one_app_failure_does_not_drop_others(client):

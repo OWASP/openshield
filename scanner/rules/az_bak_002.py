@@ -12,8 +12,16 @@ PLAYBOOK = "playbooks/cli/fix_az_bak_002.sh"
 
 
 def _unsafe(v):
-    s = v.get("immutability_state")
-    return None if s is None else str(s).lower() in {"disabled", "unlocked"}
+    # Allowlist only: locked is compliant, disabled/unlocked is a violation,
+    # anything else (None, "", garbage, numbers) is unknown evidence.
+    raw = v.get("immutability_state")
+    s = getattr(raw, "value", raw)
+    normalized = s.strip().lower() if isinstance(s, str) else ""
+    if normalized in {"disabled", "unlocked"}:
+        return True
+    if normalized == "locked":
+        return False
+    return None
 
 
 def scan(azure_client, subscription_id):

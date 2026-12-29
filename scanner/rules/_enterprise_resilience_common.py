@@ -40,9 +40,9 @@ RESOURCE_TYPES = {
     "connection": "Microsoft.Network/privateEndpoints",
 }
 
-# The only private endpoint connection states the collector returns as
-# unhealthy; an approved connection is the compliant state.
-_UNHEALTHY_CONNECTION_STATES = {"pending", "rejected", "disconnected"}
+# Private endpoint connection states that are definitively not an active
+# private path; approved is compliant, anything else is unknown evidence.
+_UNHEALTHY_CONNECTION_STATES = {"pending", "rejected", "disconnected", "removed"}
 
 
 def _value(module: Any, name: str) -> Any:
@@ -190,8 +190,8 @@ def evaluate_private(client: Any, module: Any, subscription_id: str, service: st
             "public_network_access": item.get("public_network_access"),
             "missing_private_link_groups": sorted(required - approved),
         }
-        public = str(item.get("public_network_access") or "").lower()
-        if public not in {"enabled", "disabled"}:
+        public = _public_access_state(item.get("public_network_access"))
+        if public is None:
             evaluations.append(
                 _unknown(
                     module,
@@ -207,10 +207,33 @@ def evaluate_private(client: Any, module: Any, subscription_id: str, service: st
     return evaluations
 
 
+def _public_access_state(value: Any) -> Any:
+    """Tri-state public access: "enabled", "disabled", or None (unknown).
+
+    Only a real boolean or the exact Enabled/Disabled spellings (enum values
+    unwrapped, surrounding space ignored) are evidence; None, "none",
+    "false", numbers and any other value are unknown, never a verdict.
+    """
+    value = getattr(value, "value", value)
+    if value is True:
+        return "enabled"
+    if value is False:
+        return "disabled"
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"enabled", "disabled"}:
+            return normalized
+    return None
+
+
 def _evaluate_connection(module: Any, item: Mapping[str, Any], resource_type: str) -> RuleEvaluation:
+    # "Failed"/"Provisioning" are provisioning states, not approval states:
+    # they are neither Approved (PASS) nor Pending/Rejected/Disconnected/
+    # Removed (FAIL), so they read UNKNOWN, never an invented verdict.
     status = item.get("status")
     evidence = {"connection_status": status}
-    normalized = str(status or "").strip().lower()
+    raw = getattr(status, "value", status)
+    normalized = raw.strip().lower() if isinstance(raw, str) else ""
     if normalized == "approved":
         return _evaluation(module, item, resource_type, EvaluationStatus.PASS, evidence=evidence)
     if normalized in _UNHEALTHY_CONNECTION_STATES:
