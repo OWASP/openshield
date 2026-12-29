@@ -252,3 +252,107 @@ class TestGetCompliancePosturePostgres:
         _conn, _scan_id, subscription_id, tenant_id = scan_with_findings
         result = get_compliance_posture(db_manager, "cis", subscription_id, tenant_id)
         assert "error" not in result
+
+
+@pytest.mark.parametrize("newer_status", ["failed", "pending", "running", "completed"])
+def test_agent_finding_metadata_tracks_latest_attempt(scan_with_findings, newer_status):
+    conn, scan_id, subscription_id, tenant = scan_with_findings
+    newer = str(uuid.uuid4())
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO scans (scan_id, subscription_id, status, started_at) "
+            "VALUES (%s, %s, %s, NOW() + INTERVAL '1 minute')",
+            (newer, subscription_id, newer_status),
+        )
+    result = get_findings(conn, subscription_id, tenant, include_metadata=True)
+    assert result["scan_id"] == (newer if newer_status == "completed" else scan_id)
+    assert result["latest_attempt_id"] == newer
+    assert result["latest_attempt_status"] == newer_status
+    assert result["historical"] is (newer_status != "completed")
+    assert result["matched_count"] == (0 if newer_status == "completed" else 2)
+    assert result["returned_count"] == result["matched_count"]
+    assert result["truncated"] is False
+
+
+def test_agent_finding_metadata_counts_filtered_and_bounded_rows(scan_with_findings):
+    conn, scan_id, account, tenant = scan_with_findings
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO findings
+              (scan_id, rule_id, rule_name, severity, resource_id, resource_name,
+               resource_type, description, remediation, detected_at, finding_key)
+            SELECT %s, 'AZ-DEMO-001', 'Demo', 'HIGH', '/demo/' || n, 'demo', 'demo',
+                   'synthetic', 'review', NOW(), %s || n
+            FROM generate_series(1, 203) n
+            """,
+            (scan_id, f"test:cap:{scan_id}:"),
+        )
+        cur.execute(
+            "INSERT INTO scans (scan_id, subscription_id, provider, status, started_at) "
+            "VALUES (%s, %s, 'aws', 'failed', NOW() + INTERVAL '2 minutes'), "
+            "(%s, %s, 'azure', 'failed', NOW() + INTERVAL '2 minutes')",
+            (str(uuid.uuid4()), account, str(uuid.uuid4()), str(uuid.uuid4())),
+        )
+    all_records = get_findings(conn, account, tenant, include_metadata=True)
+    assert all_records["scan_id"] == scan_id
+    assert all_records["latest_attempt_id"] == scan_id
+    assert all_records["matched_count"] == 205
+    assert all_records["returned_count"] == all_records["limit"] == 200
+    assert all_records["truncated"] is True and all_records["historical"] is False
+    ids = [row["finding_id"] for row in all_records["findings"]]
+    assert ids == sorted(ids) and len(ids) == len(set(ids))
+    assert get_findings(conn, account, tenant, include_metadata=True) == all_records
+    filtered = get_findings(conn, account, tenant, severity="HIGH", include_metadata=True)
+    assert filtered["matched_count"] == 204 and filtered["returned_count"] == 200
+    assert filtered["severity_filter"] == "HIGH"
+    assert all(row["severity"] == "HIGH" for row in filtered["findings"])
+    medium = get_findings(conn, account, tenant, severity="MEDIUM", include_metadata=True)
+    assert medium["matched_count"] == medium["returned_count"] == 1 and not medium["truncated"]
+    none = get_findings(conn, account, tenant, severity="CRITICAL", include_metadata=True)
+    assert none["matched_count"] == none["returned_count"] == 0 and not none["truncated"]
+
+
+def test_agent_finding_metadata_no_completed_scan_distinguishes_attempt(pg_conn):
+    account, scan = str(uuid.uuid4()), str(uuid.uuid4())
+    with pg_conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO scans (scan_id, subscription_id, status, started_at) VALUES (%s, %s, 'failed', NOW())",
+            (scan, account),
+        )
+    result = get_findings(pg_conn, account, "tenant", include_metadata=True)
+    assert result["status"] == "no_completed_scan"
+    assert result["latest_attempt_id"] == scan and result["latest_attempt_status"] == "failed"
+    none = get_findings(pg_conn, str(uuid.uuid4()), "tenant", include_metadata=True)
+    assert none["status"] == "no_completed_scan" and none["latest_attempt_id"] is None
+
+
+@pytest.mark.parametrize(
+    "state", ["RESOLVED", "resolved", "REOPENED", "unknown", "", None, True, [], "OPEN", "open", " Open "]
+)
+def test_agent_finding_state_on_completed_scan(scan_with_findings, state):
+    from api.agent.agent import run_agent
+
+    conn, _, subscription, tenant = scan_with_findings
+    steps = iter(
+        [
+            {"type": "tool_use", "id": "1", "name": "get_findings", "args": {"state": state, "severity": "HIGH"}},
+            {"type": "text", "text": '{"claims":[{"id":"E1.count","value":1}]}'},
+        ]
+    )
+    result = run_agent(
+        "List matching findings",
+        subscription,
+        tenant,
+        conn,
+        provider="azure_openai",
+        api_key=str(),  # Scripted completion needs no credential.
+        complete=lambda *_: next(steps),
+    )
+    if state in ("OPEN", "open", " Open "):
+        assert result["confidence"] == "HIGH"
+        assert "1 of 1 matching" in result["answer"]
+    else:
+        assert result["confidence"] == "LOW"
+        assert "only OPEN" in result["answer"]
+        assert "matching finding" not in result["answer"]

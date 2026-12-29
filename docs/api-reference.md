@@ -731,6 +731,9 @@ Finding fields such as `resource_name` and `description` can contain text writte
 
 Natural-language CSPM Q&A. The server runs a native tool-use agent loop (max 8 iterations) that can call six read/write tools (`get_findings`, `get_compliance_posture`, `get_attack_paths`, `explain_finding`, `suggest_remediation`, `scan_subscription`) and returns one grounded answer. Unlike the `/api/ai/*` endpoints, the provider and key are server-side configuration, never request fields.
 
+The agent accepts an omitted state or OPEN (case-insensitive). Other state filters return LOW confidence with an explicit explanation and no matching count. When the agent retrieves findings, it includes the completed scan identity and timestamps, the latest scan attempt and its status, the applied severity filter, the exact matching count and the bounded returned count (maximum 200). The report explicitly marks truncated or historical evidence as LOW confidence; even a complete result is a snapshot, not a live security guarantee. A newer failed, queued or running scan cannot turn an older successful scan into a current assessment. The agent response fields are unchanged. Existing direct/MCP finding-list consumers retain their return shape.
+
+
 Request body:
 
 ```json
@@ -754,14 +757,26 @@ Response `200`:
 
 ```json
 {
-  "answer": "You have 3 critical findings.",
+  "answer": "Evidence-backed facts from the returned tool results: Scope: Azure account 00000000-0000-0000-0000-000000000000. 3 finding record(s) returned by the completed-scan query. This is not a total-estate count or proof of a clean assessment. Returned finding severity counts: CRITICAL: 3.",
   "tools_used": ["get_findings"],
   "iterations": 2,
   "confidence": "HIGH"
 }
 ```
 
-`confidence` is `HIGH` only when at least one tool call returned real evidence; provider failures and tool errors degrade to `LOW`, never a `500`.
+`confidence` is `HIGH` only when usable built-in cloud evidence is available,
+no required evidence is missing, and the model selects valid server-provided
+fact IDs and exact values. The server renders those facts rather than treating
+free-form model prose as verified. Missing evidence, unsupported claims,
+malformed selections and provider/tool failures degrade to `LOW`; returned
+facts remain usable when available. Counts describe records actually returned
+by the query (which may be capped), not the entire estate. Compliance scores
+are technical evidence coverage, not certification. Context-only knowledge or
+external tools and scan queue receipts do not establish cloud posture.
+
+The public response shape is unchanged. The internal model selection contract
+is `{"claims":[{"id":"E1.count","value":3}]}`; the caller does not pass these
+IDs. They are generated from the scoped tool results for that run.
 
 ### Access and safety
 
