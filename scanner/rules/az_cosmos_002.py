@@ -28,7 +28,27 @@ REMEDIATION = "Disable public network access and use approved private connectivi
 PLAYBOOK = "playbooks/cli/fix_az_cosmos_002.sh"
 RESOURCE_TYPE = "Microsoft.DocumentDB/databaseAccounts"
 _REQUIREMENT_TAG = "oshield:cosmos-public-access-disabled"
-_DISABLED_VALUES = {"disabled", "false", "none"}
+
+
+def _public_access_state(value: Any) -> str:
+    """Tri-state public access: only explicit values are evidence.
+
+    ``False``/``"disabled"`` is disabled and ``True``/``"enabled"`` is
+    enabled. Anything else (``None``, ``"none"``, ``"false"``, ``""``,
+    unrecognized values, an enum whose ``.value`` is ``None``) is unknown
+    evidence and must never read as a PASS.
+    """
+    unwrapped = getattr(value, "value", value)
+    if unwrapped is False:
+        return "disabled"
+    if unwrapped is True:
+        return "enabled"
+    normalized = str(unwrapped).strip().lower() if isinstance(unwrapped, str) else ""
+    if normalized == "disabled":
+        return "disabled"
+    if normalized == "enabled":
+        return "enabled"
+    return "unknown"
 
 
 def _evaluation(resource_id: str, status: str, **kwargs: Any) -> RuleEvaluation:
@@ -95,21 +115,22 @@ def evaluate(azure_client: Any, subscription_id: str) -> List[RuleEvaluation]:
             )
             continue
         value = getattr(account, "public_network_access", None)
-        if value is None:
+        evidence = {"public_network_access": str(value)}
+        state = _public_access_state(value)
+        if state == "disabled":
+            evaluations.append(_evaluation(account.id, EvaluationStatus.PASS, evidence=evidence))
+        elif state == "enabled":
+            evaluations.append(
+                _evaluation(account.id, EvaluationStatus.FAIL, evidence=evidence, finding=_finding(account, value))
+            )
+        else:
             evaluations.append(
                 _evaluation(
                     account.id,
                     EvaluationStatus.UNKNOWN,
                     reason_code=MISSING_PROPERTIES,
-                    reason="Cosmos DB account was returned without public_network_access.",
+                    reason="Cosmos DB account was returned without a recognized public_network_access value.",
+                    evidence=evidence,
                 )
-            )
-            continue
-        evidence = {"public_network_access": str(value)}
-        if str(getattr(value, "value", value)).strip().lower() in _DISABLED_VALUES:
-            evaluations.append(_evaluation(account.id, EvaluationStatus.PASS, evidence=evidence))
-        else:
-            evaluations.append(
-                _evaluation(account.id, EvaluationStatus.FAIL, evidence=evidence, finding=_finding(account, value))
             )
     return evaluations

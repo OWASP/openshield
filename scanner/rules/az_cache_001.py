@@ -28,7 +28,29 @@ REMEDIATION = "Disable public access and require TLS 1.2 or later for the manage
 PLAYBOOK = "playbooks/cli/fix_az_cache_001.sh"
 RESOURCE_TYPE = "Microsoft.Cache/Redis"
 _REQUIREMENT_TAG = "oshield:cache-private-tls-required"
-_DISABLED_VALUES = {"disabled", "false", "none"}
+
+
+def _public_access_state(value: Any) -> str:
+    """Tri-state public access: only explicit values are evidence.
+
+    ``False``/``"disabled"`` is disabled and ``True``/``"enabled"`` is
+    enabled. Anything else (``None``, ``"none"``, ``"false"``, ``""``,
+    unrecognized values, an enum whose ``.value`` is ``None``) is unknown
+    evidence and must never read as a PASS.
+    """
+    unwrapped = getattr(value, "value", value)
+    if unwrapped is False:
+        return "disabled"
+    if unwrapped is True:
+        return "enabled"
+    normalized = str(unwrapped).strip().lower() if isinstance(unwrapped, str) else ""
+    if normalized == "disabled":
+        return "disabled"
+    if normalized == "enabled":
+        return "enabled"
+    return "unknown"
+
+
 _WEAK_TLS_VALUES = {"1.0", "1.1", "tls1_0", "tls1_1"}
 _SECURE_TLS_VALUES = {"1.2", "1.3", "tls1_2", "tls1_3"}
 
@@ -103,9 +125,8 @@ def evaluate(azure_client: Any, subscription_id: str) -> List[RuleEvaluation]:
             continue
         public = getattr(cache, "public_network_access", None)
         tls = getattr(cache, "minimum_tls_version", None)
-        public_enabled = (
-            public is not None and str(getattr(public, "value", public)).strip().lower() not in _DISABLED_VALUES
-        )
+        public_state = _public_access_state(public)
+        public_enabled = public_state == "enabled"
         tls_value = "" if tls is None else str(getattr(tls, "value", tls)).strip().lower()
         tls_insecure = tls_value in _WEAK_TLS_VALUES
         # Blank or unrecognized TLS is no evidence TLS 1.2+ is enforced:
@@ -116,15 +137,24 @@ def evaluate(azure_client: Any, subscription_id: str) -> List[RuleEvaluation]:
             evaluations.append(
                 _evaluation(cache.id, EvaluationStatus.FAIL, evidence=evidence, finding=_finding(cache, public, tls))
             )
-        elif public is None or tls_unrecognized:
+        elif public_state == "unknown" or tls_unrecognized:
+            # Name only the evidence that is actually missing, so a secure
+            # TLS value is not reported as a TLS problem (or vice versa).
+            if public_state == "unknown" and tls_unrecognized:
+                reason = (
+                    "Managed cache was returned without a recognized "
+                    "public_network_access or minimum_tls_version value."
+                )
+            elif public_state == "unknown":
+                reason = "Managed cache was returned without a recognized public_network_access value."
+            else:
+                reason = "Managed cache was returned without a recognized minimum_tls_version value."
             evaluations.append(
                 _evaluation(
                     cache.id,
                     EvaluationStatus.UNKNOWN,
                     reason_code=MISSING_PROPERTIES,
-                    reason=(
-                        "Managed cache was returned without public_network_access or a recognized minimum_tls_version."
-                    ),
+                    reason=reason,
                     evidence=evidence,
                 )
             )
