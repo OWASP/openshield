@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 from pathlib import Path
 from flask import Blueprint, g, jsonify, request
 
@@ -18,7 +19,9 @@ from api.validation import (
     severity_value,
     uuid_string,
 )
+from openshield.accounts import AWS, AZURE, GCP, provider_label
 
+_RULE_PREFIX = {AZURE: "AZ-", AWS: "AWS-", GCP: "GCP-"}
 _PLAYBOOKS_DIR = (Path(__file__).parent.parent.parent / "playbooks" / "cli").resolve()
 
 # Known rule_id shape, e.g. AZ-STOR-001. Anything else is rejected before it
@@ -105,8 +108,8 @@ def get_finding(finding_id: int):
 def get_playbook(finding_id: int):
     """Return a structured remediation playbook for a finding.
 
-    Loads the pre-written Azure CLI script from playbooks/cli/ (keyed by rule_id)
-    and combines it with the finding's remediation guidance and any CVE references.
+    Only the account-scoped scan identifies the provider. A rule ID alone
+    must never select an Azure script or provider-specific instructions.
     """
     try:
         finding_id = positive_integer(finding_id, "finding_id")
@@ -115,20 +118,34 @@ def get_playbook(finding_id: int):
         if not finding:
             return jsonify({"error": "Finding not found"}), 404
 
-        rule_id = finding.get("rule_id", "")
+        provider = finding.get("provider")
+        rule_id = finding.get("rule_id")
+        prefix = _RULE_PREFIX.get(provider) if isinstance(provider, str) else None
+        if not (
+            prefix
+            and isinstance(rule_id, str)
+            and len(rule_id) <= 64
+            and RULE_ID_RE.fullmatch(rule_id)
+            and rule_id.startswith(prefix)
+        ):
+            return jsonify(
+                portal_steps=[],
+                cli_commands=[],
+                references=[],
+                validation_steps=["Playbook unavailable. Verify the scan provider and rule before remediation."],
+            )
+
         remediation = finding.get("remediation", "")
         cve_refs = finding.get("cve_references") or []
 
         cli_commands = []
         script_path = None
-        if RULE_ID_RE.match(rule_id or ""):
+        if provider == AZURE:
             # Map rule_id (e.g. AZ-STOR-001) to script filename (fix_az_stor_001.sh)
             script_name = "fix_" + rule_id.lower().replace("-", "_") + ".sh"
             candidate = (_PLAYBOOKS_DIR / script_name).resolve()
             if candidate.is_relative_to(_PLAYBOOKS_DIR):
                 script_path = candidate
-        else:
-            logger.warning("Rejected malformed rule_id for playbook lookup: %r", rule_id)
 
         if script_path is not None and script_path.exists():
             raw = script_path.read_text(encoding="utf-8")
@@ -141,20 +158,24 @@ def get_playbook(finding_id: int):
             ]
             cli_commands = ["\n".join(cmd_lines)] if cmd_lines else []
 
-        portal_steps = [remediation] if remediation else []
-
-        validation_steps = [
-            "Open the Azure Portal and navigate to the resource.",
-            f"Verify the security configuration matches the remediation guidance for {rule_id}.",
-            "Re-run an OpenShield scan and confirm this finding no longer appears.",
-        ]
+        portal_steps = [remediation] if isinstance(remediation, str) and remediation.strip() else []
+        if portal_steps or cli_commands:
+            validation_steps = [
+                "Open the Azure Portal and navigate to the resource."
+                if provider == AZURE
+                else f"Locate the affected resource in the scanned {provider_label(provider)} account.",
+                f"Verify the security configuration matches the remediation guidance for {rule_id}.",
+                "Re-run an OpenShield scan and confirm this finding no longer appears.",
+            ]
+        else:
+            validation_steps = ["Remediation guidance unavailable. Review the finding manually."]
 
         references = []
-        for cve in cve_refs:
-            cve_id = cve.get("cve_id", "")
-            if cve_id:
+        for cve in cve_refs if isinstance(cve_refs, list) else []:
+            cve_id = cve.get("cve_id") if isinstance(cve, dict) else None
+            if isinstance(cve_id, str) and re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,}", cve_id):
                 references.append(f"https://nvd.nist.gov/vuln/detail/{cve_id}")
-        if not references:
+        if provider == AZURE and not references:
             references.append("https://learn.microsoft.com/en-us/azure/security/")
 
         return jsonify(
