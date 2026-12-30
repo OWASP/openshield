@@ -73,6 +73,28 @@ def test_compose_is_explicitly_local_only_and_migration_aware():
         assert name in worker["environment"]
 
 
+def test_shared_inventory_settings_and_worker_only_credentials():
+    local = _yaml("docker-compose.yml")["services"]
+    hosted = _yaml("deploy/compose.yml")["services"]
+    assert hosted["worker"]["env_file"] == ".env"
+    for key in ("OPENSHIELD_AUTHORIZED_ACCOUNTS", "OPENSHIELD_CONTABO_CUSTOMER_ID", "OPENSHIELD_INVENTORY_PROVIDERS"):
+        assert local["api"]["environment"][key] == local["worker"]["environment"][key]
+    for key in (
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "OPENSHIELD_GCP_CREDENTIALS",
+        "CONTABO_ACCESS_TOKEN",
+        "CONTABO_CLIENT_ID",
+        "CONTABO_CLIENT_SECRET",
+        "CONTABO_API_USER",
+        "CONTABO_API_PASSWORD",
+        "CONTABO_S3_CREDENTIALS",
+    ):
+        assert key in local["worker"]["environment"]
+        assert key not in local["api"]["environment"]
+        assert hosted["api"]["environment"][key] == ""
+
+
 def test_compose_frontend_uses_supported_node_and_browser_api_url():
     compose = _yaml("docker-compose.yml")
     frontend = compose["services"]["frontend"]

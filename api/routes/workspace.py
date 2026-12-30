@@ -7,7 +7,7 @@ from flask import Blueprint, g, jsonify
 
 from api.access import allowed_accounts, require_principal
 from api.models.finding import DatabaseManager
-from openshield.accounts import AWS, AZURE, GCP, account_ref
+from openshield.accounts import AZURE, account_ref, can_scan, inventory_mode
 
 workspace_bp = Blueprint("workspace", __name__)
 logger = logging.getLogger(__name__)
@@ -15,13 +15,11 @@ logger = logging.getLogger(__name__)
 # The worker records a heartbeat on every poll (5 seconds by default).
 WORKER_STALE_SECONDS = 60
 
-_CAPABILITIES = {
-    AZURE: ["scan", "findings", "compliance", "attack_paths", "investigate"],
-    AWS: ["scan", "findings"],
-    GCP: ["scan", "findings"],
-}
-# Results of every other provider are pushed by a collector; this API cannot start one.
-_COLLECTED = ["findings"]
+
+def _capabilities(provider: str, account_id: str) -> list[str]:
+    if provider == AZURE:
+        return ["scan", "findings", "compliance", "attack_paths", "investigate"]
+    return ["scan", "findings"] if can_scan(provider, account_id) else ["findings"]
 
 
 def _get_db() -> DatabaseManager:
@@ -54,7 +52,8 @@ def list_accounts():
                     "ref": ref,
                     "provider": provider,
                     "account_id": account_id,
-                    "capabilities": _CAPABILITIES.get(provider, _COLLECTED),
+                    "capabilities": _capabilities(provider, account_id),
+                    "inventory_mode": can_scan(provider, account_id) and inventory_mode(provider),
                     "latest_scan_id": row.get("scan_id"),
                     "latest_status": row.get("status"),
                     "latest_error": row.get("error_message"),

@@ -72,6 +72,12 @@ class GcpClient:
     def ready(self) -> bool:
         return bool(self.number)
 
+    def inventory_client(self):
+        from scanner.gcp_client import GoogleCloud
+
+        self.connect()
+        return GoogleCloud(self._session, self.account_id)
+
     def regions(self) -> List[str]:
         return []
 

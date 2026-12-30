@@ -17,7 +17,7 @@ export async function pollScan({
     try {
       const scan = await getScan(scanId, requestOptions);
       if (scan) onProgress?.(scan);
-      if (scan?.status === 'completed' || scan?.status === 'failed') return scan;
+      if (['completed', 'incomplete', 'failed'].includes(scan?.status)) return scan;
     } catch (err) {
       if (!TRANSIENT_ERROR_CODES.has(err?.code)) throw err;
     }

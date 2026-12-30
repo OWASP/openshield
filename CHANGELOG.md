@@ -9,6 +9,11 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- AWS and Contabo inventory checks for identity, network grants, ownership and recovery, plus AWS disk and database protections. See the [CLI guide](docs/cli.md).
+- One client report across approved Azure, AWS, Contabo and Google Cloud targets through `openshield report`, `POST /api/scans/report` and the console. The CLI can also export eligible complete scans locally.
+- Native hosted scanning of a pinned Contabo customer and opt-in AWS and Google Cloud inventory scans through the worker, API, console and existing tools. See [Connect your clouds](docs/multicloud.md).
+- Provider-scoped scan admission, retries and quotas. Apply [migration 75712fae65d9](docs/database-migrations.md#provider-aware-scan-admission) before upgrading the services.
+
 - Finding reviews in the API and console: operators submit, admins approve or reject with a note, and the decision commits with its audit row. Nothing executes a playbook.
 - Investigations: a stored, restartable, read-only check of one Azure blob container for anonymous access, with a versioned proposal. An admin can approve the change. OpenShield records the decision and does not change cloud settings: a person runs the command, and a fresh check confirms it. See `docs/investigations.md`.
 - Self-hosted install: `deploy/install.sh` runs the console, API, worker, database and HTTPS proxy on one host, and `python -m api.token` issues sign-in tokens. The image now includes the console. See `docs/deployment/self-hosted.md`.
@@ -19,7 +24,7 @@ OpenShield uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The agent's `get_attack_paths` tool returns stored paths and attack test results instead of "not available".
 - Multicloud: built-in read-only scanners for AWS (17 checks) and Google Cloud (11 checks), and `python -m openshield.ocsf` to send OCSF results of any other cloud. A scan page now lists the checks that could not run. See `docs/multicloud.md`.
 - Every console page now has a backend. Agents, models, skills, tools, MCP servers, notification channels, interception rules, files, chat history and settings are stored on the server. The worker delivers notifications, runs triggered agents and answers a Telegram bot. Interception rules are enforced on reviews, approvals, agent tools and before every write. See `docs/console-services.md`.
-- `GET /api/accounts`, `/api/worker` and `/api/activity`, and `POST /api/collections` with a versioned contract for collectors of any provider except Azure. Contabo has fixture validation only.
+- `GET /api/accounts`, `/api/worker` and `/api/activity`, and `POST /api/collections` with a versioned contract for collectors of any provider except Azure.
 - The console requests scans, follows them to a finding, and reopens records by URL. The posture pages now open inside the console.
 
 ### Changed

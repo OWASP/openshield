@@ -24,6 +24,10 @@ PLAYBOOK = "playbooks/cli/fix_az_net_006.sh"
 logger = logging.getLogger(__name__)
 
 
+def violates(associated: bool) -> bool:
+    return not associated
+
+
 def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
     """Detect public IP addresses not associated with any resource."""
     findings: List[Dict[str, Any]] = []
@@ -31,7 +35,7 @@ def scan(azure_client: Any, subscription_id: str) -> List[Dict[str, Any]]:
     for pip in azure_client.get_public_ip_addresses():
         ip_config = getattr(pip, "ip_configuration", None)
         nat_gateway = getattr(pip, "nat_gateway", None)
-        if not ip_config and not nat_gateway:
+        if violates(bool(ip_config or nat_gateway)):
             findings.append(
                 {
                     "rule_id": RULE_ID,

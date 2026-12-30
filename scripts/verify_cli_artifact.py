@@ -48,7 +48,25 @@ def verify_archive_scope(artifact: Path) -> None:
             path.parts[0] != "docs" or path == PurePosixPath("docs/pypi-readme.md") or path == PurePosixPath("docs")
             for path in paths
         )
-    assert not any(path.name in {"worker.py", "enrichment_worker.py"} for path in paths)
+    files = {str(path) for path in paths}
+    assert {"contracts/collection.v1.json", "openshield/report.py", "scanner/graph/snapshot_bridge.py"} <= files
+    assert not any(
+        "hosted_cloud" in path.parts
+        or path.name.endswith("worker.py")
+        or path.name
+        in {
+            "check.py",
+            "automation.py",
+            "attack_test.py",
+            "container_connector.py",
+            "bucket_connectors.py",
+            "node_service.py",
+            "path_traversal.py",
+            "graph_populator.py",
+            "edge_detector.py",
+        }
+        for path in paths
+    )
 
 
 def main() -> None:
@@ -88,6 +106,8 @@ def main() -> None:
                 assert output == f"openshield {expected}", f"Unexpected CLI version: {output!r}"
             run(str(openshield), "scan", "--help", cwd=target)
             run(str(openshield), "scopes", "--help", cwd=target)
+            run(str(openshield), "report", "--help", cwd=target)
+            run(str(openshield), "export", "--help", cwd=target)
             verification = """
 import importlib.resources as resources
 import importlib.util
@@ -189,9 +209,9 @@ for service, operation in (
     assert session.client(service).can_paginate(operation), operation
 for provider, module, scope, kind, name, native, rule_id in (
     ('aws', aws_client, 'aws://123456789012/us-east-1', 'ec2/volume', 'vol-123',
-     {'Encrypted': False, 'snapshots': True}, 'ENC-001'),
+     {'Encrypted': False, 'snapshots': True, 'State': 'in-use'}, 'ENC-001'),
     ('contabo', contabo_client, 'contabo://test', 'users', 'user',
-     {'enabled': True, 'totp': False, 'roles': []}, 'IDN-007'),
+     {'enabled': True, 'totp': False, 'roles': [], 'emailVerified': True}, 'IDN-007'),
     ('gcp', gcp_client, 'gcp://projects/demo-project', 'compute.googleapis.com/Instance', 'vm',
      {'canIpForward': True}, 'NET-016'),
 ):
@@ -209,6 +229,27 @@ for provider, module, scope, kind, name, native, rule_id in (
     assert playbooks.joinpath(pathlib.Path(finding['playbook']).name).is_file()
     with contextlib.redirect_stdout(io.StringIO()):
         assert fix_cloud.main([rule_id, finding['resource_id']]) == 0
+
+from openshield.collection import parse_collection
+from scanner.contabo_client import Contabo
+
+class Session:
+    def get(self, url, **kwargs):
+        users = [{'customerId':'test', 'userId':'example', 'enabled':True, 'emailVerified':True,
+                  'roles':[], 'totp':False}] if url.endswith('/users') else []
+        page = {'data':users, '_pagination':{'page':1, 'totalPages':1, 'totalElements':len(users)}}
+        return SimpleNamespace(status_code=200, json=lambda:page)
+
+result = ScanEngine(inventory=Contabo(Session(), {}).inventory('test')).run_scan()
+pathlib.Path('scan.json').write_text(json.dumps(result), encoding='utf-8')
+plan = {'client':'Example','targets':[{'account':'contabo:test','name':'Store'}]}
+pathlib.Path('plan.json').write_text(json.dumps(plan), encoding='utf-8')
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    assert cli.main(['report','--plan','plan.json','scan.json','--format','json']) == 0
+assert json.loads(out.getvalue())['summary']['findings'] == 1 and 'contabo://' not in out.getvalue()
+with contextlib.redirect_stdout(io.StringIO()) as out:
+    assert cli.main(['export','--account','contabo:test','scan.json']) == 0
+assert parse_collection(json.loads(out.getvalue()))['scan_id'] == result['scan_id']
 assert 'api' not in sys.modules
 """
             run(str(python), "-I", "-c", verification, cwd=target)

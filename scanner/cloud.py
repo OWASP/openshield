@@ -4,6 +4,7 @@ Clients map native types to field readers. Each reader extracts one fact so
 that a denied API call doesn't discard other evidence for the same resource.
 """
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -16,6 +17,10 @@ from scanner.evaluation import INVENTORY_UNAVAILABLE
 
 Row = dict[str, Any]
 Readers = dict[str, dict[str, Callable[[Row], Any]]]
+SUBSCRIPTION_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+AWS_ACCOUNT = re.compile(r"[0-9]{12}")
+AWS_REGION = re.compile(r"[a-z]{2}(?:-[a-z0-9]+)+-[0-9]+")
+CONTABO_CUSTOMER = re.compile(r"[a-zA-Z0-9-]{1,64}")
 
 
 class AuthenticationFailed(Exception):
@@ -28,6 +33,16 @@ class InvalidConfiguration(Exception):
 
 class ScopeUnavailable(Exception):
     """The selected account or project could not be verified."""
+
+
+def valid_owner_tags(tags: list[str] | None) -> bool:
+    return all(tag.strip() == tag and tag and tag.isprintable() and len(tag) <= 128 for tag in tags or ())
+
+
+def snapshot_days(value: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", value):
+        raise InvalidConfiguration
+    return int(value)
 
 
 class Unavailable(Enum):
@@ -73,32 +88,48 @@ class Snapshots:
     count: int = 0
     latest: datetime | None = None
     incomplete: bool = False
+    last_expiry: datetime | None = None
+    unknown_expiry: bool = False
 
     def observe(self, created: Any, now: datetime, expires: Any = None) -> None:
         try:
             when = timestamp(created)
             if when > now:
                 raise ValueError("Snapshot creation is in the future")
-            if expires is not None and timestamp(expires) <= now:
-                return
+            if expires is None:
+                self.unknown_expiry = True
+            else:
+                expiry = timestamp(expires)
+                if expiry <= now:
+                    return
+                if self.last_expiry is None or expiry > self.last_expiry:
+                    self.last_expiry = expiry
             self.count += 1
             if self.latest is None or self.latest < when:
                 self.latest = when
         except (ValueError, TypeError, OverflowError):
             self.incomplete = True
 
-    def evidence(self, now: datetime, days: int | None) -> Row:
+    def evidence(self, now: datetime, days: int | None, valid_days: int | None = None) -> Row:
         if self.incomplete:
-            return {"snapshots": Unavailable.MISSING, "snapshot_fresh": Unavailable.MISSING}
+            return dict.fromkeys(("snapshots", "snapshot_fresh", "snapshot_lifetime"), Unavailable.MISSING)
         result: Row = {
             "snapshots": bool(self.count),
             "snapshot_count": self.count,
             "snapshot_fresh": Unavailable.NOT_APPLICABLE,
+            "snapshot_lifetime": Unavailable.NOT_APPLICABLE,
         }
         if self.latest:
             result["latest_snapshot_at"] = self.latest.isoformat()
             if days:
                 result["snapshot_fresh"] = now - self.latest <= timedelta(days=days)
+            if valid_days:
+                if self.last_expiry:
+                    result["last_expiry_at"] = self.last_expiry.isoformat()
+                if self.last_expiry and self.last_expiry - now >= timedelta(days=valid_days):
+                    result["snapshot_lifetime"] = True
+                else:
+                    result["snapshot_lifetime"] = Unavailable.MISSING if self.unknown_expiry else False
         return result
 
 
@@ -177,7 +208,8 @@ class Ingress:
     sources: list[str]
     ports: list[str]
 
-    def opens(self, port: int) -> bool:
+    def opens(self, port: int | None) -> bool:
+        """A None port asks whether one range covers every TCP service port."""
         protocol = identifier(self.protocol).lower()
         if protocol not in ("*", "all", "-1", "tcp", "6"):
             if protocol not in ("ah", "esp", "icmp", "icmpv6", "ipip", "sctp", "udp", "ipv6-icmp") and not (
@@ -198,7 +230,10 @@ class Ingress:
                 end = int(high) if separator else start
                 if not 0 <= start <= end <= 65535:
                     raise ValueError("Invalid port range")
-                if start <= port <= end:
+                if port is None:
+                    if start <= 1 and end == 65535:
+                        return True
+                elif start <= port <= end:
                     return True
         return False
 

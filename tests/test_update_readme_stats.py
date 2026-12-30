@@ -20,6 +20,20 @@ def _readme(scanner_prose: str, playbook_prose: str, count: int = 5) -> str:
     )
 
 
+def test_cloud_table_only_updates_the_azure_counts():
+    content = (
+        "## Supported clouds\n\n"
+        "| Azure | 123 rules, 123 matching playbooks, compliance | Yes |\n"
+        "| AWS | 35 rules, 1 matching playbook | Yes |\n"
+        "| Contabo | 15 rules | Yes |\n"
+    )
+    updated, failures = stats.render_readme(content, 155, 155)
+    assert failures == []
+    assert updated == content.replace("123", "155")
+    _, failures = stats.render_readme(content.replace("123 matching playbooks, ", ""), 155, 155)
+    assert failures == ["cloud table: Azure playbooks"]
+
+
 def test_render_readme_survives_reworded_feature_rows():
     """The counts, not the surrounding prose, are what this script owns.
 

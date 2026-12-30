@@ -12,7 +12,7 @@ import logging
 import os
 import uuid
 
-from openshield.accounts import AZURE, SCANNED
+from openshield.accounts import AZURE, can_scan
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ def scan_subscription(db_manager, subscription_id: str, tenant_id: str, cloud: s
     """
     from api.models.finding import ScanQuotaExceeded
 
-    if cloud not in SCANNED:
+    if not can_scan(cloud, subscription_id):
         return {"error": "an outside collector scans this account"}
     scan_id = str(uuid.uuid4())
     try:

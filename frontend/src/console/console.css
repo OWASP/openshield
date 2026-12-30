@@ -184,7 +184,7 @@
 .os-field select { max-width: 100%; }
 .os-console :is(.tone-approved,.tone-accepted,.tone-allow,.tone-verified,.tone-success,.tone-completed,.tone-enabled,.tone-ready) { color: var(--green); }
 .os-console :is(.tone-running,.tone-submitted,.tone-info,.tone-active) { color: var(--blue); }
-.os-console :is(.tone-paused,.tone-pending,.tone-medium,.tone-requireapproval,.tone-warn) { color: var(--amber); }
+.os-console :is(.tone-paused,.tone-pending,.tone-medium,.tone-incomplete,.tone-requireapproval,.tone-warn) { color: var(--amber); }
 .os-console :is(.tone-failed,.tone-rejected,.tone-block,.tone-error,.tone-high) { color: var(--red); }
 .os-console .tone-critical { color: var(--critical); }
 .os-console .tone-low { color: var(--muted); }

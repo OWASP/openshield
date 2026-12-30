@@ -17,18 +17,16 @@ writes all apply the same boundary.
 import logging
 import os
 from functools import wraps
-from typing import Iterable, List, Optional
+from typing import List, Optional
 
 from flask import g, jsonify, request
 
 from api.auth import AUTH_MODE_OIDC
 from api.validation import ValidationError
-from openshield.accounts import AZURE, account_ref, parse_account_ref
+from openshield.accounts import AZURE, account_ref, configured_accounts, deployment_accounts, parse_account_ref
 
 logger = logging.getLogger(__name__)
 
-AUTHORIZED_SUBSCRIPTIONS_ENV = "OPENSHIELD_AUTHORIZED_SUBSCRIPTIONS"
-AUTHORIZED_ACCOUNTS_ENV = "OPENSHIELD_AUTHORIZED_ACCOUNTS"
 PUBLIC_DEMO_ACCOUNTS_ENV = "OPENSHIELD_PUBLIC_DEMO_ACCOUNTS"
 
 
@@ -38,16 +36,6 @@ class AccountForbidden(Exception):
 
 def _csv(name: str) -> List[str]:
     return [value.strip().lower() for value in os.environ.get(name, "").split(",") if value.strip()]
-
-
-def _refs(values: Iterable[str]) -> frozenset:
-    return frozenset(value if ":" in value else account_ref(AZURE, value) for value in values)
-
-
-def deployment_accounts() -> Optional[frozenset]:
-    """Return the configured allowlist, or None when the deployment sets none."""
-    values = _csv(AUTHORIZED_SUBSCRIPTIONS_ENV) + _csv(AUTHORIZED_ACCOUNTS_ENV)
-    return _refs(values) if values else None
 
 
 def _tenant_is_trusted(principal: dict) -> bool:
@@ -77,9 +65,8 @@ def allowed_accounts() -> Optional[List[str]]:
     principal = getattr(g, "user", None)
     if principal is None:
         # Only reachable for anonymous reads in public demo mode.
-        demo = _csv(PUBLIC_DEMO_ACCOUNTS_ENV)
+        demo = configured_accounts(PUBLIC_DEMO_ACCOUNTS_ENV)
         if demo:
-            demo = _refs(demo)
             return sorted(demo if allowlist is None else demo & allowlist)
         return None if allowlist is None else sorted(allowlist)
 

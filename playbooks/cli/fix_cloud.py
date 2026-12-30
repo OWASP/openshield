@@ -38,6 +38,10 @@ GUIDANCE = {
         "snapshots": "Review EBS snapshot and AWS Backup recovery points and choose a tested recovery plan.",
         "https_only": "Review every CloudFront cache behavior and clients before requiring HTTPS.",
         "immutable_tags": "Review repository exclusions and build pipelines before enforcing immutable tags.",
+        "owner_tag": "Use an approved EC2 tag key with a nonempty value that identifies the accountable team.",
+        "vault_lock": "Review AWS Backup governance and compliance modes with the recovery owner before changes.",
+        "unattached_volume": "Check EBS retention and backups. Never delete based on state alone.",
+        "deletion_protection": "For an RDS cluster, review protection on the cluster instead of individual members.",
     },
     "gcp": {
         "ingress": "Review VPC firewall targets and priorities before updating source ranges. Keep recovery access.",
@@ -48,6 +52,9 @@ GUIDANCE = {
         "ingress": "Check all attached instances and narrow the inbound source CIDRs in the Contabo firewall.",
         "mfa": "Have the user enroll TOTP in the Control Panel and securely retain recovery codes.",
         "snapshots": "Confirm eligibility and costs. Keep an independent backup.",
+        "snapshot_lifetime": "Check the auto-deletion dates in Contabo and confirm the next recovery point.",
+        "owner_tag": "Assign the approved Contabo tag after checking its impact on tag-based permissions.",
+        "all_resources": "Check each role's accessAllResources flag and its assigned permissions.",
     },
 }
 

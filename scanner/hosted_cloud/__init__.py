@@ -1,11 +1,80 @@
 """Read-only scanners for clouds other than Azure."""
 
-from openshield.accounts import AWS, GCP
+import os
+
+from openshield.accounts import AWS, CONTABO, GCP, can_scan, contabo_customer, inventory_mode
+from openshield.report import coverage_summary
+from scanner.cloud import AWS_REGION, InvalidConfiguration, Row, snapshot_days, valid_owner_tags
 from scanner.hosted_cloud.base import CloudEngine, ScanUnavailable
 
 
-def cloud_engine(provider: str, account_id: str) -> CloudEngine:
+def _list(name: str) -> list[str]:
+    raw = os.environ.get(name, "").strip()
+    return [value.strip() for value in raw.split(",")] if raw else []
+
+
+def _days(name: str) -> int | None:
+    value = os.environ.get(name, "").strip()
+    return snapshot_days(value) if value else None
+
+
+class InventoryEngine:
+    """Run the same inventory readers and controls as the standalone CLI."""
+
+    snapshot = None
+
+    def __init__(self, provider: str, account_id: str) -> None:
+        self.provider, self.account_id = provider, account_id
+
+    def _read(self):
+        if self.provider == GCP:
+            from scanner.hosted_cloud.gcp import GcpClient
+
+            return GcpClient(self.account_id).inventory_client().inventory(self.account_id)
+
+        tags = _list(f"OPENSHIELD_{self.provider.upper()}_OWNER_TAGS")
+        if not valid_owner_tags(tags):
+            raise InvalidConfiguration
+        age = _days("OPENSHIELD_MAX_SNAPSHOT_AGE_DAYS")
+        if self.provider == AWS:
+            from scanner.hosted_cloud.aws import REGIONS_ENV, AwsClient
+
+            regions = _list(REGIONS_ENV)
+            if any(not AWS_REGION.fullmatch(name) for name in regions):
+                raise InvalidConfiguration
+            return AwsClient(self.account_id).inventory_client().inventory(regions, age, tags)
+
+        from scanner import contabo_client
+
+        customer = contabo_customer()
+        if self.provider != CONTABO or not customer or not can_scan(self.provider, self.account_id):
+            raise ScanUnavailable("List and pin the Contabo customer on this worker.")
+        lifetime = _days("OPENSHIELD_MIN_SNAPSHOT_VALID_DAYS")
+        return contabo_client.connect().inventory(customer, age, tags, lifetime)
+
+    def run_scan(self, scan_id: str | None = None) -> Row:
+        from scanner.engine import ScanEngine
+
+        try:
+            inventory = self._read()
+        except InvalidConfiguration:
+            raise ScanUnavailable("Check the inventory settings and credential format on the worker.") from None
+        except ScanUnavailable:
+            raise
+        except Exception:
+            raise ScanUnavailable("Verify the worker credentials and authorized cloud account.") from None
+        result = ScanEngine(inventory=inventory).run_scan(scan_id)
+        result["cve_enrichment_status"] = None
+        result["coverage_summary"] = coverage_summary(result)
+        return result
+
+
+def cloud_engine(provider: str, account_id: str, *, connection_check: bool = False) -> CloudEngine | InventoryEngine:
     # Imported here so a worker loads only the clients it uses.
+    if not connection_check and inventory_mode(provider):
+        if not can_scan(provider, account_id):
+            raise ScanUnavailable("This account has no native scanner configured.")
+        return InventoryEngine(provider, account_id)
     if provider == AWS:
         from scanner.hosted_cloud.aws import AwsClient, CHECKS
 

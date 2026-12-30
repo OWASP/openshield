@@ -8,7 +8,7 @@ from typing import Any
 from openshield.severity import normalize_severity
 from scanner.cloud import Inventory, Resource, Unavailable, boolean, rows
 from scanner.evaluation import MISSING_PROPERTIES, NO_RESOURCES_FOUND, EvaluationStatus as Status, RuleEvaluation
-from scanner.rules import az_db_001, az_db_003, az_idn_007, az_net_001, az_net_002, az_net_012, az_net_016
+from scanner.rules import az_db_001, az_db_003, az_idn_007, az_net_001, az_net_002, az_net_006, az_net_012, az_net_016
 
 
 def disabled(value: bool) -> bool:
@@ -28,6 +28,8 @@ class Control:
     frameworks: dict[str, str]
     violates: Callable[[Any], bool] = disabled
     port: int | None = None
+    service_ports: tuple[int, ...] = ()
+    azure_id: str | None = None
 
     def evaluate(self, inventory: Inventory, scope: str) -> list[RuleEvaluation]:
         types = {kind for kind, fields in inventory.readers.items() if self.field in fields}
@@ -56,35 +58,48 @@ class Control:
         if value is Unavailable.MISSING:
             return RuleEvaluation(*args, Status.UNKNOWN, MISSING_PROPERTIES)
         try:
-            if self.port:
-                violation, partial = self._check_grants(rows(value))
+            if self.port or self.service_ports:
+                matches, partial, all_tcp = self._check_grants(rows(value))
+                violation = bool(matches)
                 if partial and not violation:
                     return RuleEvaluation(*args, Status.UNKNOWN, MISSING_PROPERTIES)
-                evidence = {"protocol": "tcp", "port": self.port, "unrestricted": violation}
+                evidence = {"protocol": "tcp", "unrestricted": violation}
+                if self.port:
+                    evidence["port"] = self.port
+                else:
+                    evidence["unrestricted_ports"] = sorted(matches)
+                    evidence["checked_ports"] = list(self.service_ports)
                 if partial:
                     evidence["partial"] = True
+                if all_tcp:
+                    evidence["all_tcp"] = True
             else:
                 fact = boolean(value)
                 violation = boolean(self.violates(fact))
                 evidence = {self.field: fact}
         except (TypeError, ValueError, AttributeError):
             return RuleEvaluation(*args, Status.UNKNOWN, MISSING_PROPERTIES)
-        if self.field in {"snapshots", "snapshot_fresh"}:
+        if self.field in {"snapshots", "snapshot_fresh", "snapshot_lifetime"}:
             for key in ("snapshot_count", "latest_snapshot_at"):
                 if key in resource.attributes:
                     evidence[key] = resource.attributes[key]
             if self.field == "snapshot_fresh":
                 evidence["max_snapshot_age_days"] = inventory.coverage["max_snapshot_age_days"]
+            if self.field == "snapshot_lifetime":
+                evidence["min_snapshot_valid_days"] = inventory.coverage["min_snapshot_valid_days"]
+                if "last_expiry_at" in resource.attributes:
+                    evidence["last_expiry_at"] = resource.attributes["last_expiry_at"]
         if self.field == "patch_compliant":
             for key in ("MissingCount", "FailedCount", "last_patch_operation"):
                 if key in resource.attributes:
                     evidence[key] = resource.attributes[key]
         if not violation:
             return RuleEvaluation(*args, Status.PASS, evidence=evidence)
+        root = resource.resource_type == "iam/account" and self.field in ("mfa", "root_access_key")
         finding = {
             "rule_id": self.RULE_ID,
             "rule_name": self.title,
-            "severity": self.severity,
+            "severity": "CRITICAL" if root or evidence.get("all_tcp") else self.severity,
             "category": self.category,
             "resource_id": resource.resource_id,
             "resource_name": resource.resource_id.rsplit("/", 1)[-1],
@@ -97,20 +112,26 @@ class Control:
         }
         return RuleEvaluation(*args, Status.FAIL, evidence=evidence, finding=finding)
 
-    def _check_grants(self, grants: list) -> tuple[bool, bool]:
+    def _check_grants(self, grants: list) -> tuple[set[int], bool, bool]:
         # Evaluate every entry independently, including malformed port ranges
         # and CIDRs detected only when the shared predicate runs.
-        violation = partial = False
+        matched: set[int] = set()
+        partial = False
+        all_tcp = False
         for grant in grants:
             if grant is Unavailable.MISSING:
                 partial = True
                 continue
             try:
-                if boolean(self.violates([grant])):
-                    violation = True
+                all_tcp = all_tcp or grant.opens(None)
+                if self.port and boolean(self.violates([grant])):
+                    matched.add(self.port)
+                for port in self.service_ports:
+                    if grant.opens(port):
+                        matched.add(port)
             except (TypeError, ValueError, AttributeError):
                 partial = True
-        return violation, partial
+        return matched, partial, all_tcp
 
 
 def shared(module: ModuleType, field: str, title: str, remediation: str) -> Control:
@@ -126,6 +147,7 @@ def shared(module: ModuleType, field: str, title: str, remediation: str) -> Cont
         frameworks,
         module.violates,
         getattr(module, "PORT", None),
+        azure_id=module.RULE_ID,
     )
 
 
@@ -147,6 +169,12 @@ CONTROLS = (
         "Inbound RDP allowed from any address",
         "Restrict TCP 3389 to trusted management networks.",
     ),
+    shared(
+        az_net_006,
+        "address_associated",
+        "Public IP address has no resource association",
+        "Check reservations, DNS and failover dependencies before deciding whether to release the address.",
+    ),
     shared(az_net_012, "flow_logs", "Network flow logging disabled", "Enable flow logging or verify central coverage."),
     shared(
         az_net_016,
@@ -163,6 +191,137 @@ CONTROLS = (
         "mfa",
         "Account has no registered second factor",
         "Verify interactive sign-in is needed and enroll the account in multi-factor authentication.",
+    ),
+    Control(
+        "NET-032",
+        "service_ingress",
+        "Inbound database or cache ports allowed from any address",
+        "Restrict the listed TCP ports to approved application networks and verify database connectivity.",
+        "HIGH",
+        "Network",
+        NETWORK,
+        service_ports=(1433, 1521, 3306, 5432, 6379, 27017),
+    ),
+    Control(
+        "NET-033",
+        "service_ingress",
+        "Inbound file sharing ports allowed from any address",
+        "Limit SMB and NFS to approved private clients. Verify mounts before removing existing access.",
+        "HIGH",
+        "Network",
+        NETWORK,
+        service_ports=(445, 2049),
+    ),
+    Control(
+        "NET-034",
+        "dnssec_keys",
+        "Registered domain has no DNSSEC keys listed",
+        "Confirm DNSSEC support and coordinate signing and delegation with the DNS operator before changes.",
+        "LOW",
+        "Network",
+        {"NIST": "PR.DS-6", "ISO27001": "A.8.20", "SOC2": "CC6.6"},
+    ),
+    Control(
+        "GOV-011",
+        "owner_tag",
+        "Server lacks an approved ownership tag",
+        "Confirm the accountable team and assign one of the organization's approved ownership tags.",
+        "MEDIUM",
+        "Governance",
+        {"NIST": "ID.AM-1", "ISO27001": "A.5.9", "SOC2": "CC2.2"},
+    ),
+    Control(
+        "IDN-030",
+        "email_verified",
+        "Enabled user has an unverified email address",
+        "Confirm the user's identity and complete email verification or review whether access is still needed.",
+        "MEDIUM",
+        "Identity",
+        CREDENTIALS,
+    ),
+    Control(
+        "IDN-031",
+        "all_resources",
+        "Non-administrator has access to all resources through a role",
+        "Review the assigned permissions and replace unnecessary all-resource grants with scoped access.",
+        "MEDIUM",
+        "Identity",
+        ACCESS,
+        boolean,
+    ),
+    Control(
+        "DB-009",
+        "deletion_protection",
+        "Database deletion protection is disabled",
+        "Confirm the database lifecycle and enable deletion protection for persistent workloads.",
+        "MEDIUM",
+        "Database",
+        BACKUP,
+    ),
+    Control(
+        "BAK-010",
+        "vault_lock",
+        "Backup vault has no Vault Lock",
+        "Test retention and recovery requirements before choosing a lock mode. Review irreversible settings.",
+        "HIGH",
+        "Backup",
+        BACKUP,
+    ),
+    Control(
+        "BAK-011",
+        "snapshot_lifetime",
+        "All current snapshots expire before the selected recovery window ends",
+        "Verify the recovery schedule and retain an independent recovery point beyond the configured window.",
+        "MEDIUM",
+        "Backup",
+        BACKUP,
+    ),
+    Control(
+        "IDN-032",
+        "password_length",
+        "Password policy missing or minimum length below 14 characters",
+        "Review interactive accounts and require at least 14 characters for password sign-in.",
+        "MEDIUM",
+        "Identity",
+        CREDENTIALS,
+    ),
+    Control(
+        "IDN-033",
+        "key_current",
+        "Active access key older than 90 days",
+        "Identify consumers, migrate to short-lived credentials or rotate the key and verify the cutover.",
+        "MEDIUM",
+        "Identity",
+        CREDENTIALS,
+    ),
+    Control(
+        "STOR-017",
+        "public_snapshot",
+        "Disk snapshot has a public sharing grant",
+        "Review snapshot sharing permissions, restrict access to approved accounts and assess possible disclosure.",
+        "CRITICAL",
+        "Storage",
+        ACCESS,
+        boolean,
+    ),
+    Control(
+        "ENC-002",
+        "encryption_default",
+        "Default disk encryption disabled in a region with volumes",
+        "Review key access before enabling default encryption. Review existing volumes separately.",
+        "MEDIUM",
+        "Storage",
+        ENCRYPTION,
+    ),
+    Control(
+        "STOR-016",
+        "unattached_volume",
+        "Storage volume is available and unattached",
+        "Identify the owner and retention requirements before reusing or retiring the volume.",
+        "LOW",
+        "Storage",
+        {"NIST": "ID.AM-1", "ISO27001": "A.5.9", "SOC2": "CC2.2"},
+        boolean,
     ),
     Control(
         "IDN-026",

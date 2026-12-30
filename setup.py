@@ -14,13 +14,25 @@ RELEASE_VERSION = "0.4.0"
 
 
 class CliBuildPy(build_py):
-    """Keep hosted worker entry points out of the standalone distribution."""
+    """Keep hosted services and database paths out of standalone builds."""
 
     def find_package_modules(self, package, package_dir):
         modules = super().find_package_modules(package, package_dir)
-        if package == "scanner":
-            return [item for item in modules if item[1] not in {"worker", "enrichment_worker"}]
-        return modules
+        excluded = {
+            "openshield": {"check"},
+            "scanner": {
+                "worker",
+                "enrichment_worker",
+                "lifecycle_worker",
+                "investigation_worker",
+                "automation",
+                "attack_test",
+                "container_connector",
+                "bucket_connectors",
+            },
+            "scanner.graph": {"graph_populator", "edge_detector", "node_service", "path_traversal"},
+        }
+        return [item for item in modules if item[1] not in excluded.get(package, ())]
 
 
 def version() -> str:

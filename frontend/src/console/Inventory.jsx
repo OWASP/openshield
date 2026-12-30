@@ -35,7 +35,7 @@ function AddAccount({ close }) {
   }
   return <Modal title="Add cloud account" close={close}>
     {preview ? <form onSubmit={submit}>
-      <Field label="Cloud provider"><select name="provider"><option>Azure</option><option>AWS</option><option>GCP</option></select></Field>
+      <Field label="Cloud provider"><select name="provider"><option>Azure</option><option>AWS</option><option>Contabo</option><option>GCP</option></select></Field>
       <Field label="Account name" name="name" placeholder="Production" required maxLength="75" />
       <Field label="Subscription or account ID" name="id" placeholder="sample-prod" required maxLength="128" />
       <Field label="Asset scope" hint="One resource group or tag per line."><textarea name="scope" /></Field>
@@ -43,8 +43,8 @@ function AddAccount({ close }) {
       {error && <p role="alert">{error}</p>}
       <FormActions close={close} />
     </form> : <>
-      <p>An administrator authorises accounts on the server. Authorised Azure, AWS and Google Cloud accounts appear here and can be scanned.
-        An account of another cloud appears once it is authorised or its collector reports results.</p>
+      <p>An administrator authorizes Azure, AWS, Google Cloud and pinned Contabo accounts on the server.
+        Import-only accounts appear once authorized or after their collector reports results.</p>
       <Link className="os-btn os-primary" to="/function/tasks">Open tasks</Link>
     </>}
   </Modal>;
@@ -138,18 +138,20 @@ export function AssetSync() {
   const [tab, setTab] = useState('Azure');
   const [adding, setAdding] = useState(false);
   const accounts = data.accounts.filter(a => a.provider === tab);
-  const scannable = ['Azure', 'AWS', 'GCP'].includes(tab);
+  const native = accounts.find(account => account.capabilities?.includes('scan'));
+  const scannable = native || ['Azure', 'AWS', 'GCP'].includes(tab);
   const clouds = [...new Set(['Azure', 'Contabo', 'AWS', 'GCP', ...data.accounts.map(a => a.provider)])];
   return <div className="os-page">
     <PageTitle title="Asset sync" description="Refresh cloud inventory from your assessment records" />
-    <Tabs label="Data source" value={tab} options={preview ? ['Azure', 'AWS', 'GCP'] : clouds} onChange={setTab} />
+    <Tabs label="Data source" value={tab} options={clouds} onChange={setTab} />
     <Card title="Data source status" actions={<Refresh />} className="os-stack">
       <Facts items={[['Provider', tab], ['Accounts', accounts.length],
         ['Source', preview ? 'Sample data' : status],
         ['Last refresh', lastUpdate ? formatDate(lastUpdate) : 'No refresh yet']]} />
       {preview && <Button icon={LuPlus} onClick={() => setAdding(true)}>Add sample account</Button>}
       {!preview && <p>{scannable ? tab + ' inventory comes from completed scans. Request a scan to collect new results.'
-        : tab + ' results are sent by an external collector. This server cannot start a collection.'}</p>}
+        : tab === 'Contabo' ? 'To enable native scans, authorize and pin one Contabo customer. Other customers can import complete collections.'
+          : tab + ' results are sent by an external collector. This server cannot start a collection.'}</p>}
       {!preview && scannable && <Button icon={LuPlus} primary onClick={() => setScanning(true)}>Request scan</Button>}
     </Card>
     <Table label="Sync sources" rows={accounts} empty={preview || known('accounts') ? 'No matching records.' : 'Accounts are unavailable. Sign in or retry.'} columns={[
@@ -157,7 +159,7 @@ export function AssetSync() {
       preview ? ['Actions', a => <Button onClick={() => save('accounts', { ...a, synced: new Date().toISOString() }, 'Sample sync recorded')}>Simulate sync</Button>]
         : ['Latest run', a => <>{a.scanId ? <Link to={taskLink(a.scanId)}>{a.status}</Link> : a.status}{a.error && <p>{a.error}</p>}</>],
     ]} />
-    {scanning && <NewTask close={() => setScanning(false)} />}
+    {scanning && <NewTask initialAccount={native?.id} close={() => setScanning(false)} />}
     {adding && <AddAccount close={() => setAdding(false)} />}
   </div>;
 }
@@ -234,6 +236,8 @@ export function CLI() {
     ['Install OpenShield', python + ' -m pip install owasp-openshield'],
     ['Check the installed version', 'openshield --version'],
     ['Inspect scan options', 'openshield scan --help'],
+    ['Check local reporting support', 'openshield report --help'],
+    ['Check offline collection export', 'openshield export --help'],
   ];
   return <div className="os-page">
     <PageTitle title="CLI" description="Use OpenShield in your own terminal.">
@@ -243,7 +247,8 @@ export function CLI() {
       {steps.map(([label, command]) => <div key={label} className="os-stack"><h3>{label}</h3>
         <div className="os-code"><code>{command}</code><Copy text={command} /></div></div>)}
     </Card>
-    <Card title="Azure access"><p>Use your authorised Azure identity and select the subscription before starting a scan.
-      Check the target and output options in the installed CLI help.</p></Card>
+    <Card title="Cloud access"><p>Use authorized read-only credentials for each target. Select azure, aws, contabo or gcp with
+      <code> --provider</code> and specify the subscription, account, customer or project ID. Save JSON locally for an approved-scope report.
+      Check the commands supported by your installed release before scanning.</p></Card>
   </div>;
 }

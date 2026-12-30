@@ -12,6 +12,7 @@ from api.access import (
     forbidden_account,
     is_allowed,
     requested_accounts,
+    require_principal,
 )
 from api.models.finding import DatabaseManager, ScanQuotaExceeded
 from api.validation import (
@@ -21,7 +22,8 @@ from api.validation import (
     require_json_object,
     uuid_string,
 )
-from openshield.accounts import AZURE, SCANNED, account_ref, parse_account_ref
+from openshield.accounts import AZURE, account_ref, can_scan, inventory_mode, parse_account_ref
+from openshield.report import ReportError, hosted_report, render_text
 
 scans_bp = Blueprint("scans", __name__)
 logger = logging.getLogger(__name__)
@@ -128,9 +130,33 @@ def get_scan_status(scan_id):
         return jsonify({"error": "Database error"}), 500
 
 
+@scans_bp.post("/api/scans/report")
+@require_principal()
+def client_report():
+    """Read only the accounts in the approved plan. Never open paths supplied by a request."""
+    try:
+        plan = require_json_object(request.get_json(silent=True))
+
+        def load(accounts):
+            allowed = allowed_accounts()
+            if allowed is not None and not set(accounts).issubset(allowed):
+                raise AccountForbidden
+            return _get_db().get_report_evidence(accounts)
+
+        report = hosted_report(plan, load)
+        return jsonify({**report, "text": render_text(report)})
+    except AccountForbidden:
+        return forbidden_account()
+    except (ValidationError, ReportError):
+        return jsonify({"error": "Check the approved plan, account references and scan regions."}), 400
+    except Exception:
+        logger.exception("Could not produce the client report")
+        return jsonify({"error": "Failed to produce the report"}), 500
+
+
 @scans_bp.post("/api/scans/trigger")
 def trigger_scan():
-    """Trigger an asynchronous scan of one Azure, AWS or Google Cloud account.
+    """Trigger an asynchronous scan of one authorized native account.
 
     Accepts an optional JSON body with ``subscription_id``, or ``account`` as
     ``<provider>:<account id>``. Falls back to the
@@ -152,12 +178,14 @@ def trigger_scan():
             logger.warning("Scan trigger rejected: subscription %s is not on the authorized allowlist", subscription_id)
             return jsonify({"error": "Subscription is not authorized for this deployment"}), 403
 
-        if provider not in SCANNED:
+        if not can_scan(provider, subscription_id):
             return jsonify({"error": "An outside collector scans this provider"}), 400
 
         attack = body.get("attack_test", False)
         if type(attack) is not bool:
             raise ValidationError("attack_test must be true or false")
+        if attack and inventory_mode(provider):
+            return jsonify({"error": "Inventory scans are read-only."}), 400
         if attack and (g.user.get("role") != "admin" or not g.user.get("sub")):
             return jsonify({"error": "Only an admin can request an attack test"}), 403
         # Without an explicit list, any account ID would count as authorized.
@@ -166,11 +194,7 @@ def trigger_scan():
                 {"error": "List this account in OPENSHIELD_AUTHORIZED_ACCOUNTS first", "code": "account_not_listed"}
             ), 409
 
-        # Besides attack_test, a trigger's only semantic input is subscription_id, and an
-        # Idempotency-Key is scoped to one subscription (see
-        # docs/api-reference.md). Two requests carrying the same key under the
-        # same subscription are therefore always the same logical request,
-        # which is why admission needs no separate request fingerprint.
+        # An Idempotency-Key belongs to one provider-qualified account.
         idempotency_key = request.headers.get("Idempotency-Key")
         if idempotency_key is not None:
             idempotency_key = idempotency_key.strip()

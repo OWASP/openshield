@@ -19,7 +19,7 @@ The first run creates `deploy/.env` with new random secrets. A public hostname
 gets an HTTPS certificate automatically, so point its DNS at the host and open
 ports 80 and 443 first.
 
-For AWS, Google Cloud and other clouds, follow [Connect your clouds](../multicloud.md).
+For AWS, Contabo, Google Cloud and other clouds, follow [Connect your clouds](../multicloud.md).
 For Azure, create a read-only identity (see [Azure setup](../azure-setup.md)):
 
 ```bash
@@ -56,7 +56,8 @@ no identity provider sign-in button yet, so users would paste its token.
 ## First scan
 
 Open **Tasks**, choose **New scan** and enter the account: an Azure
-subscription ID, `aws:<account id>` or `gcp:<project id>`.
+subscription ID, `aws:<account id>`, a pinned `contabo:<customer id>` or `gcp:<project id>`.
+Review scan coverage and create a [client report](../multicloud.md#client-report) for the approved accounts.
 
 | Problem | Check |
 | --- | --- |

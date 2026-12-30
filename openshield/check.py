@@ -10,8 +10,7 @@ import os
 import sys
 from typing import List, Optional
 
-from api.access import deployment_accounts
-from openshield.accounts import AZURE, SCANNED, parse_account_ref
+from openshield.accounts import AZURE, CONTABO, can_scan, contabo_customer, deployment_accounts, parse_account_ref
 
 _AZURE_SETTINGS = "AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_CLIENT_SECRET"
 
@@ -38,7 +37,20 @@ def _check_azure(account_id: str) -> Optional[str]:
 def _check_cloud(provider: str, account_id: str) -> Optional[str]:
     from scanner.hosted_cloud import ScanUnavailable, cloud_engine
 
-    engine = cloud_engine(provider, account_id)
+    if provider == CONTABO:
+        from scanner import contabo_client
+
+        if not can_scan(provider, account_id):
+            return "List and pin the Contabo customer on this worker."
+        try:
+            client = contabo_client.connect()
+            next(client.records("users"), None)
+            if client.customer == contabo_customer():
+                return None
+        except Exception:
+            pass
+        return "Verify the active Contabo customer, credentials and user-list read permission."
+    engine = cloud_engine(provider, account_id, connection_check=True)
     # One small check shows whether the scanning role is attached, not only that sign-in works.
     engine.checks = engine.checks[:1]
     try:
@@ -66,7 +78,7 @@ def main() -> int:
         return 1
     failed = 0
     for reference in accounts:
-        if parse_account_ref(reference)[0] not in SCANNED:
+        if not can_scan(*parse_account_ref(reference)):
             print(f"SKIP  {reference}: results come from an outside collector.")
             continue
         problem = check(reference)

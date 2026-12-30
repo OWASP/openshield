@@ -59,3 +59,24 @@ def test_azure_problems_name_the_setting_and_hide_details(monkeypatch, error, sh
     monkeypatch.setattr("azure.mgmt.resource.ResourceManagementClient", Client)
     problem = check.check(SUBSCRIPTION)
     assert problem is None if shown is None else shown in problem and "secret" not in problem
+
+
+def test_contabo_requires_a_pinned_authorized_customer_and_known_identity(monkeypatch, capsys):
+    from scanner import contabo_client
+    from tests.test_provider_contabo import Session
+
+    session = Session()
+    monkeypatch.setenv("OPENSHIELD_AUTHORIZED_ACCOUNTS", "contabo:test,contabo:other")
+    monkeypatch.setenv("OPENSHIELD_CONTABO_CUSTOMER_ID", "test")
+    monkeypatch.setattr(contabo_client, "connect", lambda: contabo_client.Contabo(session, {}))
+    assert check.main() == 0
+    shown = capsys.readouterr().out
+    assert "OK    contabo:test" in shown and "SKIP  contabo:other" in shown
+    monkeypatch.setenv("OPENSHIELD_CONTABO_CUSTOMER_ID", "other")
+    assert check.main() == 1
+    assert "private" not in capsys.readouterr().out
+    session.data["users"] = [403]
+    assert check.main() == 1
+    monkeypatch.setenv("OPENSHIELD_CONTABO_CUSTOMER_ID", "absent")
+    assert check.main() == 0
+    assert "SKIP  contabo:test" in capsys.readouterr().out

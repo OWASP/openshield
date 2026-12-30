@@ -111,3 +111,24 @@ def test_completed_scan_allows_a_later_admission_and_configured_quota(admitted_s
             db.admit_scan(str(uuid.uuid4()), subscription_id, max_scans_per_hour=2)
     finally:
         db.close()
+
+
+def test_same_native_id_is_independent_per_provider(admitted_scans):
+    """Two approved accounts may have the same native ID, key and quota."""
+    dsn, scan_ids = admitted_scans
+    account = str(uuid.uuid4().int)[:12]
+    db = DatabaseManager(dsn)
+    try:
+        for provider in ("aws", "contabo"):
+            row, created = db.admit_scan(
+                str(uuid.uuid4()), account, provider=provider, idempotency_key="same", max_scans_per_hour=1
+            )
+            if created:
+                scan_ids.append(str(row["scan_id"]))
+            assert created and row["provider"] == provider
+        for provider, expected in zip(("aws", "contabo"), scan_ids, strict=True):
+            for key in ("same", None):
+                row, created = db.admit_scan(str(uuid.uuid4()), account, provider=provider, idempotency_key=key)
+                assert not created and str(row["scan_id"]) == expected
+    finally:
+        db.close()
